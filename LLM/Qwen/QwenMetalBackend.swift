@@ -126,7 +126,17 @@ public struct QwenMetalChat {
             .map { n in dir + "/" + n }
     }
 
-    public var mtpDrafts: Int { Flags.int("mtp-drafts") ?? 0 }
+    public var mtpDrafts: Int {
+        Flags.int("mtp-drafts") ?? (engine.ctx.paysForDrafts ? 1 : 0)
+    }
+
+    public func loadDrafters() {
+        engine.loadMTP(drafts: mtpDrafts)
+        if Flags.on("lookup") {
+            engine.loadLookup(NgramLookup(longest: 31, shortest: 16),
+                              stops: tokenizer.eosIds)
+        }
+    }
 
     public func weightWarm(drafting: Bool) -> WeightWarm {
         WeightWarm(engine.model.gguf, drafting: drafting)

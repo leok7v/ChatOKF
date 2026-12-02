@@ -32,6 +32,14 @@ public final class QwenMetalEngine {
     private var recSlots = 1
     private var recSlot = 0
     private var specQueue: [Int32] = []
+    private var lookup: NgramLookup?
+    private var lookBatch: BatchScratch?
+    private var lookLogits: MTLBuffer?
+    private var lookIds: MTLBuffer?
+    private var lookPick: MTLBuffer?
+    private var lookStops: Set<Int32> = []
+    private var history: [Int32] = []
+    private var historyBase = 0
     private var specAligned: Bool {
         mtp.map { d in d.end == pos } ?? false
     }
@@ -105,6 +113,7 @@ public final class QwenMetalEngine {
         var origin = 0
         var lens: [Int: Int] = [:]
         let header = dir.appendingPathComponent("state")
+        var whole = true
         if let data = try? Data(contentsOf: header, options: .mappedIfSafe) {
             let read: Void? = StateBytes.read(data) { r in
                 at = r.int()
@@ -112,6 +121,9 @@ public final class QwenMetalEngine {
                 slot = r.int()
                 for dict in [gdnConv, gdnRec] {
                     let blocks = StateBytes.keyed(&r) { r in r.bytes() }
+                    whole = whole && dict.allSatisfy { il, b in
+                        blocks[il]?.count == b.length
+                    }
                     for (il, b) in dict {
                         if let src = blocks[il], src.count == b.length {
                             _ = memcpy(b.contents(), src.baseAddress!, b.length)
@@ -126,7 +138,9 @@ public final class QwenMetalEngine {
                     _ = r.bytes()
                 }
             }
-            if read == nil { at = 0; shift = 0; slot = 0; origin = 0; lens = [:] }
+            if read == nil || !whole {
+                at = 0; shift = 0; slot = 0; origin = 0; lens = [:]
+            }
         }
         if at == 0 { reset() }
         for (il, pool) in pools {
@@ -139,6 +153,7 @@ public final class QwenMetalEngine {
         pos = at
         ropeShift = shift
         recSlot = slot
+        forget()
     }
 
     public func export(_ dir: URL) throws {
@@ -206,6 +221,34 @@ public final class QwenMetalEngine {
         specQueue.removeAll()
         mtp?.reset()
         if let prev = bSpecPrev { memset(prev.contents(), 0, prev.length) }
+        forget()
+        lookup?.reset()
+    }
+
+    private func forget() {
+        history.removeAll()
+        historyBase = pos
+    }
+
+    private func foldRing() {
+        if recSlot != 0 {
+            for dict in [gdnConv, gdnRec] {
+                for (_, b) in dict {
+                    let per = b.length / recSlots
+                    memcpy(b.contents(), b.contents() + recSlot * per, per)
+                }
+            }
+            recSlot = 0
+        }
+    }
+
+    private func noteFed<S: Sequence>(_ tokens: S, at p: Int)
+        where S.Element == Int32 {
+        if lookup != nil {
+            if historyBase + history.count != p { history.removeAll() }
+            if history.isEmpty { historyBase = p }
+            history.append(contentsOf: tokens)
+        }
     }
 
     private func off(_ t: GGUFTensor) -> WeightRef {
@@ -319,8 +362,10 @@ public final class QwenMetalEngine {
         stopSignal.clear()
         specQueue.removeAll()
         gpuFault = false
+        let before = pos
         let out = ids.count > 1 ? prefillBatch(ids) : prefillOne(ids)
         if gpuFault { stopSignal.raise() }
+        noteFed(ids.prefix(max(0, pos - before)), at: before)
         return out
     }
 
@@ -427,18 +472,25 @@ public final class QwenMetalEngine {
 
     private func decodeOnce(_ token: Int32) -> Int32 {
         let ready = mtp != nil && !plainDecode && sampler?.logitMask == nil
+        let drafts = specQueue.isEmpty ? lookupDraft(token) : []
+        let p0 = pos
         var out: Int32
         if !specQueue.isEmpty {
+            out = specQueue.removeFirst()
+        } else if !drafts.isEmpty {
+            specQueue = lookupCycle(token, drafts)
             out = specQueue.removeFirst()
         } else if ready && specAligned {
             specQueue = specDecode(token)
             out = specQueue.removeFirst()
         } else if ready {
             out = specPrime(token)
+            noteFed([token], at: p0)
         } else {
             out = pick(forwardLogits(token: Int(token), pos: pos,
                                      seed: mtp != nil && !plainDecode))
             pos += 1
+            noteFed([token], at: p0)
         }
         return out
     }
@@ -482,6 +534,7 @@ public final class QwenMetalEngine {
     }
 
     func prefillBatch(_ ids: [Int32], chunk c0: Int? = nil) -> Int32 {
+        foldRing()
         let wanted = GPUGate.shared.chunkCap(c0 ?? defaultChunk)
         let c = cfg
         var out: Int32 = 0
@@ -604,6 +657,7 @@ public final class QwenMetalEngine {
                              spans: [(start: Int, gh: Int, gw: Int)])
         -> Int32 {
         stopSignal.clear()
+        foldRing()
         let c = cfg
         let base = pos
         let plan = VisionPositions.visionPositionsMulti(
@@ -646,6 +700,7 @@ public final class QwenMetalEngine {
             i += placed
         }
         if gpuFault { stopSignal.raise() }
+        forget()
         return out
     }
 
@@ -916,6 +971,11 @@ public final class QwenMetalEngine {
                 memset(prev.contents(), 0, prev.length)
             }
         }
+        if b.pos < historyBase {
+            forget()
+        } else if b.pos - historyBase < history.count {
+            history.removeLast(history.count - (b.pos - historyBase))
+        }
     }
 
     public func shift(keep: Int, count: Int) -> Bool {
@@ -948,6 +1008,7 @@ public final class QwenMetalEngine {
             for pool in moved { pool.truncate(to: pool.len - count) }
             pos -= count
             if drafter == nil { mtp?.reorigin(at: pos) }
+            forget()
         }
         return !gpuFault
     }
@@ -1006,6 +1067,7 @@ public final class QwenMetalEngine {
     // No commit: the caller appends the lm_head in the SAME command buffer, so
     // a decoded token is ONE dispatch stream and ONE GPU sync.
     private func encodeForward(_ f: MetalEnc, token: Int, pos: Int) -> Fed {
+        foldRing()
         let c = cfg
         let rowBytes = GGUF.rowByteCount(model.tokEmbd.type, c.nEmbd)
         f.dequantRow(weightOff: off(model.tokEmbd) + UInt64(token * rowBytes),
@@ -1119,6 +1181,7 @@ public final class QwenMetalEngine {
     }
 
     public func tapLayers(token: Int) -> [[Float]] {
+        foldRing()
         let c = cfg
         let rowBytes = GGUF.rowByteCount(model.tokEmbd.type, c.nEmbd)
         var out: [[Float]] = []
@@ -1172,6 +1235,20 @@ public final class QwenMetalEngine {
         commitTimed(cb, "forward+head")
         keepPrev(bNormed, row: 0)
         return Array(bLogits.f32(cfg.nVocab))
+    }
+
+    public func profileDecode(_ token: Int32)
+        -> [(kernel: String, tensor: String, bytes: Int, ms: Double)] {
+        let prof = GPUProfile(ctx: ctx)
+        let f = MetalEnc(ctx: ctx, profile: prof)
+        let fed = encodeForward(f, token: Int(token), pos: pos)
+        let x = input(f, fed, model.output, into: bRot, rows: 1)
+        f.gemv(model.output, x: x, out: bLogits, off: off(model.output))
+        prof.close(f.sync)
+        pos += 1
+        return prof.rows.map { r in
+            (kernel: r.kernel, tensor: r.tensor, bytes: r.bytes, ms: r.ms)
+        }
     }
 
     private func commitTimed(_ cb: MTLCommandBuffer, _ tag: String) {
@@ -1373,47 +1450,36 @@ public final class QwenMetalEngine {
         var out: [Int32] = []
         if let d = mtp, let prev = bSpecPrev,
            let b = specBatch, let lg = specLogits, let idsBuf = specIds {
-            out = specCycle(d, prev, b, lg, idsBuf, token)
+            out = specCycleOne(d, prev, b, lg, idsBuf, token)
         } else {
             out = [specPrime(token)]
         }
         return out
     }
 
-    private func specCycle(_ d: QwenMetalMTP,
-                           _ prev: MTLBuffer, _ b: BatchScratch,
-                           _ lg: MTLBuffer, _ idsBuf: MTLBuffer,
-                           _ token: Int32) -> [Int32] {
+    private func specCycleOne(_ d: QwenMetalMTP, _ prev: MTLBuffer,
+                              _ b: BatchScratch, _ lg: MTLBuffer,
+                              _ idsBuf: MTLBuffer,
+                              _ token: Int32) -> [Int32] {
         let c = cfg
         let p0 = pos
         let mtpBase = d.cached
-        var fed: [Int32] = [token]
-        var drafts: [Int32] = []
-        var i = 0
-        while i < specN {
-            let cb = ctx.queue.makeCommandBuffer()!
-            let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
-            let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
-            d.encodeStep(f, token: Int(fed[i]),
-                         hidden: i == 0 ? prev : d.bHidden, hiddenOffBytes: 0,
-                         ropePos: p0 + i, head: true)
-            f.argmaxRows(x: d.bLogits, out: specPick!, n: c.nVocab, rows: 1)
-            e.endEncoding()
-            commitTimed(cb, "spec.draft")
-            let dt = specPick!.contents()
-                .assumingMemoryBound(to: Int32.self)[0]
-            drafts.append(dt)
-            fed.append(dt)
-            i += 1
-        }
-        let width = fed.count
-        idsBuf.contents().withMemoryRebound(to: Int32.self, capacity: width) {
-            p in
-            for k in 0..<width { p[k] = fed[k] }
-        }
+        let width = specN + 1
+        let four = MemoryLayout<Int32>.stride
+        fillIds(idsBuf, [token] + [Int32](repeating: 0, count: specN))
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
         let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
+        var i = 0
+        while i < specN {
+            d.encodeStep(f, token: Int(token),
+                         hidden: i == 0 ? prev : d.bHidden,
+                         hiddenOffBytes: 0, ropePos: p0 + i, head: true,
+                         tokenAt: i == 0 ? nil : (idsBuf, i * four))
+            f.argmaxRows(x: d.bLogits, out: idsBuf, n: c.nVocab, rows: 1,
+                         outOffBytes: (i + 1) * four)
+            i += 1
+        }
         f.embedBatch(ids: idsBuf, weightOff: off(model.tokEmbd), out: b.x,
                      nEmbd: c.nEmbd, N: width, type: model.tokEmbd.type)
         gathered(f, x: b.x, rows: width)
@@ -1425,7 +1491,19 @@ public final class QwenMetalEngine {
                N: width)
         f.argmaxRows(x: lg, out: specPick!, n: c.nVocab, rows: width)
         e.endEncoding()
-        commitTimed(cb, "spec.verify")
+        commitTimed(cb, "spec.fused")
+        let ip = idsBuf.contents().assumingMemoryBound(to: Int32.self)
+        let fed = (0..<width).map { k in ip[k] }
+        return finishCycle(d, prev, b, lg, fed, Array(fed.dropFirst()),
+                           at: p0, from: mtpBase)
+    }
+
+    private func finishCycle(_ d: QwenMetalMTP, _ prev: MTLBuffer,
+                             _ b: BatchScratch, _ lg: MTLBuffer,
+                             _ fed: [Int32], _ drafts: [Int32], at p0: Int,
+                             from mtpBase: Int) -> [Int32] {
+        let c = cfg
+        let width = fed.count
         let lp = lg.contents().assumingMemoryBound(to: Float.self)
         let gp = specPick!.contents().assumingMemoryBound(to: Int32.self)
         var accepted = 0
@@ -1446,6 +1524,7 @@ public final class QwenMetalEngine {
             for (_, p) in kvPool { p.truncate(to: p0 + m) }
         }
         pos = p0 + m
+        noteFed(fed.prefix(m), at: p0)
         maintainMTP(d, prev, b, fed, from: mtpBase, at: p0, count: m)
         keepPrev(b.normed, row: m - 1)
         specCycles += 1
@@ -1477,6 +1556,154 @@ public final class QwenMetalEngine {
         }
         e.endEncoding()
         commitTimed(cb, "spec.maintain")
+    }
+
+    public private(set) var lookCycles = 0
+    public private(set) var lookCommitted = 0
+    public private(set) var lookDrafted = 0
+    public private(set) var lookAccepted = 0
+
+    public var lookupReady: Bool { lookup != nil }
+
+    public func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
+        if batched {
+            let width = l.longest + 1
+            lookup = l
+            lookStops = stops
+            lookBatch = BatchScratch(ctx: ctx, cfg: cfg, N: width)
+            lookLogits = ctx.makeF32(width * cfg.nVocab)
+            lookIds = ctx.device.makeBuffer(length: width * 4,
+                                            options: .storageModeShared)
+            lookPick = ctx.makeU32(width)
+            forget()
+            Diag.shared.report(.load, "[lookup] ON: match \(l.match), "
+                + "drafts \(l.shortest) to \(l.longest)")
+        } else {
+            Diag.shared.report(.load, "[lookup] OFF: needs matrix units")
+        }
+    }
+
+    private func lookupDraft(_ token: Int32) -> [Int32] {
+        var out: [Int32] = []
+        if let l = lookup, !plainDecode, sampler?.logitMask == nil,
+           historyBase + history.count == pos {
+            l.learn(history)
+            let cut = l.draft(history, next: token).prefix { t in
+                !lookStops.contains(t)
+            }
+            out = cut.count >= l.shortest ? Array(cut) : []
+        }
+        return out
+    }
+
+    private func lookupCycle(_ token: Int32, _ drafts: [Int32]) -> [Int32] {
+        let c = cfg
+        let p0 = pos
+        let fed = [token] + drafts
+        let width = fed.count
+        let b = lookBatch!
+        let lg = lookLogits!
+        let idsBuf = lookIds!
+        let picks = lookPick!
+        let mtpBase = mtp?.cached ?? 0
+        let mark = bookmark()
+        fillIds(idsBuf, fed)
+        let cb = ctx.queue.makeCommandBuffer()!
+        let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
+        let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
+        f.embedBatch(ids: idsBuf, weightOff: off(model.tokEmbd), out: b.x,
+                     nEmbd: c.nEmbd, N: width, type: model.tokEmbd.type)
+        gathered(f, x: b.x, rows: width)
+        let ring = StateRing(slot0: recSlot, slots: recSlots)
+        let last = encodeChunk(f, b, N: width, basePos: p0, pos3: nil,
+                               head: false, ring: ring)
+        let rot = input(f, last, model.output, into: b.rot, rows: width)
+        f.gemm(model.output, X: rot, out: lg, off: off(model.output),
+               N: width)
+        f.argmaxRows(x: lg, out: picks, n: c.nVocab, rows: width)
+        e.endEncoding()
+        commitTimed(cb, "lookup.verify")
+        let lp = lg.contents().assumingMemoryBound(to: Float.self)
+        let gp = picks.contents().assumingMemoryBound(to: Int32.self)
+        var accepted = 0
+        var bonus: Int32 = 0
+        var scanning = true
+        while scanning {
+            let r = pickRow(lp + accepted * c.nVocab, gpu: gp[accepted])
+            if accepted < drafts.count && r == drafts[accepted] {
+                accepted += 1
+            } else {
+                bonus = r
+                scanning = false
+            }
+        }
+        let m = accepted + 1
+        if m < width {
+            restore(mark)
+            replayChunk(Array(fed.prefix(m)), b, idsBuf, at: p0)
+        } else {
+            recSlot = (recSlot + width) % recSlots
+            pos = p0 + width
+        }
+        if let d = mtp, let prev = bSpecPrev {
+            redraft(d, prev, b, fed, from: mtpBase, at: p0, count: m)
+        }
+        keepPrev(b.normed, row: m - 1)
+        noteFed(fed.prefix(m), at: p0)
+        lookup!.accepted(accepted, of: drafts.count)
+        lookCycles += 1
+        lookCommitted += m
+        lookDrafted += drafts.count
+        lookAccepted += accepted
+        return Array(drafts.prefix(accepted)) + [bonus]
+    }
+
+    private func redraft(_ d: QwenMetalMTP, _ prev: MTLBuffer,
+                         _ b: BatchScratch, _ fed: [Int32], from base: Int,
+                         at p0: Int, count m: Int) {
+        let c = cfg
+        d.truncate(to: base)
+        let cb = ctx.queue.makeCommandBuffer()!
+        let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
+        let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
+        let stride = MemoryLayout<Float>.stride
+        var j = 0
+        while j < m {
+            let row = j == 0 ? 0 : (j - 1) * c.nEmbd * stride
+            d.encodeStep(f, token: Int(fed[j]),
+                         hidden: j == 0 ? prev : b.normed,
+                         hiddenOffBytes: row,
+                         ropePos: p0 + j, head: false)
+            j += 1
+        }
+        e.endEncoding()
+        commitTimed(cb, "lookup.redraft")
+    }
+
+    private func fillIds(_ buf: MTLBuffer, _ ids: [Int32]) {
+        buf.contents().withMemoryRebound(to: Int32.self, capacity: ids.count) {
+            p in
+            for k in 0..<ids.count { p[k] = ids[k] }
+        }
+    }
+
+    private func replayChunk(_ ids: [Int32], _ b: BatchScratch,
+                             _ idsBuf: MTLBuffer, at p0: Int) {
+        let c = cfg
+        let n = ids.count
+        fillIds(idsBuf, ids)
+        let cb = ctx.queue.makeCommandBuffer()!
+        let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
+        let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
+        f.embedBatch(ids: idsBuf, weightOff: off(model.tokEmbd), out: b.x,
+                     nEmbd: c.nEmbd, N: n, type: model.tokEmbd.type)
+        gathered(f, x: b.x, rows: n)
+        _ = encodeChunk(f, b, N: n, basePos: p0, pos3: nil, head: false,
+                        ring: StateRing(slot0: recSlot, slots: recSlots))
+        e.endEncoding()
+        commitTimed(cb, "lookup.replay")
+        recSlot = (recSlot + n) % recSlots
+        pos = p0 + n
     }
 
     public func logits(_ hidden: MTLBuffer) -> [Float] {

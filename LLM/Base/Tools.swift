@@ -1247,30 +1247,36 @@ public enum Tools {
     }
 
     static func oneSection(_ name: String, _ parts: [WikiSection],
-                           budget: Int) -> Composed {
+                           budget: Int) -> Composed? {
         let wanted = name.lowercased()
         let found = parts.first { s in s.title.lowercased() == wanted }
             ?? parts.first { s in s.title.lowercased().hasPrefix(wanted) }
-        var out: Composed
-        if let found {
-            out = Composed(text: clampText(headed(found), budget),
-                           shown: [found.title], omitted: [])
-        } else {
-            out = Composed(
-                text: "No section named \"\(name)\". The sections are: "
-                    + parts.map { s in s.title }.joined(separator: "; "),
-                shown: [], omitted: [])
+        return found.map { found in
+            Composed(text: clampText(headed(found), budget),
+                     shown: [found.title], omitted: [])
         }
-        return out
+    }
+
+    static func noSection(_ name: String) -> String {
+        "No section named \"" + name + "\", so the article follows.\n\n"
     }
 
     static func composed(_ text: String, query: String, section: String,
                          budget: Int, ranker: ReadBudget.Ranker?)
         async -> Composed {
         let split = sections(text)
+        let one = section.isEmpty
+            ? nil : oneSection(section, split.sections, budget: budget)
         var out: Composed
-        if !section.isEmpty {
-            out = oneSection(section, split.sections, budget: budget)
+        if let one {
+            out = one
+        } else if !section.isEmpty {
+            let note = noSection(section)
+            let whole = await composed(text, query: query, section: "",
+                                       budget: budget - note.count,
+                                       ranker: ranker)
+            out = Composed(text: note + whole.text, shown: whole.shown,
+                           omitted: whole.omitted)
         } else {
             let whole = ([split.lead] + split.sections.map { s in headed(s) })
                 .joined(separator: "\n\n")

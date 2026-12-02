@@ -72,6 +72,59 @@ enum Q2_0 {
     }
 }
 
+enum PTQ1_0 {
+    static let qk = 128
+    static let blockBytes = 28
+    static let scaleOffset = 26
+    static let pow3: [UInt8] = [1, 3, 9, 27, 81]
+
+    static func trit(_ b: UInt8, _ n: Int) -> Int {
+        Int((UInt16(b &* pow3[n]) * 3) >> 8)
+    }
+
+    static func place(_ e: Int) -> (byte: Int, trit: Int) {
+        let out: (byte: Int, trit: Int)
+        if e < 80 {
+            out = (e & 15, e >> 4)
+        } else if e < 120 {
+            out = (16 + ((e - 80) & 7), (e - 80) >> 3)
+        } else {
+            out = (24 + ((e - 120) & 1), (e - 120) >> 1)
+        }
+        return out
+    }
+
+    static func code(_ block: UnsafeRawPointer, _ e: Int) -> Int {
+        let at = place(e)
+        return trit(block.load(fromByteOffset: at.byte, as: UInt8.self),
+                    at.trit)
+    }
+
+    static func scale(_ block: UnsafeRawPointer) -> Float {
+        Float(block.loadUnaligned(fromByteOffset: scaleOffset,
+                                  as: Float16.self))
+    }
+
+    static func dequant(_ base: UnsafeRawPointer, count n: Int,
+                        into out: UnsafeMutablePointer<Float>) {
+        var p = base
+        var o = 0
+        for _ in 0..<(n / qk) {
+            let d = scale(p)
+            for e in 0..<qk { out[o + e] = Float(code(p, e) - 1) * d }
+            p += blockBytes
+            o += qk
+        }
+    }
+
+    static func blockDot(_ block: UnsafeRawPointer, _ x: UnsafePointer<Float>,
+                         _ k: Int) -> Float {
+        var acc: Float = 0
+        for e in 0..<qk { acc += Float(code(block, e) - 1) * x[k + e] }
+        return acc * scale(block)
+    }
+}
+
 enum QB {
     static func matvec(_ w: GGUFTensor, x: [Float], out: inout [Float]) {
         GQ.matvec(w, x: x, out: &out)
@@ -89,7 +142,7 @@ enum Dense {
                                  _ outDim: Int) -> [Float] {
         var flat: [Float]
         switch t.type {
-        case .q2_0, .q2_64, .q4_0:
+        case .q2_0, .q2_64, .ptq1_0, .q4_0:
             flat = [Float](repeating: 0, count: inDim * outDim)
             var row = [Float](repeating: 0, count: inDim)
             for m in 0..<outDim {

@@ -16,6 +16,12 @@ public final class SpeechGate: @unchecked Sendable {
     private static let preRoll = 0.150
     private static let postRoll = 0.300
     private static let hangover = 0.700
+    private static let longAfter = 6.0
+    private static let longHangover = 0.500
+    private static let underMain: Float = 0.316
+    private static let mainSettle = 0.300
+    private static let mainVoiced = 1.0
+    private static let mainFrames = 1500
     private static let minSpeech = 0.250
     private static let hop = 0.020
     private static let speechOverFloor: Float = 3
@@ -42,6 +48,8 @@ public final class SpeechGate: @unchecked Sendable {
     private var quietRun = 0
     private var consumed = 0
     private var startedAt = 0
+    private var loudFrames: [Float] = []
+    private var mainVoice: Float = 0
 
     public init(rate: Double, maxSeconds: Double) {
         self.rate = rate
@@ -80,7 +88,7 @@ public final class SpeechGate: @unchecked Sendable {
         let bar = threshold()
         recent = bar > 0 ? e / bar : 0
         if e > loudestFrame { loudestFrame = e }
-        let loud = e > bar
+        let loud = e > bar && e > mainBar()
         var out: Utterance? = nil
         if loud {
             if !speaking {
@@ -91,6 +99,11 @@ public final class SpeechGate: @unchecked Sendable {
                 preRollRing = []
             }
             current.append(contentsOf: frame)
+            loudFrames.append(e)
+            if loudFrames.count > SpeechGate.mainFrames {
+                loudFrames.removeFirst(loudFrames.count
+                                       - SpeechGate.mainFrames)
+            }
             quietRun = 0
             if Double(current.count) / rate >= ceiling {
                 out = close(hard: true)
@@ -98,7 +111,7 @@ public final class SpeechGate: @unchecked Sendable {
         } else if speaking {
             current.append(contentsOf: frame)
             quietRun += 1
-            if Double(quietRun) * SpeechGate.hop >= SpeechGate.hangover {
+            if Double(quietRun) * SpeechGate.hop >= pause() {
                 out = close(hard: false)
             }
         } else {
@@ -118,12 +131,18 @@ public final class SpeechGate: @unchecked Sendable {
                        current.count)
         let cut = current.count - max(tail - keep, 0)
         let voiced = Double(max(0, current.count - openPreRoll - tail)) / rate
+        let level = mainLevel()
         var out: Utterance? = nil
-        if voiced >= SpeechGate.minSpeech {
+        if voiced >= SpeechGate.minSpeech,
+           level >= mainVoice * SpeechGate.underMain {
             out = Utterance(samples: Array(current[0 ..< cut]),
                             startSeconds: Double(startedAt) / rate,
                             hardCut: hard, rate: rate)
+            if voiced >= SpeechGate.mainVoiced {
+                mainVoice = max(mainVoice, level)
+            }
         }
+        if !hard { loudFrames = [] }
         current = []
         preRollRing = []
         speaking = hard
@@ -131,6 +150,21 @@ public final class SpeechGate: @unchecked Sendable {
         startedAt = hard ? consumed : startedAt
         quietRun = 0
         return out
+    }
+
+    private func pause() -> Double {
+        Double(current.count) / rate >= SpeechGate.longAfter
+            ? SpeechGate.longHangover : SpeechGate.hangover
+    }
+
+    private func mainLevel() -> Float {
+        let top = loudFrames.sorted().suffix(max(1, loudFrames.count / 2))
+        return top.isEmpty ? 0 : top.reduce(0, +) / Float(top.count)
+    }
+
+    private func mainBar() -> Float {
+        Double(loudFrames.count) * SpeechGate.hop >= SpeechGate.mainSettle
+            ? mainLevel() * SpeechGate.underMain : 0
     }
 
     private func energy(_ frame: [Float]) -> Float {

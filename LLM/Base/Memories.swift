@@ -158,9 +158,9 @@ import Observation
 
     static func line(_ concept: Concept,
                      window: (from: Int, to: Int)? = nil) -> String {
-        var out = "- " + concept.title
+        var out = "- " + concept.title + Memories.dated(concept)
         if concept.description.lowercased().hasPrefix(Memories.opening) {
-            out = "- " + concept.description
+            out = "- " + concept.description + Memories.dated(concept)
         } else if !concept.description.isEmpty {
             out += ": " + concept.description
         }
@@ -334,11 +334,12 @@ import Observation
         if !facts.isEmpty { block += "What I told you about myself:\n" }
         for note in facts.prefix(Memories.listedFacts) {
             block += "- " + (note.description.isEmpty
-                ? note.title : note.description) + "\n"
+                ? note.title : note.description) + Memories.dated(note) + "\n"
         }
         if !chats.isEmpty { block += "Our earlier conversations:\n" }
         for note in chats.prefix(Memories.listedChats) {
-            block += "- " + note.title + ": " + note.description + "\n"
+            block += "- " + note.title + Memories.dated(note) + ": "
+                + note.description + "\n"
         }
         let shown = Array(facts.prefix(Memories.listedFacts))
             + Array(chats.prefix(Memories.listedChats))
@@ -620,6 +621,54 @@ import Observation
     }
 
     nonisolated static let stem = 5
+    nonisolated static let nearDays = 62.0
+
+    nonisolated static func undated(_ text: String,
+                                    now: Date = Flags.now()) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.isLenient = false
+        let shapes = ["MMMM d, yyyy", "MMMM d yyyy", "d MMMM yyyy", "MMMM d",
+                      "d MMMM"]
+        var out = text
+        let pattern = "(?:[A-Z][a-z]+ \\d{1,2}(?:st|nd|rd|th)?,? \\d{4})"
+            + "|(?:\\d{1,2} [A-Z][a-z]+ \\d{4})"
+            + "|(?:[A-Z][a-z]+ \\d{1,2}(?:st|nd|rd|th)?)"
+            + "|(?:\\d{1,2} [A-Z][a-z]+)"
+        let found = (try? NSRegularExpression(pattern: pattern))?
+            .matches(in: text, range: NSRange(text.startIndex..., in: text))
+            ?? []
+        for match in found.reversed() {
+            if let range = Range(match.range, in: text) {
+                let shown = String(text[range])
+                    .replacingOccurrences(of: "st,", with: ",")
+                    .replacingOccurrences(of: "nd,", with: ",")
+                    .replacingOccurrences(of: "rd,", with: ",")
+                    .replacingOccurrences(of: "th,", with: ",")
+                let near = shapes.contains { shape in
+                    f.dateFormat = shape
+                    return f.date(from: shown).map { day in
+                        Memories.near(day, shape, now)
+                    } ?? false
+                }
+                if near, let cut = Range(match.range, in: out) {
+                    out.replaceSubrange(cut, with: "a date")
+                }
+            }
+        }
+        return out
+    }
+
+    nonisolated static func near(_ day: Date, _ shape: String,
+                                 _ now: Date) -> Bool {
+        var at = day
+        if !shape.contains("yyyy") {
+            let year = Calendar.current.component(.year, from: now)
+            at = Calendar.current.date(bySetting: .year, value: year,
+                                       of: day) ?? day
+        }
+        return abs(at.timeIntervalSince(now)) <= Memories.nearDays * 86400
+    }
 
     nonisolated static func grounded(_ draft: Draft, in said: String)
         -> Bool {
@@ -634,7 +683,7 @@ import Observation
         let asking = Memories.askings.contains { phrase in
             stated.contains(phrase)
         }
-        let counted = Memories.numbers(draft.description)
+        let counted = Memories.numbers(Memories.undated(draft.description))
             .isSubset(of: Memories.numbers(said))
         return !claimed.isEmpty && spoken.count * 2 >= claimed.count
             && !asking && counted
@@ -664,7 +713,81 @@ import Observation
 
     nonisolated static func generatedLine(_ by: String) -> String {
         "generated: { by: " + by + ", at: "
-            + Store.iso.string(from: Date()) + " }"
+            + Store.iso.string(from: Flags.now()) + " }"
+    }
+
+    nonisolated static let changedKey = "changed:"
+    nonisolated static let createdKey = "created:"
+
+    nonisolated static func createdLines(_ existing: Concept?) -> [String] {
+        let kept = existing?.extraFrontmatter.contains { line in
+            line.hasPrefix(Memories.createdKey)
+        } ?? false
+        let at = existing?.generatedAt ?? Flags.now()
+        return kept || existing == nil ? []
+            : [Memories.createdKey + " " + Store.iso.string(from: at)]
+    }
+
+    nonisolated static func createdAt(_ concept: Concept) -> Date? {
+        concept.extraFrontmatter.first { line in
+            line.hasPrefix(Memories.createdKey)
+        }.flatMap { line in
+            Store.iso.date(from: String(line.dropFirst(
+                Memories.createdKey.count))
+                .trimmingCharacters(in: .whitespaces))
+        }
+    }
+
+    nonisolated static func changedLine() -> String {
+        Memories.changedKey + " " + Store.iso.string(from: Flags.now())
+    }
+
+    nonisolated static func changedAt(_ concept: Concept) -> Date? {
+        concept.extraFrontmatter.last { line in
+            line.hasPrefix(Memories.changedKey)
+        }.flatMap { line in
+            Store.iso.date(from: String(line.dropFirst(
+                Memories.changedKey.count))
+                .trimmingCharacters(in: .whitespaces))
+        }
+    }
+
+    nonisolated static func dated(_ concept: Concept,
+                                  now: Date = Flags.now()) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "d MMMM yyyy"
+        let made = Memories.createdAt(concept) ?? concept.generatedAt
+            ?? MemoryStore.fetchedAt(concept)
+        let changed = Memories.changedAt(concept)
+        var out = ""
+        if let made {
+            out = " (noted " + f.string(from: made) + ", "
+                + Memories.ago(made, now)
+            if let changed,
+               Memories.ago(changed, now) != Memories.ago(made, now) {
+                out += "; changed " + f.string(from: changed) + ", "
+                    + Memories.ago(changed, now)
+            }
+            out += ")"
+        }
+        return out
+    }
+
+    nonisolated static func ago(_ then: Date, _ now: Date) -> String {
+        let calendar = Calendar.current
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: then),
+            to: calendar.startOfDay(for: now)).day ?? 0
+        let out: String
+        if days <= 0 {
+            out = "today"
+        } else if days == 1 {
+            out = "yesterday"
+        } else {
+            out = "\(days) days ago"
+        }
+        return out
     }
 
     public var modelName = "model"

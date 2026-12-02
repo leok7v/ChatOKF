@@ -172,6 +172,8 @@ import TTS
     private(set) var speaking = false
     private(set) var paused = false
     private(set) var spokenText: String?
+    private(set) var sounding = false
+    @ObservationIgnored var onDuplexLost: (@MainActor () -> Void)?
 
     private(set) var engaged = false
     @ObservationIgnored private var generating = false
@@ -202,7 +204,11 @@ import TTS
         player?.onSpeaking = { [weak self] tag in
             Task { @MainActor in
                 self?.spokenText = tag.flatMap { t in self?.answerByTag[t] }
+                self?.sounding = tag != nil
             }
+        }
+        player?.onDuplexLost = { [weak self] in
+            Task { @MainActor in self?.onDuplexLost?() }
         }
     }
 
@@ -312,6 +318,26 @@ import TTS
             }
             player?.enqueue(text, tag: tag, voice: demoVoice ?? voiceName,
                             speed: Float(speed))
+        }
+    }
+
+    func beginDuplex(rate: Double,
+                     _ onSamples: @escaping @Sendable ([Float]) -> Void)
+        -> String? {
+        player.map { p in p.beginDuplex(rate: rate, onSamples) }
+            ?? "the reading voice is not available"
+    }
+
+    func endDuplex() {
+        stopSpeaking()
+        player?.endDuplex()
+    }
+
+    func announce(_ text: String) {
+        if enabled {
+            turnSilenced = false
+            engaged = true
+            say(text)
         }
     }
 

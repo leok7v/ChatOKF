@@ -459,7 +459,7 @@ public enum QwenMetalSelfTest {
         var lines: [String] = []
         var failed = 0
         var ran = 0
-        for ty in [GGUFType.q4_0, .q2_0, .q2_64] + gemvTypes {
+        for ty in [GGUFType.q4_0, .q2_0, .q2_64, .ptq1_0] + gemvTypes {
             if let w = widest(model, ty) {
                 let k = w.dims[0], m = w.dims[1]
                 let off = ctx.window(UInt64(w.base - model.gguf.map))

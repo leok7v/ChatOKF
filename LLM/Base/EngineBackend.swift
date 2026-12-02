@@ -201,10 +201,14 @@ public class EngineBackend<E: TextEngine, T: Tokenizing>: AgentBackend,
 
     public func precook(to cooked: URL, meta: Data) async throws {
         if attachedDir != nil {
-            try? FileManager.default.removeItem(at: cooked)
-            try engine.export(cooked)
-            try meta.write(to: cooked.appendingPathComponent("meta.json"),
+            let fm = FileManager.default
+            let cooking = cooked.appendingPathExtension("cooking")
+            try? fm.removeItem(at: cooking)
+            try engine.export(cooking)
+            try meta.write(to: cooking.appendingPathComponent("meta.json"),
                            options: .atomic)
+            try? fm.removeItem(at: cooked)
+            try fm.moveItem(at: cooking, to: cooked)
         }
     }
 

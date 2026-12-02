@@ -80,7 +80,7 @@ enum GQ {
         case .q2k, .q3k, .q4k, .q5k, .q6k, .q8k,
              .iq2_xxs, .iq2_xs, .iq3_xxs, .iq1_s, .iq3_s, .iq2_s,
              .iq4_xs, .iq1_m: out = Blocks.superBlock
-        case .q2_0: out = 128
+        case .q2_0, .ptq1_0: out = 128
         case .q2_64: out = 64
         default: out = 32
         }
@@ -93,6 +93,10 @@ enum GQ {
             Q2_0.matvec(w, x: x, out: &out)
         case .q2_64:
             Q2_0.matvec(w, x: x, out: &out, qk: 64)
+        case .ptq1_0:
+            rowParallel(w, x: x, out: &out) { p, xp, k in
+                PTQ1_0.blockDot(p, xp, k)
+            }
         case .q4_0:
             rowParallel(w, x: x, out: &out) { p, xp, k in
                 var acc: Float = 0
@@ -340,6 +344,9 @@ enum GQ {
         case .q2_64:
             Q2_0.dequant(base + from / 64 * Q2_0.blockBytes(64),
                          count: count, qk: 64, into: o)
+        case .ptq1_0:
+            PTQ1_0.dequant(base + from / PTQ1_0.qk * PTQ1_0.blockBytes,
+                           count: count, into: o)
         case .q4_0:
             Q4_0.dequant(base + from / Q4_0.qk * Q4_0.blockBytes,
                          count: count, into: o)

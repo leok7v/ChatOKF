@@ -148,6 +148,10 @@ struct SettingsView: View {
         .onChange(of: path) { _, now in
             model.settingsCategory = now.last ?? .system
         }
+        .onChange(of: model.settingsCategory) { _, now in
+            let wanted: [Category] = now == .system ? [] : [now]
+            if path != wanted { path = wanted }
+        }
     }
 
     private var regularBody: some View {

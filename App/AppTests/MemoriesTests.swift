@@ -447,6 +447,47 @@ import XCTest
             "Explain dark matter and dark energy in a few sentences."))
     }
 
+    func testADateNearTodayIsGroundedAndAQuantityIsNot() {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMMM d, yyyy"
+        let yesterday = f.string(from: Date().addingTimeInterval(-86400))
+        let said = "So I finally started a sourdough starter yesterday."
+        XCTAssertTrue(Memories.grounded(Memories.Draft(
+            title: "Started a sourdough starter",
+            description: "The user started a sourdough starter on "
+                + yesterday + "."), in: said))
+        XCTAssertFalse(Memories.grounded(Memories.Draft(
+            title: "Started a sourdough starter",
+            description: "The user started a sourdough starter on "
+                + "March 3, 1999."), in: said))
+        XCTAssertFalse(Memories.grounded(Memories.Draft(
+            title: "Started 3 sourdough starters",
+            description: "The user started 3 sourdough starters."),
+            in: said))
+    }
+
+    func testARecalledNoteSaysWhenItWasNotedAndChanged() {
+        let iso = ISO8601DateFormatter()
+        let made = iso.date(from: "2026-11-03T08:00:00Z")!
+        let changed = iso.date(from: "2026-11-20T08:00:00Z")!
+        let now = iso.date(from: "2026-11-29T18:00:00Z")!
+        let note = Concept(
+            id: "home/sourdough", path: URL(fileURLWithPath: "/x.md"),
+            type: "Note", title: "Sourdough starter",
+            description: "The user keeps a sourdough starter.", tags: [],
+            status: "", staleAfter: nil, generatedBy: "m", verifiers: [],
+            generatedAt: made,
+            extraFrontmatter: ["changed: " + iso.string(from: changed)],
+            body: "", links: [], hash: 0)
+        XCTAssertEqual(Memories.dated(note, now: now),
+                       " (noted 3 November 2026, 26 days ago; changed "
+                       + "20 November 2026, 9 days ago)")
+        XCTAssertEqual(Memories.ago(now, now), "today")
+        XCTAssertTrue(Flags.todayLine(now).hasPrefix("It is Sunday, "
+                                                     + "29 November 2026"))
+    }
+
     func testATitleTheUserNeverSaidIsNotGrounded() {
         let asked = "If I put 1000 dollars in a savings account at 5 percent "
             + "compound interest, how much is it after 22 years?"

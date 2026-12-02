@@ -42,7 +42,8 @@ final class ModelNamingTests: XCTestCase {
 
     func testOnlyTheHybridsOf4BAndUpShiftAFullContext() {
         for name in ["Qwen3.5-4B", "Qwen3.5-9B", "Ternary-Bonsai-2-4B",
-                     "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B"] {
+                     "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B",
+                     "Ternary-Bonsai-2.5-27B"] {
             XCTAssertEqual(Models.shift(name), .soft, name)
         }
         for name in ["Qwen3.5-2B", "Ternary-Bonsai-2-2B", "gemma-4-E2B",
@@ -50,6 +51,19 @@ final class ModelNamingTests: XCTestCase {
                      "Ternary-Bonsai-1.7B", "Ternary-Bonsai-27B"] {
             XCTAssertEqual(Models.shift(name), .off, name)
         }
+    }
+
+    func testARetiredModelIsKeptOnDiskAndNeverOfferedAgain() {
+        let retired = ["Qwen3.5-2B", "Qwen3.5-4B", "Qwen3.5-9B",
+                       "Qwen3.8-27B-IQ1_S", "Ternary-Bonsai-2-27B"]
+        let every = Set(Models.every)
+        let held = Models.downloaded
+        for name in retired where every.contains(name) {
+            XCTAssertNotNil(ModelCatalog.source(name), name)
+            XCTAssertEqual(Models.all.contains(name), held.contains(name),
+                           name)
+        }
+        XCTAssertTrue(retired.contains { name in every.contains(name) })
     }
 
 }
@@ -635,4 +649,20 @@ private final class ParkBackend: AgentBackend, @unchecked Sendable {
         await forget(id, model)
     }
 
+}
+
+final class BargeInFoldTests: XCTestCase {
+
+    func testAQuestionWithNoAnswerYetIsKeptForTheNextTurn() {
+        let asked = Message(fromUser: true, text: "What is dark energy?")
+        let silent = Message(fromUser: false, text: "")
+        XCTAssertEqual(ChatModel.unanswered([asked, silent]),
+                       "What is dark energy?")
+        let spoken = Message(fromUser: true, text: "Spoken, 1.9s",
+                             placeholder: true)
+        XCTAssertEqual(ChatModel.unanswered([spoken, silent]), "")
+        let answered = Message(fromUser: false, text: "Dark energy is")
+        XCTAssertEqual(ChatModel.unanswered([asked, answered]), "")
+        XCTAssertEqual(ChatModel.unanswered([silent]), "")
+    }
 }

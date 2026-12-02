@@ -40,7 +40,11 @@ final class VoicePlayer: @unchecked Sendable {
 
     var onActivity: (@Sendable (Bool) -> Void)?
     var onSpeaking: (@Sendable (Int?) -> Void)?
+    var onDuplexLost: (@Sendable () -> Void)?
+    private var duplexSince = Date()
+    private static let duplexGrace = 2.0
     private var holding = false
+    private var duplexOn = false
     private var demoFile: AVAudioFile?
     private var demoHost: UInt64 = 0
     private var demoWritten = 0.0
@@ -67,8 +71,17 @@ final class VoicePlayer: @unchecked Sendable {
     }
 
     private func recover() {
+        lock.lock()
+        let lost = duplexOn && Date().timeIntervalSince(duplexSince)
+            >= VoicePlayer.duplexGrace
+        let kept = duplexOn && !lost
+        lock.unlock()
+        if lost {
+            log("engine reconfigured in duplex, the conversation ends")
+            onDuplexLost?()
+        }
         nodeQueue.async { [weak self] in
-            if let self {
+            if let self, !lost, !kept {
                 self.lock.lock()
                 let lost = self.pending
                 let wasRunning = self.running
@@ -274,6 +287,84 @@ final class VoicePlayer: @unchecked Sendable {
         }
     }
 
+    var duplex: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return duplexOn
+    }
+
+    func beginDuplex(rate: Double,
+                     _ onSamples: @escaping @Sendable ([Float]) -> Void)
+        -> String? {
+        stop()
+        return nodeQueue.sync { openDuplex(rate: rate, onSamples) }
+    }
+
+    private func openDuplex(rate: Double,
+                            _ onSamples: @escaping @Sendable ([Float]) -> Void)
+        -> String? {
+        var failure: String? = "no input format"
+        node.stop()
+        engine.stop()
+        AudioSession.beginConversation()
+        do {
+            try engine.inputNode.setVoiceProcessingEnabled(true)
+            let native = engine.inputNode.outputFormat(forBus: 0)
+            let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                     sampleRate: native.sampleRate,
+                                     channels: 1, interleaved: false)
+            let tap = mono.flatMap { from in
+                native.sampleRate > 0
+                    ? Microphone.Resampler(from: from, rate: rate) : nil
+            }
+            if let mono, let tap {
+                engine.connect(engine.mainMixerNode, to: engine.outputNode,
+                               format: mono)
+                engine.inputNode.installTap(onBus: 0, bufferSize: 1024,
+                                            format: mono) { buffer, _ in
+                    let heard = tap.samples(buffer)
+                    if !heard.isEmpty { onSamples(heard) }
+                }
+                engine.prepare()
+                try engine.start()
+                lock.lock()
+                running = true
+                duplexOn = true
+                duplexSince = Date()
+                lock.unlock()
+                prime()
+                failure = nil
+                log(String(format: "duplex on, input %.0f Hz %d ch, %@",
+                           native.sampleRate, native.channelCount,
+                           AudioSession.describe()))
+            }
+        } catch {
+            failure = error.localizedDescription
+        }
+        if failure != nil { closeDuplex() }
+        return failure
+    }
+
+    func endDuplex() {
+        stop()
+        nodeQueue.sync { closeDuplex() }
+    }
+
+    private func closeDuplex() {
+        engine.inputNode.removeTap(onBus: 0)
+        node.stop()
+        engine.stop()
+        try? engine.inputNode.setVoiceProcessingEnabled(false)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode,
+                       format: nil)
+        lock.lock()
+        running = false
+        duplexOn = false
+        lock.unlock()
+        AudioSession.endConversation()
+        log("duplex off | \(counts())")
+    }
+
     func stop() {
         lock.lock()
         unsynthesized.removeAll()
@@ -441,7 +532,7 @@ final class VoicePlayer: @unchecked Sendable {
     func idle() {
         lock.lock()
         let quiet = synthesizing == 0 && buffered == 0
-            && unsynthesized.isEmpty && !holding
+            && unsynthesized.isEmpty && !holding && !duplexOn
         let wasRunning = running
         if quiet { running = false }
         lock.unlock()

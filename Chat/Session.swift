@@ -268,7 +268,7 @@ public enum TurnEvent: Sendable {
                 }
             } else {
                 let c = try QwenMetalChat(ggufPath: path)
-                c.engine.loadMTP(drafts: c.mtpDrafts)
+                c.loadDrafters()
                 Session.draftCount = c.mtpDrafts
                 let backend = c.backend()
                 built = Session.built(
@@ -724,7 +724,6 @@ public enum TurnEvent: Sendable {
             modelSupportsReasoningEffort = effortLevels.count > 1
             voiceRules = config.voice
             let thinkingActive = config.thinking && modelSupportsThinking
-                && !config.voice
             let wire = effortSpelling(config.reasoningEffortRaw,
                                       slot: config.reasoningEffortSlot,
                                       in: effortLevels)

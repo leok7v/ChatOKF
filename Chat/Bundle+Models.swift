@@ -36,19 +36,6 @@ public extension Bundle {
 
 public enum Models {
 
-    private static func qwen38(_ gb: Int) -> String? {
-        let out: String?
-        switch gb {
-        case ..<9: out = nil
-        case ..<16: out = "Qwen3.8-27B-IQ1_S"
-        case ..<24: out = "Qwen3.8-27B-IQ2_XXS"
-        case ..<32: out = "Qwen3.8-27B-IQ3_XXS"
-        case 32: out = "Qwen3.8-27B-IQ4_XS"
-        default: out = "Qwen3.8-27B-Q4_K_S"
-        }
-        return out
-    }
-
     private static func gemmaRung(_ gb: Int) -> String? {
         let out: String?
         switch gb {
@@ -72,6 +59,7 @@ public enum Models {
                "Ternary-Bonsai-27B", "Ternary-Bonsai-1.7B",
                "Ternary-Bonsai-2-2B", "Ternary-Bonsai-2-4B",
                "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B",
+               "Ternary-Bonsai-2.5-27B",
                "gemma-4-E2B", "gemma-4-E4B", "gemma-4-12B"]
     }
 
@@ -91,17 +79,13 @@ public enum Models {
         var band: Set<String> = []
         if isOS {
             if let rung = gemmaRung(gb) { band.insert(rung) }
-            if gb >= 7 { band.insert("Qwen3.5-4B") }
             if gb >= 7 { band.insert("Ternary-Bonsai-2-4B") }
             if gb >= 7 { band.insert("Ternary-Bonsai-2-9B") }
-            if gb == 4 { band.insert("Qwen3.5-2B") }
             if gb <= 4 { band.insert("Ternary-Bonsai-2-2B") }
         } else {
-            if gb >= 8 { band.insert("Qwen3.5-4B") }
-            if gb >= 16 { band.insert("Qwen3.5-9B") }
-            if let one = qwen38(gb) { band.insert(one) }
+            if gb >= 8 { band.insert("Ternary-Bonsai-2-4B") }
             if gb >= 8 { band.insert("Ternary-Bonsai-2-9B") }
-            if gb >= 9 { band.insert("Ternary-Bonsai-2-27B") }
+            if gb >= 9 { band.insert("Ternary-Bonsai-2.5-27B") }
             band.insert("Ternary-Bonsai-1.7B")
             band.insert(fallback)
             if gb >= 8 { band.insert(e4b) }
@@ -129,6 +113,7 @@ public enum Models {
     static let softShift: Set<String> = [
         "Qwen3.5-4B", "Qwen3.5-9B", "Ternary-Bonsai-2-4B",
         "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B",
+        "Ternary-Bonsai-2.5-27B",
     ]
 
     public static func shift(_ name: String) -> ChatSession.ShiftMode {
@@ -198,6 +183,7 @@ public enum Models {
             case "Ternary-Bonsai-2-4B": out = "Bonsai2 4B"
             case "Ternary-Bonsai-2-9B": out = "Bonsai2 9B"
             case "Ternary-Bonsai-2-27B": out = "Bonsai2 27B"
+            case "Ternary-Bonsai-2.5-27B": out = "Bonsai2.5 27B"
             case "gemma-4-E2B", "gemma-4-E2B-MTP": out = "Gemma E2B"
             case "gemma-4-E4B", "gemma-4-E4B-MTP": out = "Gemma E4B"
             case "gemma-4-12B", "gemma-4-12B-MTP": out = "Gemma 12B"

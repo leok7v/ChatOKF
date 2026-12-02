@@ -1,18 +1,7 @@
 import Foundation
 import LLM
 
-// Exactly 512 tokens under the Qwen3.5-0.8B and QwenPaw-2B tokenizers; it
-// must equal llama-bench -p 512, so do NOT reflow these paragraphs.
-let benchPrompt = """
-You are advising the treasury team of a mid-sized manufacturing company. The company has taken on a large amount of floating-rate debt tied to a short-term reference rate, and management is worried that interest rates may rise over the next few years, which would increase their interest expense and squeeze margins. The CFO has heard that interest rate swaps can be used to manage this risk but does not understand how they actually work, what they cost, or what could go wrong. She has asked you to prepare a thorough written explanation that she can share with the board of directors at the next quarterly meeting.
-
-Please write a clear, well-structured explanation that covers all of the following points in detail. First, define what an interest rate swap is and describe the two legs of a plain vanilla fixed-for-floating swap, explaining who pays what to whom and how the net settlement is calculated on each payment date. Second, walk through a concrete numerical example: assume a notional amount of fifty million dollars, a fixed rate of four percent, a floating rate that starts at three percent, and semi-annual payments, and show what happens to the cash flows if the floating rate rises to five percent. Third, explain how entering this swap changes the company's overall interest rate exposure and why it can be described as converting floating-rate debt into synthetic fixed-rate debt. Fourth, describe the main risks the company still faces after entering the swap, including counterparty credit risk, basis risk, and the consequences of wanting to exit the swap early if rates move against them. Finally, summarize the situations in which a swap is a good idea and the situations in which the company might prefer an interest rate cap, a collar, or simply refinancing into fixed-rate debt instead.
-
-Before you begin, note that the board is also concerned about how a swap would appear in the company's financial statements and whether it introduces earnings volatility, so please include a short, non-technical note on how hedge accounting can align the swap's gains and losses with the underlying debt, and what happens if the hedge is later judged to be ineffective. Assume the debt has seven years remaining and cannot be prepaid without a significant penalty.
-
-Please explain everything in plain language suitable for board members who are intelligent but not financial specialists, define any technical terms the first time you use them, and use short worked examples wherever they help make the mechanics concrete. Finally, close with a brief numbered checklist the board can review during the meeting, along with three short questions the directors should ask management before approving any hedging decision.
-
-"""
+let benchPrompt = BenchPrompt.text
 
 // onReasoning / onTool fire on the session's task; the content stream here.
 final class Acc: @unchecked Sendable {
@@ -338,6 +327,11 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     if rawArgs.contains("--mtp-verify") || rawArgs.contains("--mtp-bench") {
         try runMetalMTP(arg1, verify: rawArgs.contains("--mtp-verify"))
     }
+    if rawArgs.contains("--decode-profile") { try runDecodeProfile(arg1) }
+    if rawArgs.contains("--lookup-verify")
+        || rawArgs.contains("--lookup-bench") {
+        try runMetalLookup(arg1, verify: rawArgs.contains("--lookup-verify"))
+    }
     if args.flag("--tap") {
         let tap = args.values("--tap", 2)
         let dir = tap.count > 0 ? tap[0] : "tmp/tap"
@@ -505,6 +499,7 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
         if let drill = memoryDrill {
             asked = await drill.before(user, pp: await session.lastMetrics.pp)
         }
+        if index == 0 { asked = Flags.todayLine() + "\n\n" + asked }
         stream = session.reply(
             asked, onReasoning: onReasoning,
             onTool: { name in tools.add(name) },
@@ -629,7 +624,9 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     eng.reset()
     eng.sampler = mtpSampler(chat)
     var spec: [Int32] = []
+    let e0 = Date()
     var cur = eng.extend(ids)
+    let ppSec = Date().timeIntervalSince(e0)
     let s0 = Date()
     // Through decode(), the path the app takes: gates the queue too.
     var k2 = 0
@@ -658,11 +655,152 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
             .joined(separator: " "))
     } else {
         print(String(
-            format: "Metal/GPU  tg%d %.1f t/s  |  MTP n=%d %.1f t/s  [%@]",
-            gen, Double(gen) / plainSec, n, Double(gen) / specSec,
+            format: "Metal/GPU  tg%d %.1f t/s  |  MTP n=%d pp%d %.1f t/s  "
+                + "tg %.1f t/s  [%@]",
+            gen, Double(gen) / plainSec, n, ids.count,
+            Double(ids.count) / ppSec, Double(gen) / specSec,
             sampled ? "sampled seed \(seedVal != 0 ? seedVal : 1)" : "greedy"))
     }
     print(String(format: "  %.2f tok/cycle over %d cycles, accept %.0f%%",
                  tpc, cycles, acc * 100))
+    exit(0)
+}
+
+typealias ProfileRow = (kernel: String, tensor: String, bytes: Int,
+                        ms: Double)
+
+func profileKey(_ r: ProfileRow) -> String {
+    let parts = r.tensor.split(separator: ".")
+    let short = parts.count > 2 && parts[0] == "blk"
+        ? parts.dropFirst(2).joined(separator: ".") : r.tensor
+    return short.isEmpty ? r.kernel : r.kernel + " " + short
+}
+
+func profileTable(_ rows: [ProfileRow], plainMs: Double) -> String {
+    var sums: [String: (n: Int, ms: Double, bytes: Int)] = [:]
+    for r in rows {
+        let k = profileKey(r)
+        let s = sums[k] ?? (0, 0, 0)
+        sums[k] = (s.n + 1, s.ms + r.ms, s.bytes + r.bytes)
+    }
+    let total = rows.reduce(0) { a, r in a + r.ms }
+    var out = String(format: "dispatches %d  sum %.2f ms  plain token "
+        + "%.2f ms\n", rows.count, total, plainMs)
+    out += "key                                        n      ms   share  "
+        + "us/disp   GB/s\n"
+    for (k, s) in sums.sorted(by: { a, b in a.value.ms > b.value.ms }) {
+        let gbs = s.bytes > 0 ? Double(s.bytes) / (s.ms / 1000) / 1e9 : 0
+        let pad = String(repeating: " ", count: max(0, 42 - k.count))
+        let key = k + pad
+        out += key + String(format: " %4d %7.2f  %5.1f%%  %7.1f  %5.1f\n",
+                            s.n, s.ms, s.ms / total * 100,
+                            s.ms * 1000 / Double(s.n), gbs)
+    }
+    out += "\nfirst layers, in order:\n"
+    var i = 0
+    while i < rows.count && !rows[i].tensor.hasPrefix("blk.4.") {
+        out += String(format: "%4d %8.1f us  %@ %@\n", i, rows[i].ms * 1000,
+                      rows[i].kernel, rows[i].tensor)
+        i += 1
+    }
+    return out
+}
+
+@MainActor func runDecodeProfile(_ path: String) throws {
+    let chat = try QwenMetalChat(ggufPath: path)
+    let eng = chat.engine
+    let ids = benchIds { text in
+        chat.tokenizer.encode(text, addSpecial: true)
+    }
+    eng.reset()
+    var next = eng.extend(ids)
+    var k = 0
+    while k < 16 {
+        next = eng.decodePlain(next)
+        k += 1
+    }
+    let t0 = Date()
+    k = 0
+    while k < 32 {
+        next = eng.decodePlain(next)
+        k += 1
+    }
+    let plainMs = Date().timeIntervalSince(t0) * 1000 / 32
+    var best: [ProfileRow] = []
+    var rep = 0
+    while rep < 3 {
+        let rows = eng.profileDecode(next)
+        best = best.isEmpty ? rows
+            : zip(best, rows).map { a, b in b.ms < a.ms ? b : a }
+        rep += 1
+    }
+    print(profileTable(best, plainMs: plainMs))
+    exit(0)
+}
+
+@MainActor func lookupIds(_ chat: QwenMetalChat) -> [Int32] {
+    let file = args.value("--lookup-file") ?? "LLM/Base/NgramLookup.swift"
+    let body = (try? String(contentsOfFile: file, encoding: .utf8))
+        ?? benchPrompt
+    let ask = "Repeat this file exactly, with no change and no comment:\n\n"
+        + "```\n" + body + "```"
+    let prompt = (try? renderPrompt(
+        template: chat.chatTemplate,
+        messages: [AgentMessage(role: "user", content: ask)], tools: [],
+        addGenerationPrompt: true, enableThinking: false)) ?? ask
+    return chat.tokenizer.encode(prompt, addSpecial: true)
+}
+
+@MainActor func timedDecode(_ eng: QwenMetalEngine, _ ids: [Int32],
+                            _ gen: Int, plain: Bool) -> ([Int32], Double) {
+    eng.reset()
+    var out: [Int32] = []
+    var next = eng.extend(ids)
+    let t0 = Date()
+    while out.count < gen {
+        out.append(next)
+        next = plain ? eng.decodePlain(next) : eng.decode(next)
+    }
+    return (Array(out.prefix(gen)), Date().timeIntervalSince(t0))
+}
+
+@MainActor func runMetalLookup(_ path: String, verify: Bool) throws {
+    let chat = try QwenMetalChat(ggufPath: path)
+    let eng = chat.engine
+    if let n = specNVal { eng.loadMTP(drafts: n) }
+    eng.loadLookup(NgramLookup(longest: args.int("--lookup") ?? 31,
+                               shortest: args.int("--lookup-min") ?? 16))
+    if !eng.lookupReady {
+        err("\(path): the lookup drafter did not load\n")
+        exit(1)
+    }
+    let ids = args.flag("--lookup-plain")
+        ? benchIds { text in chat.tokenizer.encode(text, addSpecial: true) }
+        : lookupIds(chat)
+    let gen = capVal ?? 256
+    let arms = args.value("--lookup-arms") ?? "both"
+    _ = timedDecode(eng, ids, 8, plain: true)
+    let (plain, plainSec) = arms == "lookup" ? ([Int32](), 0.0)
+        : timedDecode(eng, ids, gen, plain: true)
+    let (look, lookSec) = arms == "plain" ? (plain, plainSec)
+        : timedDecode(eng, ids, gen, plain: false)
+    var diff = -1
+    var i = 0
+    while i < min(plain.count, look.count) && diff < 0 {
+        if plain[i] != look[i] { diff = i }
+        i += 1
+    }
+    let cycles = max(eng.lookCycles, 1)
+    print(String(format: "LOOKUP (metal, prompt %d, gen %d): %@  |  plain "
+        + "%.1f t/s  lookup %.1f t/s", ids.count, gen,
+        arms != "both" ? "one arm, \(arms)"
+            : diff < 0 ? "EXACT" : "DIVERGES at \(diff)",
+        Double(gen) / plainSec, Double(gen) / lookSec))
+    print(String(format: "  %d cycles, %.2f tok/cycle, accept %.0f%%",
+        eng.lookCycles, Double(eng.lookCommitted) / Double(cycles),
+        Double(eng.lookAccepted) * 100 / Double(max(eng.lookDrafted, 1))))
+    if verify {
+        print("PLAIN txt: " + chat.tokenizer.decode(plain))
+    }
     exit(0)
 }

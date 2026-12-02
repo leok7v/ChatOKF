@@ -10,26 +10,80 @@ struct StateRing {
 final class DispatchSync {
     let concurrent: Bool
     var grouped = false
+    var encoder: MTLComputeCommandEncoder
+    let profile: GPUProfile?
+    var label = ""
+    var tensor = ""
+    var bytes = 0
 
-    init(concurrent: Bool) {
+    init(concurrent: Bool, encoder: MTLComputeCommandEncoder,
+         profile: GPUProfile? = nil) {
         self.concurrent = concurrent
+        self.encoder = encoder
+        self.profile = profile
+    }
+}
+
+final class GPUProfile {
+    struct Row {
+        let kernel: String
+        let tensor: String
+        let bytes: Int
+        let ms: Double
+    }
+
+    private let ctx: MetalContext
+    private var cb: MTLCommandBuffer
+    private(set) var rows: [Row] = []
+
+    init(ctx: MetalContext) {
+        self.ctx = ctx
+        cb = ctx.queue.makeCommandBuffer()!
+    }
+
+    func open() -> MTLComputeCommandEncoder {
+        cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
+    }
+
+    func cut(_ s: DispatchSync) {
+        s.encoder.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        rows.append(Row(kernel: s.label, tensor: s.tensor, bytes: s.bytes,
+                        ms: (cb.gpuEndTime - cb.gpuStartTime) * 1000))
+        s.tensor = ""
+        s.bytes = 0
+        cb = ctx.queue.makeCommandBuffer()!
+        s.encoder = open()
+    }
+
+    func close(_ s: DispatchSync) {
+        s.encoder.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
     }
 }
 
 struct MetalEnc {
     let ctx: MetalContext
-    let e: MTLComputeCommandEncoder
     let sync: DispatchSync
+    var e: MTLComputeCommandEncoder { sync.encoder }
 
     init(ctx: MetalContext, e: MTLComputeCommandEncoder,
          concurrent: Bool = false) {
         self.ctx = ctx
-        self.e = e
-        sync = DispatchSync(concurrent: concurrent)
+        sync = DispatchSync(concurrent: concurrent, encoder: e)
+    }
+
+    init(ctx: MetalContext, profile: GPUProfile) {
+        self.ctx = ctx
+        sync = DispatchSync(concurrent: true, encoder: profile.open(),
+                            profile: profile)
     }
 
     static let labels = Flags.on("gpu-labels")
     private func push(_ n: String) {
+        sync.label = n
         if MetalEnc.labels { e.pushDebugGroup(n) }
     }
     private func pop() {
@@ -37,6 +91,7 @@ struct MetalEnc {
         if sync.concurrent && !sync.grouped {
             e.memoryBarrier(scope: .buffers)
         }
+        sync.profile?.cut(sync)
     }
 
     func parallel(_ body: () -> Void) {
@@ -82,7 +137,8 @@ struct MetalEnc {
     static let spanTypes: Set<GGUFType> = [.q8_0, .iq4_nl]
 
     static let kernelPrefix: [GGUFType: String] = [
-        .q2_0: "q2_0", .q2_64: "q2_64", .q4_0: "q4_0", .q8_0: "q8_0",
+        .q2_0: "q2_0", .q2_64: "q2_64", .ptq1_0: "ptq1_0",
+        .q4_0: "q4_0", .q8_0: "q8_0",
         .iq4_nl: "iq4_nl", .bf16: "bf16", .f16: "f16", .f32: "f32",
         .q2k: "q2_k", .q3k: "q3_k", .q4k: "q4_k", .q5k: "q5_k", .q6k: "q6_k",
         .iq1_s: "iq1_s", .iq1_m: "iq1_m", .iq2_xxs: "iq2_xxs",
@@ -91,19 +147,21 @@ struct MetalEnc {
     ]
 
     static let packedGemvTypes: Set<GGUFType> = [
-        .q2_0, .q2_64, .q4_0, .bf16, .f16, .f32,
+        .q2_0, .q2_64, .ptq1_0, .q4_0, .bf16, .f16, .f32,
     ]
     static let kqGemvTypes: Set<GGUFType> = [
         .iq1_s, .iq1_m, .q4k, .q5k, .q6k, .q2k, .q3k, .iq2_xxs, .iq2_xs,
         .iq2_s, .iq3_xxs, .iq3_s, .iq4_xs, .q8_0, .iq4_nl,
     ]
-    static let narrowPackedTypes: Set<GGUFType> = [.q4_0, .q2_0, .q2_64]
+    static let narrowPackedTypes: Set<GGUFType> = [
+        .q4_0, .q2_0, .q2_64, .ptq1_0,
+    ]
     static let narrowKQTypes: Set<GGUFType> = [
         .q4k, .q5k, .q6k, .iq4_xs, .q8_0, .iq4_nl, .q3k, .iq2_s, .iq3_xxs,
         .iq3_s, .iq2_xxs, .iq2_xs, .iq1_s, .iq1_m,
     ]
     static let packedTileTypes: Set<GGUFType> = [
-        .q2_0, .q2_64, .q4_0, .iq4_nl, .q8_0,
+        .q2_0, .q2_64, .ptq1_0, .q4_0, .iq4_nl, .q8_0,
     ]
     static let kqTileTypes: Set<GGUFType> = [
         .q4k, .q5k, .q6k, .iq4_xs, .q3k, .iq2_s, .iq3_xxs, .iq3_s, .iq2_xxs,
@@ -112,7 +170,7 @@ struct MetalEnc {
     static let denseTypes: Set<GGUFType> = [.f16, .bf16, .f32]
     static let kqRowTypes: Set<GGUFType> = [.q2k, .q4k, .q6k]
     static let packedRowTypes: Set<GGUFType> = [
-        .q2_0, .q2_64, .q4_0, .q8_0, .bf16, .f16, .f32,
+        .q2_0, .q2_64, .ptq1_0, .q4_0, .q8_0, .bf16, .f16, .f32,
     ]
 
     static func kernel(_ t: GGUFType, _ family: String,
@@ -122,6 +180,8 @@ struct MetalEnc {
 
     func gemv(_ w: GGUFTensor, x: MTLBuffer, out: MTLBuffer, off: WeightRef,
               xOffBytes: Int = 0, outOffBytes: Int = 0) {
+        sync.tensor = w.name
+        sync.bytes = w.byteCount
         if Blocks.superBlocked(w.type) || MetalEnc.spanTypes.contains(w.type) {
             iqGemv(w, x: x, out: out, off: off, xOffBytes: xOffBytes,
                    outOffBytes: outOffBytes)
@@ -144,13 +204,17 @@ struct MetalEnc {
         precondition(ty != .f16 && ty != .f32 || k % 4 == 0,
                      "\(name) reads its row and x as float4, so K must be a "
                      + "multiple of 4; \(w.name) has K \(k)")
-        let rows = ty == .f16 || ty == .f32 ? 1 : 8
+        let rows = MetalEnc.gemvRows(ty)
         groups(name, (m + rows - 1) / rows, tpg: 32) { e in
             e.setBuffer(off.buf, offset: 0, index: 0)
             e.setBuffer(x, offset: xOffBytes, index: 1)
             e.setBuffer(out, offset: outOffBytes, index: 2)
             e.setBytes(&a, length: MemoryLayout<GemvArgs>.stride, index: 3)
         }
+    }
+
+    static func gemvRows(_ t: GGUFType) -> Int {
+        t == .f16 || t == .f32 ? 1 : (t == .ptq1_0 ? 4 : 8)
     }
 
     private func iqGemv(_ w: GGUFTensor, x: MTLBuffer, out: MTLBuffer,
@@ -193,7 +257,7 @@ struct MetalEnc {
                     off: WeightRef, N: Int) {
         let k = w.dims[0], m = w.dims[1]
         var a = GemvArgs(woff: off.local, K: UInt32(k), M: UInt32(m))
-        let rows = MetalEnc.narrowRows()
+        let rows = w.type == .ptq1_0 ? 8 : MetalEnc.narrowRows()
         let name = (MetalEnc.narrowPackedName(w.type) ?? "") + "\(N)"
         groups(name, (m + rows - 1) / rows, tpg: 32) { e in
             e.setBuffer(off.buf, offset: 0, index: 0)
@@ -345,9 +409,13 @@ struct MetalEnc {
                      "MetalEnc.gemm: \(name) needs simdgroup matrix units; "
                      + "this GPU has none, so its caller should have been "
                      + "gated (see Gemma4MetalBackend.supportsSoftTokens)")
-        let tgmem = fullTile ? 6144 : 8192
-        push(name)
-        let pipe = try! ctx.pipeline(name)
+        let wide = w.type == .ptq1_0 && N > 32
+        let cols = wide ? 64 : 32
+        let tgmem = wide ? (m % 64 == 0 && N % 64 == 0 ? 8192 : 16384)
+                         : (fullTile ? 6144 : 8192)
+        let kname = wide ? "ptq1_0_gemm_mm64_h" : name
+        push(kname)
+        let pipe = try! ctx.pipeline(kname)
         e.setComputePipelineState(pipe)
         e.setBuffer(off.buf, offset: 0, index: 0)
         e.setBuffer(X, offset: 0, index: 1)
@@ -356,7 +424,8 @@ struct MetalEnc {
         e.setBytes(&nn, length: 4, index: 4)
         e.setThreadgroupMemoryLength(tgmem, index: 0)
         e.dispatchThreadgroups(
-            MTLSize(width: (N + 31) / 32, height: (m + 63) / 64, depth: 1),
+            MTLSize(width: (N + cols - 1) / cols, height: (m + 63) / 64,
+                    depth: 1),
             threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         pop()
     }
@@ -434,11 +503,12 @@ struct MetalEnc {
         }
     }
 
-    func argmaxRows(x: MTLBuffer, out: MTLBuffer, n: Int, rows: Int) {
+    func argmaxRows(x: MTLBuffer, out: MTLBuffer, n: Int, rows: Int,
+                    outOffBytes: Int = 0) {
         var nn = UInt32(n)
         groups("argmax_rows", rows, tpg: 256, tgmem: 0) { e in
             e.setBuffer(x, offset: 0, index: 0)
-            e.setBuffer(out, offset: 0, index: 1)
+            e.setBuffer(out, offset: outOffBytes, index: 1)
             e.setBytes(&nn, length: 4, index: 2)
         }
     }
@@ -1099,19 +1169,22 @@ struct MetalEnc {
     }
 
     func embedBatch(ids: MTLBuffer, weightOff: WeightRef, out: MTLBuffer,
-                    nEmbd: Int, N: Int, type: GGUFType = .q2_0) {
+                    nEmbd: Int, N: Int, type: GGUFType = .q2_0,
+                    idsOffBytes: Int = 0) {
         if Blocks.superBlocked(type) {
             iqEmbedBatch(ids: ids, weightOff: weightOff, out: out,
-                         nEmbd: nEmbd, N: N, type: type)
+                         nEmbd: nEmbd, N: N, type: type,
+                         idsOffBytes: idsOffBytes)
         } else {
             packedEmbedBatch(ids: ids, weightOff: weightOff, out: out,
-                             nEmbd: nEmbd, N: N, type: type)
+                             nEmbd: nEmbd, N: N, type: type,
+                             idsOffBytes: idsOffBytes)
         }
     }
 
     private func iqEmbedBatch(ids: MTLBuffer, weightOff: WeightRef,
                               out: MTLBuffer, nEmbd: Int, N: Int,
-                              type: GGUFType) {
+                              type: GGUFType, idsOffBytes: Int) {
         var a = IQEmbedArgs(
             woff: weightOff.local, K: UInt32(nEmbd), M: UInt32(N),
             rowBytes: UInt32(GGUF.rowByteCount(type, nEmbd)),
@@ -1120,7 +1193,7 @@ struct MetalEnc {
         grid1D(MetalEnc.embedName(type),
                N * (nEmbd / Blocks.superBlock)) { e in
             e.setBuffer(weightOff.buf, offset: 0, index: 0)
-            e.setBuffer(ids, offset: 0, index: 1)
+            e.setBuffer(ids, offset: idsOffBytes, index: 1)
             e.setBuffer(out, offset: 0, index: 2)
             e.setBytes(&a, length: MemoryLayout<IQEmbedArgs>.stride, index: 3)
         }
@@ -1128,7 +1201,7 @@ struct MetalEnc {
 
     private func packedEmbedBatch(ids: MTLBuffer, weightOff: WeightRef,
                                   out: MTLBuffer, nEmbd: Int, N: Int,
-                                  type: GGUFType) {
+                                  type: GGUFType, idsOffBytes: Int) {
         var a = EmbedArgs(woff: weightOff.local, K: UInt32(nEmbd),
                           M: UInt32(N),
                           rowBytes: UInt32(GGUF.rowByteCount(type, nEmbd)))
@@ -1140,7 +1213,7 @@ struct MetalEnc {
                      "MetalEnc.embedBatch: no kernel for \(type)")
         grid1D(found!, N * nEmbd) { e in
             e.setBuffer(weightOff.buf, offset: 0, index: 0)
-            e.setBuffer(ids, offset: 0, index: 1)
+            e.setBuffer(ids, offset: idsOffBytes, index: 1)
             e.setBuffer(out, offset: 0, index: 2)
             e.setBytes(&a, length: MemoryLayout<EmbedArgs>.stride, index: 3)
         }

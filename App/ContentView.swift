@@ -185,6 +185,13 @@ struct ContentView: View {
         .modifier(TitleBarClickMonitor {
             if sidebarOpen { closeSidebar() }
         })
+        .onChange(of: model.cue) { _, cue in
+            if cue?.step == "close" {
+                if sidebarOpen { closeSidebar() }
+            } else if cue != nil, !sidebarOpen {
+                toggleSidebar()
+            }
+        }
     }
 
     private func dismissing<V: View>(_ bar: V) -> some View {

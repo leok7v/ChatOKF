@@ -38,6 +38,10 @@ public enum Flags {
         Knob(name: "mtp-drafts", takesValue: true, help:
             "MTP draft count for the ternary self-speculative decode",
             scope: .engine, defaultValue: ""),
+        Knob(name: "lookup", takesValue: false, help:
+            "n-gram lookup drafts from the chat's own tokens beside decode; "
+            + "--no-lookup decodes without it", scope: .engine,
+            defaultValue: "1"),
         Knob(name: "mtp-ring-share", takesValue: true, help:
             "max fraction of device RAM the MTP state ring may cost",
             scope: .engine, defaultValue: "0.05"),
@@ -158,6 +162,11 @@ public enum Flags {
             "the line that introduces the user in the first turn, in place "
             + "of the one built from Settings, System",
             scope: .diagnostic, defaultValue: ""),
+        Knob(name: "today", takesValue: true, help:
+            "the date and time the app takes for now, as 2026-11-03 or "
+            + "2026-11-03T08:30, running on from launch; the first turn's "
+            + "date line and the dates notes are stamped with follow it",
+            scope: .diagnostic, defaultValue: ""),
         Knob(name: "memories-folder", takesValue: true, help:
             "the folder under Application Support the notes live in, so a "
             + "scripted run leaves the user's own notes alone",
@@ -214,8 +223,13 @@ public enum Flags {
         Knob(name: "prompt", takesValue: true, help:
             "a turn the app sends at launch, repeatable and in order; "
             + "'new' leaves the conversation, 'reopen' brings it back, "
-            + "'think' taps the lightbulb, 'video', 'picture' and "
-            + "'document' tap those sample cards",
+            + "'think' taps the lightbulb, 'listen' taps the microphone, "
+            + "'video', 'picture' and 'document' tap those sample cards; "
+            + "'settings:models' opens Settings at a page, 'close' shuts it "
+            + "and the sidebar, 'sidebar', 'chats', 'memories', 'trash', "
+            + "'back', 'note', 'closenote', 'delete' and 'confirm' work the "
+            + "sidebar, 'wait:3' pauses, and 'interrupt:4:Wait, stop.' "
+            + "stops the answer 4 s into its voice and says that line",
             scope: .diagnostic, defaultValue: ""),
         Knob(name: "demo-ask-voice", takesValue: true, help:
             "a voice that reads each scripted prompt aloud before it is "
@@ -353,6 +367,32 @@ public enum Flags {
     }
 
     private static func storeKey(_ name: String) -> String { "flag.\(name)" }
+
+    public static let launched = Date()
+
+    public static let today: Date? = Flags.value("today").flatMap { text in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        let shapes = ["yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd"]
+        return shapes.lazy.compactMap { shape in
+            f.dateFormat = shape
+            return f.date(from: text)
+        }.first
+    }
+
+    public static func now() -> Date {
+        today.map { day in
+            day.addingTimeInterval(Date().timeIntervalSince(launched))
+        } ?? Date()
+    }
+
+    public static func todayLine(_ at: Date = Flags.now()) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "EEEE, d MMMM yyyy, h:mm a"
+        return "It is " + f.string(from: at) + " for me now."
+    }
 
     public static var given: String {
         arguments.dropFirst().joined(separator: " ")

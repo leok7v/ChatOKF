@@ -79,10 +79,11 @@ final class QwenMetalMTP {
     }
 
     func encodeStep(_ f: MetalEnc, token: Int, hidden: MTLBuffer,
-                    hiddenOffBytes: Int, ropePos: Int, head wantHead: Bool) {
+                    hiddenOffBytes: Int, ropePos: Int, head wantHead: Bool,
+                    tokenAt: (buf: MTLBuffer, off: Int)? = nil) {
         let c = cfg
         encodeInput(f, token: token, hidden: hidden,
-                    hiddenOffBytes: hiddenOffBytes)
+                    hiddenOffBytes: hiddenOffBytes, tokenAt: tokenAt)
         encodeAttn(f, ropePos: ropePos)
         f.add(x: bCur, y: bContrib, n: c.nEmbd)
         f.rmsnorm(x: bCur, weightOff: off(w.attnPostNorm), out: bNormed,
@@ -150,11 +151,18 @@ final class QwenMetalMTP {
     }
 
     private func encodeInput(_ f: MetalEnc, token: Int, hidden: MTLBuffer,
-                             hiddenOffBytes: Int) {
+                             hiddenOffBytes: Int,
+                             tokenAt: (buf: MTLBuffer, off: Int)? = nil) {
         let c = cfg
         let rowBytes = GGUF.rowByteCount(tokEmbd.type, c.nEmbd)
-        f.dequantRow(weightOff: off(tokEmbd) + UInt64(token * rowBytes),
-                     out: bEmbed, n: c.nEmbd, type: tokEmbd.type)
+        if let at = tokenAt {
+            f.embedBatch(ids: at.buf, weightOff: off(tokEmbd), out: bEmbed,
+                         nEmbd: c.nEmbd, N: 1, type: tokEmbd.type,
+                         idsOffBytes: at.off)
+        } else {
+            f.dequantRow(weightOff: off(tokEmbd) + UInt64(token * rowBytes),
+                         out: bEmbed, n: c.nEmbd, type: tokEmbd.type)
+        }
         if let fb = fold, let t = fb.fold.inverseTransform(tokEmbd) {
             f.hadamard(x: bEmbed, out: bEmbed, signs: fb.signs[c.nEmbd]!,
                        K: c.nEmbd, rows: 1, block: t.block, inverse: true)

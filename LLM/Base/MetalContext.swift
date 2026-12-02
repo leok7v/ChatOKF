@@ -79,6 +79,8 @@ public final class MetalContext {
         }
     }
 
+    var paysForDrafts: Bool { device.supportsFamily(.apple9) }
+
     private static var bundle: Bundle { Bundle(for: MetalContext.self) }
 
     private static let families: [(MTLGPUFamily, String)] = [

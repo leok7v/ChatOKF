@@ -5116,3 +5116,5 @@ kernel void srq_to(device const float * src [[buffer(0)]],
         dst[gid] = srq_bound(src[gid], a);
     }
 }
+
+#include "PTQ1.h"

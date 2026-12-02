@@ -18,6 +18,7 @@ extension ChatModel {
     }
 
     func openConversation(_ id: UUID) {
+        endConversation()
         commitCurrent()
         let leaving = liveConversation
         if !locked {

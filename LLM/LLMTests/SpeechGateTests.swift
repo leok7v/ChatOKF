@@ -131,4 +131,47 @@ struct SpeechGateTests {
         #expect(oneGo.first?.samples.count == dribbled.first?.samples.count,
                 "block size changed the utterance length")
     }
+
+    @Test func aQuieterVoiceDoesNotHoldTheUtteranceOpen() {
+        let said = run([SpeechGateTests.room(1.0),
+                        SpeechGateTests.tone(1.0),
+                        SpeechGateTests.tone(4.0, level: 0.06),
+                        SpeechGateTests.room(1.5)])
+        #expect(said.count == 1, "expected one utterance, got \(said.count)")
+        let secs = Double(said.first?.samples.count ?? 0) / SpeechGateTests.rate
+        #expect(abs(secs - 1.45) < 0.1,
+                "the utterance is \(secs)s, the quieter voice kept it open")
+    }
+
+    @Test func aBackgroundUtteranceAfterTheMainVoiceIsDropped() {
+        let said = run([SpeechGateTests.room(1.0),
+                        SpeechGateTests.tone(1.5),
+                        SpeechGateTests.room(1.5),
+                        SpeechGateTests.tone(1.5, level: 0.06),
+                        SpeechGateTests.room(1.5)])
+        #expect(said.count == 1, "the background voice became an utterance")
+    }
+
+    @Test func aBackgroundVoiceAloneIsStillHeard() {
+        let said = run([SpeechGateTests.room(1.0),
+                        SpeechGateTests.tone(1.5, level: 0.06),
+                        SpeechGateTests.room(1.5)])
+        #expect(said.count == 1, "a quiet speaker alone was dropped")
+    }
+
+    @Test func aLongUtteranceClosesAtAHalfSecondPause() {
+        let short = run([SpeechGateTests.room(1.0),
+                         SpeechGateTests.tone(1.0),
+                         SpeechGateTests.room(0.6),
+                         SpeechGateTests.tone(1.0),
+                         SpeechGateTests.room(1.5)])
+        #expect(short.count == 1, "a pause of 0.6 s split a short utterance")
+        let long = run([SpeechGateTests.room(1.0),
+                        SpeechGateTests.tone(6.5),
+                        SpeechGateTests.room(0.6),
+                        SpeechGateTests.tone(1.0),
+                        SpeechGateTests.room(1.5)])
+        #expect(long.count == 2,
+                "a pause of 0.6 s after 6 s gave \(long.count) utterance(s)")
+    }
 }

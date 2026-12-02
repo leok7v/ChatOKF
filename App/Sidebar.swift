@@ -138,6 +138,28 @@ struct Sidebar: View {
             MemoryNoteView(model: model, row: row, onOpen: onOpen,
                            onClose: { openNote = nil })
         }
+        .onChange(of: model.cue, initial: true) { _, cue in
+            if let cue { play(cue.step) }
+        }
+    }
+
+    private func play(_ step: String) {
+        let first = built?.items.first?.rows.first
+        switch step {
+        case "chats": chosen = .chats
+        case "memories": chosen = .memories
+        case "trash": showingTrash = true
+        case "back": showingTrash = false
+        case "note": openNote = model.memoryList.first
+        case "closenote": openNote = nil
+        case "delete": if let first { requestDelete(first) }
+        case "confirm":
+            if let row = built?.items.flatMap({ s in s.rows })
+                .first(where: { r in r.id == armedDelete }) {
+                confirmArmed(row)
+            }
+        default: break
+        }
     }
 
     @ViewBuilder

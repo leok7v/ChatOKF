@@ -200,7 +200,9 @@ public enum MemoryTools {
                 + NoteFind.stamp(Data(url.utf8))
         }
         let offset = Int(arg(args, "offset") ?? "0") ?? 0
-        return offset == 0 && out != nil && out != "pages/" ? out : nil
+        let section = arg(args, "section") ?? ""
+        return offset == 0 && section.isEmpty && out != nil
+            && out != "pages/" ? out : nil
     }
 
     static let pagingMark = "\n...[truncated: bytes "
@@ -222,8 +224,14 @@ public enum MemoryTools {
     }
 
     static func pageFailed(_ text: String) -> Bool {
-        text.hasPrefix("error") || text.hasPrefix("No ")
-            || text.hasPrefix("Article ") || text.hasPrefix("This exact")
+        let lines = text.split(separator: "\n", maxSplits: 1,
+                               omittingEmptySubsequences: false)
+        let headed = lines.count == 2 && lines[0].contains(" -- article ")
+        let body = headed ? String(lines[1]) : text
+        return [text, body].contains { t in
+            t.hasPrefix("error") || t.hasPrefix("No ")
+                || t.hasPrefix("Article ") || t.hasPrefix("This exact")
+        }
     }
 
     static func pageTitle(_ name: String, _ args: [ToolArg],

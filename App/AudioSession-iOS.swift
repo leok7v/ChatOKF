@@ -4,28 +4,55 @@ import Foundation
 enum AudioSession {
 
     nonisolated(unsafe) private static var recording = false
+    nonisolated(unsafe) private static var conversing = false
+    static let settleSeconds = 3.0
+    static let resettleSeconds = 1.0
     private static let lock = NSLock()
 
-    static func beginRecording() {
+    static func beginConversation() {
         lock.lock()
-        recording = true
+        conversing = true
         lock.unlock()
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.record, mode: .measurement)
+        try? session.setCategory(.playAndRecord, mode: .voiceChat,
+                                 options: [.defaultToSpeaker])
         try? session.setActive(true)
     }
 
-    static func endRecording() {
+    static func endConversation() {
         lock.lock()
-        recording = false
+        conversing = false
         lock.unlock()
         try? AVAudioSession.sharedInstance().setActive(
             false, options: [.notifyOthersOnDeactivation])
     }
 
+    static func beginRecording() {
+        lock.lock()
+        let held = conversing
+        recording = !held
+        lock.unlock()
+        if !held {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.record, mode: .measurement)
+            try? session.setActive(true)
+        }
+    }
+
+    static func endRecording() {
+        lock.lock()
+        let held = conversing
+        recording = false
+        lock.unlock()
+        if !held {
+            try? AVAudioSession.sharedInstance().setActive(
+                false, options: [.notifyOthersOnDeactivation])
+        }
+    }
+
     static func beginPlayback() {
         lock.lock()
-        let micActive = recording
+        let micActive = recording || conversing
         lock.unlock()
         if !micActive {
             let session = AVAudioSession.sharedInstance()
@@ -36,7 +63,7 @@ enum AudioSession {
 
     static func endPlayback() {
         lock.lock()
-        let micActive = recording
+        let micActive = recording || conversing
         lock.unlock()
         if !micActive {
             try? AVAudioSession.sharedInstance().setActive(

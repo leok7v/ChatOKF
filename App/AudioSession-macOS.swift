@@ -1,6 +1,10 @@
 import Foundation
 
 enum AudioSession {
+    static let settleSeconds = 0.5
+    static let resettleSeconds = 0.3
+    static func beginConversation() { }
+    static func endConversation() { }
     static func beginRecording() { }
     static func endRecording() { }
     static func beginPlayback() { }

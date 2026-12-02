@@ -187,6 +187,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var parkedSeconds = 0.0
 
     func sceneActive(_ active: Bool) {
+        if !active && isOS { endConversation() }
         if downloading, !active, parkedAt == nil {
             parkedAt = Date()
         } else if downloading, active, let since = parkedAt {
@@ -409,7 +410,7 @@ import UniformTypeIdentifiers
 
     var turnLive: Bool { genTask != nil || sendTask != nil }
     private(set) var stopPressed = false
-    var showsStop: Bool { turnLive && !stopPressed }
+    var showsStop: Bool { turnLive && !stopPressed && !priming }
     private(set) var pendingSend: Task<Void, Never>?
 
     var typing: Bool { !input.isEmpty }
@@ -528,20 +529,28 @@ import UniformTypeIdentifiers
     var voiceMode: Bool { speech.enabled }
 
     var thinkingActive: Bool {
-        benchOrUserThinking && modelSupportsThinking && !voiceMode
+        benchOrUserThinking && modelSupportsThinking
     }
+
+    var micInUse: Bool { listening || conversing || micOpening }
 
     init() {
         speech.onEnabledChanged = { [weak self] in self?.voiceChanged() }
+        speech.onDuplexLost = { [weak self] in
+            if self?.conversing == true {
+                self?.endConversation()
+                self?.flashNote("Microphone off")
+            }
+        }
     }
 
     private func voiceChanged() {
+        if !speech.enabled { endConversation() }
         if ready, speech.enabled != session.voiceRules {
             if messages.isEmpty, !busy {
                 newChat()
             } else {
-                session.pushThinking(thinking && !speech.enabled,
-                                     resetIfFresh: false)
+                session.pushThinking(thinkingActive, resetIfFresh: false)
                 flashNote(speech.enabled
                           ? "Voice rules from the next new chat"
                           : "Voice rules off from the next new chat")
@@ -693,7 +702,7 @@ import UniformTypeIdentifiers
         } else {
             mode = "thinking mode"
         }
-        return "Initializing engine on first use for " + mode + "."
+        return "Reading the instructions once for " + mode + "\u{2026}"
     }
     @ObservationIgnored private var pendingAsk: UUID?
 
@@ -740,6 +749,24 @@ import UniformTypeIdentifiers
             UserDefaults.standard.set(systemPrompt, forKey: "systemPrompt")
             session.systemPrompt = systemPrompt
             Session.wipePrecook()
+            cookSoon()
+        }
+    }
+    @ObservationIgnored private var promptCook: Task<Void, Never>?
+    static let cookDelay = 2.0
+
+    private func cookSoon() {
+        promptCook?.cancel()
+        promptCook = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(ChatModel.cookDelay))
+            if !Task.isCancelled, ready, !busy, !listening, !conversing {
+                if messages.isEmpty {
+                    newChat()
+                } else {
+                    flashNote("New instructions from the next new chat")
+                }
+            }
+            promptCook = nil
         }
     }
     var imageBudget: ImageBudget = {
@@ -958,6 +985,75 @@ import UniformTypeIdentifiers
             forKey: ChatModel.armedKey)
     }
 
+    struct StageCue: Equatable {
+        let serial: Int
+        let step: String
+    }
+
+    private(set) var cue: StageCue?
+    @ObservationIgnored private var cues = 0
+    @ObservationIgnored private var scripted = false
+    static let stageHold = 2.5
+    static let captureConsent = 600.0
+    static let viewSteps: Set<String> = [
+        "sidebar", "chats", "memories", "trash", "back", "note", "closenote",
+        "delete", "confirm",
+    ]
+
+    private func stage(_ step: String) {
+        cues += 1
+        cue = StageCue(serial: cues, step: step)
+    }
+
+    private func staged(_ line: String) async -> Bool {
+        let parts = line.split(separator: ":", maxSplits: 1)
+            .map { part in String(part) }
+        let head = parts.first ?? ""
+        var handled = true
+        if head == "settings" {
+            let name = parts.count > 1 ? parts[1].lowercased() : ""
+            settingsCategory = SettingsView.Category.allCases.first { c in
+                c.rawValue.lowercased() == name
+            } ?? .system
+            stage("close")
+            openSettings()
+        } else if head == "close" {
+            closeSettings()
+            stage("close")
+        } else if head == "wait" {
+            let seconds = Double(parts.count > 1 ? parts[1] : "") ?? 1
+            try? await Task.sleep(for: .seconds(seconds))
+        } else if ChatModel.viewSteps.contains(head) {
+            stage(head)
+        } else {
+            handled = false
+        }
+        if handled, head != "wait" {
+            try? await Task.sleep(for: .seconds(ChatModel.stageHold))
+        }
+        return handled
+    }
+
+    static func interruption(_ line: String)
+        -> (after: Double, said: String)? {
+        let parts = line.split(separator: ":", maxSplits: 2)
+            .map { part in String(part) }
+        return parts.count == 3 && parts[0] == "interrupt"
+            ? (Double(parts[1]) ?? 3, parts[2]) : nil
+    }
+
+    private func interrupt(after seconds: Double) async {
+        var waited = 0.0
+        while !speech.speaking && waited < 15 {
+            try? await Task.sleep(for: .milliseconds(100))
+            waited += 0.1
+        }
+        try? await Task.sleep(for: .seconds(seconds))
+        Diag.shared.report(.turn, "[script] interrupt, the voice stops")
+        speech.stopSpeaking()
+        flashHUD("Interrupted")
+    }
+
     private static let arming = Flags.on("demo-arm")
     let demo: Demo? = ChatModel.launchDemo()
     private(set) var scriptedVoice = false
@@ -1077,7 +1173,8 @@ import UniformTypeIdentifiers
                 Self.arm(demo)
                 flashNote("Demo armed: quit, start recording, tap the icon",
                           seconds: 30)
-            } else if demo != nil, scriptTask == nil {
+            } else if demo != nil, scriptTask == nil, !scripted {
+                scripted = true
                 scriptTask = Task { @MainActor in await self.runScript() }
             }
         }
@@ -1116,16 +1213,22 @@ import UniformTypeIdentifiers
                 Diag.shared.report(.turn, "[demo] capture " + (error ?? "on"))
             }
             while DemoCapture.shared.waiting
-                    && Date().timeIntervalSince(began) < 90 {
+                    && Date().timeIntervalSince(began)
+                        < ChatModel.captureConsent {
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
         try? await Task.sleep(for: .seconds(demo.delay))
         var step = 0
-        for line in demo.prompts {
+        for (at, given) in demo.prompts.enumerated() {
             step += 1
             let began = Date()
-            if line == "new" {
+            let line = ChatModel.interruption(given)?.said ?? given
+            let next = at + 1 < demo.prompts.count ? demo.prompts[at + 1] : ""
+            let cut = ChatModel.interruption(next)?.after
+            if await staged(line) {
+                Diag.shared.report(.turn, "[script] stage " + line)
+            } else if line == "new" {
                 newChat()
             } else if line == "think" {
                 toggleThinking()
@@ -1135,6 +1238,8 @@ import UniformTypeIdentifiers
                 runPictureSample()
             } else if line == "document" {
                 await runDocumentSample()?.value
+            } else if line == "listen" {
+                voice()
             } else if line == "reopen" {
                 if let id = ConversationStore.shared.list.first?.id {
                     openConversation(id)
@@ -1151,7 +1256,9 @@ import UniformTypeIdentifiers
                 send()
             }
             await settled()
-            if demo.spoken || demo.gap > 0 {
+            if let cut {
+                await interrupt(after: cut)
+            } else if demo.spoken || demo.gap > 0 {
                 await spokenOut()
                 try? await Task.sleep(for: .seconds(demo.gap))
             }
@@ -1231,7 +1338,9 @@ import UniformTypeIdentifiers
             } else if canAttachAudio {
                 sendSpoken(said)
             } else {
-                sendHeard(said)
+                resetHeard()
+                heard.add(said)
+                sendHeard()
             }
             await sendTask?.value
             await settled()
@@ -1450,6 +1559,7 @@ import UniformTypeIdentifiers
                      "a model switch never interrupts a live turn; every "
                      + "way in is gated on !busy")
         genTask?.cancel()
+        endConversation()
         session.releaseSession(parking: liveConversation)
         for img in attachedImages {
             input = AttachmentRefs.scrub(img.name, from: input)
@@ -1532,6 +1642,7 @@ import UniformTypeIdentifiers
         remembered = []
         extractedAt = nil
         lastTurnSpoken = false
+        endConversation()
         speech.stopSpeaking()
         commitCurrent()
         let leaving = liveConversation
@@ -1566,7 +1677,7 @@ import UniformTypeIdentifiers
         let titled = !readOnly && generatedTitle == nil
             && messages.count >= 2 && chars > 200
         let remembers = session.memories.active && messages.count >= 2
-            && !scriptedVoice
+            && (!scriptedVoice || Memories.folder != ChatModel.ownNotes)
         let extraction = remembers && !Models.isSimple(modelName)
             && !ChatModel.sampleTexts.contains(lastSaid)
             ? Session.Extraction(said: lastSaid, exchange: lastExchange,
@@ -1607,6 +1718,8 @@ import UniformTypeIdentifiers
                 })
         }
     }
+
+    static let ownNotes = "memories.noindex"
 
     static let sampleTexts: Set<String> = Set(
         ([sampleResearch, sampleClip, sampleEuler, sampleInterest,
@@ -1706,7 +1819,7 @@ import UniformTypeIdentifiers
     }
 
     func toggleThinking() {
-        if modelSupportsThinking, !voiceMode {
+        if modelSupportsThinking, !micInUse {
             thinking.toggle()
             session.pushThinking(thinking, resetIfFresh: messages.isEmpty)
             flashHUD(thinking ? "Thinking: On" : "Thinking: Off")
@@ -2171,54 +2284,271 @@ import UniformTypeIdentifiers
 
     @ObservationIgnored private var mic: Microphone?
     @ObservationIgnored private var gate: SpeechGate?
+    @ObservationIgnored private var ear: VoiceEar?
     @ObservationIgnored private let heard = HeardSpeech()
     @ObservationIgnored private var rateInUse: Double = 1
     @ObservationIgnored private var endOfTurn: Task<Void, Never>?
     @ObservationIgnored private var micPhrases: Task<Void, Never>?
+    @ObservationIgnored private var listenSince = Date()
+    @ObservationIgnored private var voiceSounding = false
+    @ObservationIgnored private var soundEndedAt = Date.distantPast
+    @ObservationIgnored private var micOpening = false
+    @ObservationIgnored private var misses = 0
+    @ObservationIgnored private var apologizing = false
+    private(set) var conversing = false
     private static let endOfTurnSilence = 1.5
+    static let conversationIdle = 60.0
+    static let soundGap = 1.0
+    static let missesAllowed = 3
 
     func voice() {
-        if listening { endListening() } else { beginListening() }
+        if conversing {
+            if listening { sendConversationTurn() }
+        } else if listening {
+            endListening()
+        } else {
+            beginListening()
+        }
     }
 
     private func beginListening() {
         speech.stopSpeaking()
-        if ready, !busy, let format = listenFormat {
-            let rate = format.rate
-            let maxSeconds = format.seconds
+        if ready, !busy, !micOpening, let format = listenFormat {
             if !canAttachAudio { warmTranscriber() }
-            rateInUse = rate
-            let gate = SpeechGate(rate: rate, maxSeconds: maxSeconds)
-            let mic = Microphone(rate: rate)
-            heard.clear()
+            rateInUse = format.rate
+            resetHeard()
             heardSeconds = 0
-            Task { @MainActor in
-                if await Microphone.permission() {
-                    AudioSession.beginRecording()
-                    do {
-                        try mic.start { [heard] block in
-                            heard.captured(block.count)
-                            heard.observe(block)
-                            heard.add(gate.push(block))
-                        }
-                        self.mic = mic
-                        self.gate = gate
-                        listening = true
-                        micPhrases?.cancel()
-                        micPhrases = phraseCycler()
-                        watchForEndOfTurn()
-                        Diag.shared.report(.voice,
-                            "[mic] listening at \(Int(rate)) Hz "
-                            + AudioSession.describe())
-                    } catch {
-                        AudioSession.endRecording()
-                        Diag.shared.report("[mic] FAILED to start: \(error)")
-                        flashNote("\(error)")
+            if speech.enabled && speech.available {
+                beginConversation(format)
+            } else {
+                beginDictation(format)
+            }
+        }
+    }
+
+    private func beginDictation(_ format: (rate: Double, seconds: Double)) {
+        let rate = format.rate
+        let gate = SpeechGate(rate: rate, maxSeconds: format.seconds)
+        let mic = Microphone(rate: rate)
+        Task { @MainActor in
+            if await Microphone.permission() {
+                AudioSession.beginRecording()
+                do {
+                    try mic.start { [heard] block in
+                        heard.captured(block.count)
+                        heard.observe(block)
+                        heard.add(gate.push(block))
                     }
+                    self.mic = mic
+                    self.gate = gate
+                    listening = true
+                    micPhrases?.cancel()
+                    micPhrases = phraseCycler()
+                    watchForEndOfTurn()
+                    Diag.shared.report(.voice,
+                        "[mic] listening at \(Int(rate)) Hz "
+                        + AudioSession.describe())
+                } catch {
+                    AudioSession.endRecording()
+                    Diag.shared.report("[mic] FAILED to start: \(error)")
+                    flashNote("\(error)")
+                }
+            } else {
+                flashNote("Microphone access is off")
+            }
+        }
+    }
+
+    private func beginConversation(_ format: (rate: Double,
+                                              seconds: Double)) {
+        let ear = VoiceEar(rate: format.rate, maxSeconds: format.seconds,
+                           settleSeconds: AudioSession.settleSeconds,
+                           laterSeconds: AudioSession.resettleSeconds)
+        micOpening = true
+        Task { @MainActor in
+            let allowed = await Microphone.permission()
+            let wanted = micOpening
+            micOpening = false
+            if allowed && wanted {
+                let failure = speech.beginDuplex(rate: format.rate) {
+                    [heard] block in
+                    heard.captured(block.count)
+                    heard.observe(block)
+                    let got = ear.push(block)
+                    heard.add(got.said)
+                    if got.barged {
+                        Task { @MainActor in self.barged() }
+                    }
+                }
+                if let failure {
+                    Diag.shared.report("[mic] duplex FAILED: " + failure)
+                    flashNote(failure)
                 } else {
-                    flashNote("Microphone access is off")
+                    self.ear = ear
+                    conversing = true
+                    listening = true
+                    listenSince = Date()
+                    misses = 0
+                    micPhrases?.cancel()
+                    micPhrases = phraseCycler()
+                    converse()
+                    Diag.shared.report(.voice, "[mic] conversation at "
+                        + "\(Int(format.rate)) Hz "
+                        + AudioSession.describe())
+                }
+            } else if !allowed {
+                flashNote("Microphone access is off")
+            }
+        }
+    }
+
+    private func converse() {
+        endOfTurn?.cancel()
+        endOfTurn = Task { @MainActor in
+            var ticks = 0
+            while conversing && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(60))
+                ticks += 1
+                if ticks % 16 == 0, DiagGate.voice.on, let ear {
+                    Diag.shared.report(.voice, "[mic] .. "
+                        + (listening ? "listening " : "reading ")
+                        + ear.state)
+                    for clip in ear.takeDropped() {
+                        Microphone.keep([clip], rate: rateInUse,
+                                        to: ChatModel.cachedFile(
+                                            "dropped-" + ChatModel.heardName()
+                                                .dropFirst(6)))
+                    }
+                }
+                if conversing && listening {
+                    awaitTheUser()
+                } else if conversing {
+                    awaitTheVoice()
                 }
             }
+        }
+    }
+
+    private func awaitTheUser() {
+        heardSeconds = heard.seconds
+        hearingSpeech = ear?.hearing ?? false
+        speechLevel = Double(ear?.level ?? 0)
+        transcribeFresh()
+        let now = Date()
+        let free = canAttachAudio ? canRunTurn : (!turnLive || stopPressed)
+        if heard.hasSpeech && !hearingSpeech && free
+            && now.timeIntervalSince(heard.lastAt)
+                >= ChatModel.endOfTurnSilence {
+            sendConversationTurn()
+        } else if !heard.hasSpeech && !hearingSpeech
+            && now.timeIntervalSince(listenSince)
+                >= ChatModel.conversationIdle {
+            endConversation()
+            flashNote("Microphone off")
+        }
+    }
+
+    private func awaitTheVoice() {
+        let sounds = speech.sounding
+        if sounds && !voiceSounding && !apologizing
+            && Date().timeIntervalSince(soundEndedAt) >= ChatModel.soundGap {
+            ear?.voiceStarted()
+            Diag.shared.report(.voice, "[mic] the voice starts, the watch "
+                + (ear?.watching == true ? "is on" : "is off"))
+        }
+        if !sounds && voiceSounding { soundEndedAt = Date() }
+        voiceSounding = sounds
+        if genTask == nil && sendTask == nil && pendingSend == nil
+            && !speech.engaged {
+            apologizing = false
+            ear?.reads(false)
+            resetHeard()
+            awaitUser()
+        }
+    }
+
+    private func awaitUser() {
+        listening = true
+        listenSince = Date()
+        micPhrases?.cancel()
+        micPhrases = phraseCycler()
+    }
+
+    private func leaveTheUser() {
+        heard.add(ear?.finish() ?? [])
+        ear?.reads(true)
+        voiceSounding = false
+        soundEndedAt = Date.distantPast
+        listening = false
+        hearingSpeech = false
+        speechLevel = 0
+    }
+
+    private func sendConversationTurn() {
+        heard.add(ear?.finish() ?? [])
+        if !heard.hasSpeech {
+            flashNote("Nothing was said")
+        } else {
+            leaveTheUser()
+            if DiagGate.voice.on {
+                let kept = ChatModel.cachedFile(ChatModel.heardName())
+                Microphone.keep(heard.peek(from: 0).map { u in u.samples },
+                                rate: rateInUse, to: kept)
+            }
+            Diag.shared.report(.voice, String(
+                format: "[mic] turn: %d utterance(s), %.1fs of speech",
+                heard.utteranceCount, heard.seconds))
+            flashHUD(Whimsical.current(.heard, hold: 0), prominent: true,
+                     seconds: 2)
+            if canAttachAudio {
+                misses = 0
+                sendSpoken(heard.take())
+            } else {
+                sendHeard()
+            }
+        }
+    }
+
+    private func barged() {
+        if conversing && !listening && sendTask == nil {
+            Diag.shared.report(.voice, "[mic] barge-in, the voice stops")
+            let unanswered = turnLive ? ChatModel.unanswered(messages) : ""
+            speech.stopSpeaking()
+            if turnLive { stop() }
+            if !unanswered.isEmpty {
+                input = input.isEmpty ? unanswered : input + " " + unanswered
+                caret = input.utf16.count
+            }
+            awaitUser()
+        }
+    }
+
+    nonisolated static func unanswered(_ messages: [Message]) -> String {
+        let pair = messages.suffix(2)
+        let asked = pair.first.map { m in
+            m.fromUser && !m.placeholder ? m.text : ""
+        } ?? ""
+        let silent = pair.count == 2 && pair.last.map { m in
+            !m.fromUser && m.text.isEmpty
+        } == true
+        return silent ? asked : ""
+    }
+
+    func endConversation() {
+        micOpening = false
+        apologizing = false
+        if conversing {
+            endOfTurn?.cancel()
+            endOfTurn = nil
+            micPhrases?.cancel()
+            micPhrases = nil
+            conversing = false
+            listening = false
+            hearingSpeech = false
+            speechLevel = 0
+            ear = nil
+            speech.endDuplex()
+            Diag.shared.report(.voice, "[mic] conversation ended")
         }
     }
 
@@ -2231,6 +2561,7 @@ import UniformTypeIdentifiers
                 heardSeconds = heard.seconds
                 hearingSpeech = gate?.hearing ?? false
                 speechLevel = Double(gate?.level ?? 0)
+                if listening { transcribeFresh() }
                 ticks += 1
                 if ticks % 16 == 0, let gate, DiagGate.voice.on {
                     Diag.shared.report(.voice, String(
@@ -2260,7 +2591,11 @@ import UniformTypeIdentifiers
     }
 
     func toggleMic() {
-        if listening {
+        if conversing {
+            endConversation()
+            lastTurnSpoken = false
+            flashNote("Microphone off")
+        } else if listening {
             stopListening(send: false)
             lastTurnSpoken = false
         } else if voiceReady || speech.engaged {
@@ -2285,7 +2620,7 @@ import UniformTypeIdentifiers
         listening = false
         hearingSpeech = false
         speechLevel = 0
-        let said = heard.take()
+        let said = heard.peek(from: 0)
         if DiagGate.voice.on, !said.isEmpty {
             Microphone.keep(said.map { u in u.samples }, rate: rateInUse,
                             to: ChatModel.cachedFile(ChatModel.heardName()))
@@ -2306,7 +2641,11 @@ import UniformTypeIdentifiers
         } else {
             flashHUD(Whimsical.current(.heard, hold: 0), prominent: true,
                      seconds: 2)
-            if canAttachAudio { sendSpoken(said) } else { sendHeard(said) }
+            if canAttachAudio {
+                sendSpoken(heard.take())
+            } else {
+                sendHeard()
+            }
         }
     }
 
@@ -2324,6 +2663,13 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var transcriber: Task<Transcriber?, Never>?
     @ObservationIgnored private let hearing = Warmed<Transcriber>()
     @ObservationIgnored private var heardTurn = false
+    @ObservationIgnored private var transcribing: Task<Void, Never>?
+    @ObservationIgnored private var transcribedTo = 0
+    @ObservationIgnored private var heardTexts: [String] = []
+    @ObservationIgnored private var doubted = 0
+
+    nonisolated static let doubtBelow: Float = -0.4
+    static let notCaught = "Sorry, I did not catch that."
 
     private func warmTranscriber() {
         if let path = HearingPack.path {
@@ -2331,42 +2677,101 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func sendHeard(_ said: [SpeechGate.Utterance]) {
-        warmTranscriber()
-        let pending = transcriber
-        let language = ChatModel.heardLanguage
+    private func resetHeard() {
+        heard.clear()
+        transcribedTo = 0
+        heardTexts = []
+        doubted = 0
+    }
+
+    private func transcribeFresh() {
+        let fresh = heard.peek(from: transcribedTo)
+        if !canAttachAudio, transcribing == nil, !fresh.isEmpty {
+            transcribedTo += fresh.count
+            warmTranscriber()
+            let pending = transcriber
+            let language = ChatModel.heardLanguage
+            transcribing = Task { @MainActor in
+                let began = Date()
+                let got = await ChatModel.transcribed(
+                    fresh, by: await pending?.value, language: language)
+                heardTexts += got.texts
+                doubted += got.doubted
+                Diag.shared.report(.voice, String(
+                    format: "[hearing] %d utterance(s) -> %d chars, %d "
+                        + "doubted, in %.2fs", fresh.count,
+                    got.texts.reduce(0) { sum, t in sum + t.count },
+                    got.doubted, Date().timeIntervalSince(began)))
+                input = ([input] + got.texts)
+                    .filter { text in !text.isEmpty }
+                    .joined(separator: " ")
+                caret = input.utf16.count
+                transcribing = nil
+            }
+        }
+    }
+
+    private func sendHeard() {
         if sendTask == nil {
             sendTask = Task { @MainActor in
-                let began = Date()
-                let text = await ChatModel.transcribed(
-                    said, by: await pending?.value, language: language)
-                Diag.shared.report(.voice, String(
-                    format: "[hearing] %d utterance(s) -> %d chars in %.2fs",
-                    said.count, text.count, Date().timeIntervalSince(began)))
+                await self.transcribing?.value
+                self.transcribeFresh()
+                await self.transcribing?.value
+                let understood = !self.heardTexts.isEmpty
+                let doubtful = self.doubted > 0
+                self.heard.clear()
+                self.transcribedTo = 0
+                self.heardTexts = []
+                self.doubted = 0
                 self.sendTask = nil
-                if text.isEmpty {
-                    self.flashNote("Nothing was understood")
-                } else {
-                    self.input = self.input.isEmpty ? text
-                        : self.input + " " + text
-                    self.caret = self.input.utf16.count
-                    if !Task.isCancelled {
-                        self.heardTurn = true
-                        self.send()
-                    }
+                if !understood {
+                    self.missed(doubtful)
+                } else if !Task.isCancelled {
+                    self.misses = 0
+                    self.heardTurn = true
+                    self.send()
                 }
             }
         }
     }
 
+    private func missed(_ doubtful: Bool) {
+        misses += 1
+        flashNote(doubtful ? "I did not catch that"
+                           : "Nothing was understood")
+        if conversing && misses >= ChatModel.missesAllowed {
+            endConversation()
+            flashNote("Microphone off")
+        } else if conversing {
+            apologizing = true
+            speech.announce(ChatModel.notCaught)
+        }
+    }
+
+    nonisolated static func doubtful(_ heard: Transcript) -> Bool {
+        let scores = heard.pieces.map { piece in piece.score }
+        return !scores.isEmpty
+            && scores.reduce(0, +) / Float(scores.count) < doubtBelow
+    }
+
     nonisolated private static func transcribed(
         _ said: [SpeechGate.Utterance], by transcriber: Transcriber?,
-        language: String?) async -> String {
+        language: String?) async -> (texts: [String], doubted: Int) {
         await Task.detached {
-            said.compactMap { utterance in
-                transcriber?.transcribe(utterance.samples, language: language)
-                    .text.trimmingCharacters(in: .whitespacesAndNewlines)
-            }.filter { text in !text.isEmpty }.joined(separator: " ")
+            var out: (texts: [String], doubted: Int) = ([], 0)
+            for utterance in said {
+                if let got = transcriber?.transcribe(utterance.samples,
+                                                     language: language) {
+                    let text = got.text.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    if ChatModel.doubtful(got) || VoiceEar.stock(text) {
+                        out.doubted += 1
+                    } else if !text.isEmpty {
+                        out.texts.append(text)
+                    }
+                }
+            }
+            return out
         }.value
     }
 
@@ -2417,6 +2822,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored var transcriptDirty = false
 
     func send() {
+        if conversing && listening { leaveTheUser() }
         let attached = !attachedImages.isEmpty || !attachedClips.isEmpty
         let winding = turnLive ? stopPressed : session.metaTaskRunning
         if winding {
@@ -2472,6 +2878,8 @@ import UniformTypeIdentifiers
             sendTask = Task { [weak self] in
                 if let self {
                     let previewed = await self.shown(images)
+                    self.session.pushThinking(self.thinkingActive,
+                                              resetIfFresh: false)
                     if self.canRunTurn, serial == self.transcriptSerial,
                        !Task.isCancelled,
                        let (asked, events) = self.session.sendSoft(
@@ -2508,6 +2916,7 @@ import UniformTypeIdentifiers
             sendTask = Task { [weak self] in
                 if let self {
                     let previewed = await self.shown(images)
+                    self.session.pushThinking(false, resetIfFresh: false)
                     if self.canRunTurn, serial == self.transcriptSerial,
                        !Task.isCancelled,
                        let (asked, events) = self.session.sendSpoken(
@@ -2517,7 +2926,7 @@ import UniformTypeIdentifiers
                            images: previewed, clips: clips, docs: docs,
                            budget: self.imageBudget.tokens,
                            thinkTokenCap: self.thinkTokenCap,
-                           thinkingActive: self.thinkingActive) {
+                           thinkingActive: false) {
                         self.beginTurn(asked, spoken: true,
                                        cue: images.isEmpty ? .thinking
                                                            : .looking,
@@ -2780,18 +3189,23 @@ import UniformTypeIdentifiers
     }
 
     private var aboutPreface: String {
-        let first = messages.isEmpty && !Models.isSimple(modelName)
-        let line = first ? AboutYou.shared.line : ""
-        return line.isEmpty ? "" : line + "\n\n"
+        let first = messages.isEmpty
+        let about = first && !Models.isSimple(modelName)
+            ? AboutYou.shared.line : ""
+        let lines = first ? [Flags.todayLine(), about] : []
+        let said = lines.filter { line in !line.isEmpty }
+        return said.isEmpty ? "" : said.joined(separator: " ") + "\n\n"
     }
 
     private func submitText(prompt: String, display: String,
                             docs: [DocRef], stoppable: String?,
                             stage: Whimsical.Stage) {
+        let thinks = thinkingActive && !heardTurn
+        session.pushThinking(thinks, resetIfFresh: false)
         if let (asked, events) = session.sendText(
             prompt: aboutPreface + prompt, display: display, docs: docs,
             stoppable: stoppable,
-            thinkTokenCap: thinkTokenCap, thinkingActive: thinkingActive) {
+            thinkTokenCap: thinkTokenCap, thinkingActive: thinks) {
             beginTurn(asked, spoken: false, cue: .thinking, stage: stage,
                      events: events)
         }
@@ -3432,6 +3846,12 @@ final class HeardSpeech: @unchecked Sendable {
         let out = said
         said = []
         return out
+    }
+
+    func peek(from index: Int) -> [SpeechGate.Utterance] {
+        lock.lock()
+        defer { lock.unlock() }
+        return Array(said.dropFirst(index))
     }
 
 }

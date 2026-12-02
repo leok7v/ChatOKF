@@ -11,6 +11,8 @@ enum GGUFType: Int32 {
     case bf16 = 30
     case q1_0 = 41         // PrismML 1-bit, 128/block, 18 bytes
     case q2_0 = 42         // PrismML ternary, 128/block, 34 bytes
+    case pq2_0 = 142
+    case ptq1_0 = 143
     case q2_64 = 1042
 }
 
@@ -192,6 +194,8 @@ final class GGUF {
         case .f16, .bf16: return n * 2
         case .q2_0: return n / 128 * 34
         case .q2_64: return n / 64 * 18
+        case .ptq1_0: return n / 128 * PTQ1_0.blockBytes
+        case .pq2_0: return n / 128 * 34
         case .q2k: return n / 256 * 84
         case .q3k: return n / 256 * 110
         case .q4k: return n / 256 * 144

@@ -884,7 +884,25 @@ final class ToolsTests: XCTestCase {
                                            section: "Cosmology",
                                            budget: 10_000, ranker: nil)
         XCTAssertTrue(missing.text.hasPrefix("No section named"), missing.text)
-        XCTAssertTrue(missing.text.contains("History; Evidence; Lensing"))
+        XCTAssertTrue(missing.text.contains("== Evidence ==\nRotation"),
+                      missing.text)
+        XCTAssertTrue(missing.text.contains("Dark matter is unseen."),
+                      missing.text)
+    }
+
+    func testAFailedPageIsNeverKeptOrServed() {
+        let failed = "Simple English Wikipedia -- article \"Dark energy\":\n"
+            + "No section named \"energy\". The sections are: Understanding"
+        XCTAssertTrue(MemoryTools.pageFailed(failed))
+        XCTAssertTrue(MemoryTools.pageFailed("error: network"))
+        XCTAssertFalse(MemoryTools.pageFailed(
+            "Simple English Wikipedia -- article \"Dark energy\":\n"
+                + "Dark energy is a kind of energy."))
+        let section = [ToolArg(name: "query", value: "dark energy"),
+                       ToolArg(name: "section", value: "energy")]
+        XCTAssertNil(MemoryTools.pageId("wikipedia_query", section))
+        let whole = [ToolArg(name: "query", value: "dark energy")]
+        XCTAssertNotNil(MemoryTools.pageId("wikipedia_query", whole))
     }
 
     func testTheReadBudgetScalesWithTheRateAndEndsTheTurn() {

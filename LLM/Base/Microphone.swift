@@ -22,7 +22,7 @@ public final class Microphone: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private let rate: Double
-    private var converter: AVAudioConverter?
+    private var resampler: Resampler?
     private let lock = NSLock()
     private var running = false
 
@@ -41,19 +41,15 @@ public final class Microphone: @unchecked Sendable {
         if !running {
             let input = engine.inputNode
             let native = input.outputFormat(forBus: 0)
-            let made: AVAudioFormat? = native.sampleRate > 0
-                ? AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                sampleRate: rate, channels: 1,
-                                interleaved: false)
-                : nil
+            let made = native.sampleRate > 0
+                ? Resampler(from: native, rate: rate) : nil
             if made == nil {
                 throw Failure.unavailable("no input format")
             }
-            let want = made!
-            converter = AVAudioConverter(from: native, to: want)
+            resampler = made
             input.installTap(onBus: 0, bufferSize: 4096, format: native) {
                 [weak self] buffer, _ in
-                if let s = self?.mono(buffer, to: want), !s.isEmpty {
+                if let s = self?.resampler?.samples(buffer), !s.isEmpty {
                     onSamples(s)
                 }
             }
@@ -102,39 +98,56 @@ public final class Microphone: @unchecked Sendable {
         }
     }
 
-    // The block runs SYNCHRONOUSLY inside convert() on the audio thread and is
-    // never shared, which is what makes @unchecked Sendable true.
-    private final class OneShot: @unchecked Sendable {
-        private var buffer: AVAudioPCMBuffer?
-        init(_ b: AVAudioPCMBuffer) { buffer = b }
-        func next(_ status: UnsafeMutablePointer<AVAudioConverterInputStatus>)
-            -> AVAudioPCMBuffer? {
-            let out = buffer
-            status.pointee = out == nil ? .noDataNow : .haveData
-            buffer = nil
+    public final class Resampler: @unchecked Sendable {
+        private let converter: AVAudioConverter
+        private let want: AVAudioFormat
+
+        public init?(from native: AVAudioFormat, rate: Double) {
+            let made = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                     sampleRate: rate, channels: 1,
+                                     interleaved: false)
+            let built = made.flatMap { to in
+                AVAudioConverter(from: native, to: to)
+            }
+            if let made, let built {
+                want = made
+                converter = built
+            } else {
+                return nil
+            }
+        }
+
+        private final class OneShot: @unchecked Sendable {
+            private var buffer: AVAudioPCMBuffer?
+            init(_ b: AVAudioPCMBuffer) { buffer = b }
+            func next(
+                _ status: UnsafeMutablePointer<AVAudioConverterInputStatus>
+            ) -> AVAudioPCMBuffer? {
+                let out = buffer
+                status.pointee = out == nil ? .noDataNow : .haveData
+                buffer = nil
+                return out
+            }
+        }
+
+        public func samples(_ buffer: AVAudioPCMBuffer) -> [Float] {
+            var out: [Float] = []
+            let ratio = want.sampleRate / buffer.format.sampleRate
+            let cap = AVAudioFrameCount(Double(buffer.frameLength) * ratio)
+                + 1024
+            if let dst = AVAudioPCMBuffer(pcmFormat: want,
+                                          frameCapacity: cap) {
+                let source = OneShot(buffer)
+                var err: NSError?
+                converter.convert(to: dst, error: &err) { _, status in
+                    source.next(status)
+                }
+                if err == nil, let ch = dst.floatChannelData {
+                    out = Array(UnsafeBufferPointer(
+                        start: ch[0], count: Int(dst.frameLength)))
+                }
+            }
             return out
         }
-    }
-
-    private func mono(_ buffer: AVAudioPCMBuffer,
-                      to want: AVAudioFormat) -> [Float] {
-        var out: [Float] = []
-        let ratio = want.sampleRate / buffer.format.sampleRate
-        let cap = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
-        if let converter,
-           let dst = AVAudioPCMBuffer(pcmFormat: want, frameCapacity: cap) {
-            // Hand the one buffer over on the first call and report starvation
-            // after, or the converter loops asking for input that never comes.
-            let source = OneShot(buffer)
-            var err: NSError?
-            converter.convert(to: dst, error: &err) { _, status in
-                source.next(status)
-            }
-            if err == nil, let ch = dst.floatChannelData {
-                out = Array(UnsafeBufferPointer(start: ch[0],
-                                                count: Int(dst.frameLength)))
-            }
-        }
-        return out
     }
 }

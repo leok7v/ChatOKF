@@ -232,7 +232,7 @@ struct Composer: View {
         HStack(spacing: 8) {
             HStack(spacing: gap) {
                 AttachButton(model: model)
-                if !model.voiceMode { thinkingButton }
+                if !model.micInUse { thinkingButton }
                 accessButton
             }
             Spacer()
@@ -280,6 +280,7 @@ struct Composer: View {
 
     private var micButton: some View {
         let on = model.listening || model.voiceReady || model.speech.engaged
+            || model.conversing
         return Button(action: model.toggleMic) {
             Image(systemName: on ? "microphone.fill" : "microphone")
                 .foregroundStyle(on ? Color.orange : .secondary)
@@ -287,7 +288,7 @@ struct Composer: View {
                 .symbolEffect(.pulse, isActive: model.listening)
         }
         .buttonStyle(.plain)
-        .disabled(model.busy && !model.listening)
+        .disabled(model.busy && !model.listening && !model.conversing)
         .help(on ? "Turn the microphone off" : "Speak")
     }
 
@@ -490,7 +491,8 @@ struct Composer: View {
             .minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity)
             .contentTransition(.identity)
-            .modifier(Whimsy(active: model.working))
+            .modifier(Whimsy(active: model.working
+                                 || (model.priming && model.turnLive)))
     }
 
     private var noteText: String {
@@ -501,7 +503,8 @@ struct Composer: View {
             text = "Answering from what I've read so far\u{2026}"
         } else if model.replaying {
             text = ChatModel.resumingNotice + "\u{2026}"
-        } else if model.priming, model.recalling || model.prefilling {
+        } else if model.priming,
+                  model.turnLive || model.recalling || model.prefilling {
             text = model.primingNote
         } else if model.recalling {
             text = "Recalling what I already know\u{2026}"

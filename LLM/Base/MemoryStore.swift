@@ -216,7 +216,9 @@ actor MemoryStore {
                 id: id, type: MemoryStore.factType, title: draft.title,
                 description: draft.description, tags: tags,
                 body: "", status: "",
-                adding: existing == nil ? lines : [])
+                adding: (existing == nil ? lines : [])
+                    + [Memories.changedLine()],
+                dropping: ["changed"])
         }
         return wrote == nil ? nil : id
     }
@@ -293,7 +295,9 @@ actor MemoryStore {
                 id: id, type: ConversationNote.type, title: title,
                 description: note.description(reached),
                 tags: [ConversationNote.tag], body: note.body(reached),
-                status: "", adding: fresh ? lines : [])
+                status: "",
+                adding: (fresh ? lines : []) + [Memories.changedLine()],
+                dropping: ["changed"])
             if wrote != nil {
                 store.reload(id: id)
                 out = snapshot()
@@ -445,8 +449,10 @@ actor MemoryStore {
         var out: String? = nil
         if let store, let id = MemoryTools.pageId(name, args),
            let concept = store.concept(id),
+           !MemoryTools.pageFailed(concept.body),
            let at = MemoryStore.fetchedAt(concept),
-           Date().timeIntervalSince(at) < MemoryStore.freshDays * 86400 {
+           Flags.now().timeIntervalSince(at)
+               < MemoryStore.freshDays * 86400 {
             let day = String(Store.iso.string(from: at).prefix(10))
             let asked = Int(MemoryTools.arg(args, "limit") ?? "") ?? 0
             let limit = asked > 0 ? asked : ReadBudget.shared.articleChars
@@ -457,7 +463,7 @@ actor MemoryStore {
     }
 
     private func stamped(_ source: String) -> [String] {
-        [MemoryStore.fetchedKey + " " + Store.iso.string(from: Date()),
+        [MemoryStore.fetchedKey + " " + Store.iso.string(from: Flags.now()),
          "sources:", "  - resource: " + source]
     }
 
@@ -591,8 +597,11 @@ actor MemoryStore {
                         id: id, type: type, title: title,
                         description: description, tags: tags,
                         body: MemoryTools.arg(args, "body") ?? "", status: "",
-                        adding: [Memories.generatedLine(model)],
-                        dropping: found ? ["generated", "verified"] : [])
+                        adding: [Memories.generatedLine(model),
+                                 Memories.changedLine()]
+                            + Memories.createdLines(store.concept(id)),
+                        dropping: found ? ["generated", "verified", "changed"]
+                                        : [])
                     store.reload(id: id)
                     out = ToolReply(
                         text: StoreText.saved(store, id: id, existed: found),
