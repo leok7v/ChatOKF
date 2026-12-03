@@ -1,8 +1,8 @@
 # ChatOKF
 
-A pure-Swift chat app that runs GGUF models on Metal and SIMD: the Qwen3.5
-and Qwen3.8 hybrids, the ternary Bonsai builds of them, and gemma 4. macOS
-and iOS from one codebase, with images, audio and video on the models that
+A pure-Swift chat app that runs GGUF models on Metal and SIMD: the ternary
+Bonsai models, the Qwen hybrids they are built from, and gemma 4. macOS and
+iOS from one codebase, with images, audio and video on the models that
 have towers for them.
 
 Pure Swift only: no C, no Python, no FFI. Metal and the system frameworks
@@ -55,7 +55,7 @@ Product > Archive):
 
     xcodebuild -scheme ChatOKF -destination 'platform=macOS' build
     xcodebuild -scheme ChatOKF -destination 'generic/platform=iOS' build
-    xcodebuild -scheme chatokf -configuration Release build
+    xcodebuild -scheme chatokf -configuration Release -derivedDataPath Build build
 
 The last line builds the command-line tool at `Build/Products/Release/chatokf`.
 It takes a path to any `.ggxf` file: a chat, `--bench` for the llama-bench
@@ -84,34 +84,51 @@ server:
 ## Performance
 
 Throughput on a MacBook Air (M3, 24 GB), Release build, same protocol as
-`llama-bench -p 512 -n 128`: a 512-token prefill (`pp512`) then 128 decoded
-tokens (`tg128`), reported tokens/sec. Every catalog model, one run each,
-2026-09-05, on the Metal backend (`--cpu` opts out to the SIMD engine).
+`llama-bench -p 512 -n 128`: a 512-token prefill (`pp512`), then 128 decoded
+tokens (`tg128`), in tokens per second. These are the models the app offers,
+measured on 2026-12-03: the median of three rounds, the machine idle for two
+minutes before every run.
 
-| Model               | File GB | Prefill pp512 | Decode tg128 |
-|---------------------|--------:|--------------:|-------------:|
-| Ternary-Bonsai-1.7B |    0.43 |   680.4 tok/s |   74.2 tok/s |
-| gemma-4-E2B         |    2.48 |   452.7 tok/s |   41.5 tok/s |
-| gemma-4-E2B-MTP     |    2.89 |   544.4 tok/s |   62.6 tok/s |
-| Qwen3.5-4B          |    3.34 |    90.4 tok/s |    8.2 tok/s |
-| gemma-4-E4B         |    3.53 |   203.4 tok/s |   19.6 tok/s |
-| gemma-4-E4B-MTP     |    4.38 |   269.7 tok/s |   41.8 tok/s |
-| gemma-4-12B         |    6.35 |   104.9 tok/s |   10.7 tok/s |
-| Qwen3.5-9B          |    6.41 |    43.8 tok/s |    5.3 tok/s |
-| gemma-4-12B-MTP     |    6.58 |   114.5 tok/s |   19.9 tok/s |
-| Qwen3.8-27B-IQ1_S   |    6.63 |    28.7 tok/s |    3.8 tok/s |
-| Ternary-Bonsai-27B  |    7.26 |    35.2 tok/s |    4.5 tok/s |
-| Qwen3.8-27B-IQ2_XXS |    7.88 |    26.3 tok/s |    3.3 tok/s |
-| Qwen3.8-27B-IQ3_XXS |   11.05 |    26.4 tok/s |    2.9 tok/s |
-| Qwen3.8-27B-IQ4_XS  |   14.14 |    24.9 tok/s |    2.5 tok/s |
-| Qwen3.8-27B-Q4_K_S  |   15.17 |    23.8 tok/s |    2.2 tok/s |
+| Model | Download GB | Prefill pp512 | Decode tg128 | Decode, drafting |
+|---|--:|--:|--:|--:|
+| Bonsai 1.7B | 0.46 | 942 tok/s | 97.3 tok/s |  |
+| Bonsai 2 2B | 0.80 | 832 tok/s | 103.5 tok/s |  |
+| Bonsai 2 4B | 1.45 | 326 tok/s | 51.1 tok/s | 53.9 tok/s |
+| Gemma 4 E2B | 2.67 | 626 tok/s | 57.1 tok/s |  |
+| Bonsai 2 9B | 2.89 | 178 tok/s | 29.7 tok/s | 33.1 tok/s |
+| Gemma 4 E4B | 3.79 | 313 tok/s | 27.7 tok/s |  |
+| Gemma 4 12B | 6.82 | 125 tok/s | 11.8 tok/s |  |
+| Bonsai 2.5 27B | 6.87 | 51 tok/s | 9.8 tok/s | 13.0 tok/s |
 
-The `-MTP` files carry a drafter and decode with self-speculation, which is
-what doubles their `tg128`. Debug builds of the app keep the engine at `-O`,
-so the numbers hold there too.
+The last column is decoding with one token drafted ahead, which the app does
+on an M3 or later, an A17 Pro and an A18, for the Bonsai models that carry a
+drafter. A reply that repeats text already in the chat, such as an edited
+file, is faster still, because the app drafts it from the chat itself.
 
 <sub>MacBook Air (M3): 10-core GPU; 8-core CPU (4 performance + 4
 efficiency); 100 GB/s unified-memory bandwidth; 24 GB RAM.</sub>
+
+On iPhone, one run each on 2026-12-02, 64 decoded tokens:
+
+| iPhone | Model | Prefill pp512 | Decode |
+|---|---|--:|--:|
+| 16e (A18, 8 GB) | Bonsai 2 2B | 347 tok/s | 42.9 tok/s |
+| 16e (A18, 8 GB) | Bonsai 2 4B | 120 tok/s | 24.5 tok/s, drafting |
+| 16e (A18, 8 GB) | Bonsai 2 9B | 65 tok/s | 12.1 tok/s |
+| 12 mini (A14, 4 GB) | Bonsai 2 2B | 146 tok/s | 27.7 tok/s |
+
+To measure your own Mac, download the models in the app, build the tool as
+above, and paste this into Terminal. It takes about 8 minutes a model, and
+twice that for one with a drafter.
+
+```zsh
+T=Build/Products/Release/chatokf
+M=~/Library/Containers/io.github.leok7v.ChatOKF/Data/Library/Application\ Support/models
+for rep in 1 2 3; do for f in $M/*/*/*.ggxf; do
+  sleep 120; echo "${f:t} $($T $f --bench --ctx 512 2>/dev/null | grep t/s)"
+  [[ $f == *MTP* ]] && { sleep 120; echo "${f:t} $($T $f --mtp-bench --spec-n 1 2>/dev/null | grep t/s) " }
+done; done
+```
 
 Prefill speed is the number that matters most in agentic use: when the model
 searches the web, reads a Wikipedia article, or pulls in a news story, every
