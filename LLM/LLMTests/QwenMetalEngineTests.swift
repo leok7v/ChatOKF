@@ -63,6 +63,86 @@ struct QwenMetalEngineTests {
                 >= QwenMetalEngineTests.laidSame, said)
     }
 
+    static func copyPrompt(_ chat: QwenMetalChat) -> [Int32] {
+        ask(chat, "Repeat this paragraph exactly, with no comment:\n\n"
+            + BenchPrompt.text.components(separatedBy: "\n\n")[0])
+    }
+
+    static func mixedPrompt(_ chat: QwenMetalChat) -> [Int32] {
+        let lines = (0 ..< 12).map { i in
+            "In the north wing of the main laboratory, next to the tall "
+                + "window that faces the old courtyard garden, the alpha "
+                + "sensor reports a steady reading, and the technician on "
+                + "duty notes that it reads \(i * 7 + 10) degrees."
+        }
+        return ask(chat, "Copy these lines, but write every number as a "
+                   + "word, and change nothing else:\n\n"
+                   + lines.joined(separator: "\n"))
+    }
+
+    static func ask(_ chat: QwenMetalChat, _ ask: String) -> [Int32] {
+        let text = (try? renderPrompt(
+            template: chat.chatTemplate,
+            messages: [AgentMessage(role: "user", content: ask)], tools: [],
+            addGenerationPrompt: true, enableThinking: false)) ?? ask
+        return chat.tokenizer.encode(text, addSpecial: true)
+    }
+
+    static func stopMidQueue(_ e: QwenMetalEngine,
+                             _ prompt: [Int32]) -> [Int32] {
+        var out: [Int32] = []
+        var next = e.extend(prompt)
+        while (out.count < 8 || e.queued == 0) && out.count < 400 {
+            out.append(next)
+            next = e.decode(next)
+        }
+        out.append(next)
+        return out
+    }
+
+    @Test func aDroppedLookupQueueLeavesTheEngineWhereTheTurnStopped()
+        throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let e = chat.engine
+        let tok = chat.tokenizer
+        e.loadLookup(NgramLookup(longest: 31, shortest: 16))
+        let prompt = QwenMetalEngineTests.copyPrompt(chat)
+        let next = tok.encode(QwenMetalEngineTests.prompts[1],
+                              addSpecial: true)
+        e.reset()
+        let drafted = QwenMetalEngineTests.stopMidQueue(e, prompt)
+        let queued = e.queued
+        let ahead = e.pos
+        e.dropQueued()
+        let dropped = e.pos
+        let tail = QwenMetalEngineTests.turn(e, next, length: 8)
+        e.setSpeculation(false)
+        e.reset()
+        let plain = QwenMetalEngineTests.turn(e, prompt,
+                                              length: drafted.count)
+        let plainPos = e.pos
+        let plainTail = QwenMetalEngineTests.turn(e, next, length: 8)
+        #expect(e.lookCycles > 0)
+        #expect(queued > 0, "the turn never stopped with a queue")
+        #expect(dropped == ahead - queued)
+        #expect(drafted == plain)
+        #expect(dropped == plainPos)
+        #expect(QwenMetalEngineTests.same(tail, plainTail)
+                >= QwenMetalEngineTests.laidSame,
+                Comment(rawValue: "\(tail) against \(plainTail)"))
+    }
+
+    @Test func aPartialAcceptKeepsTheLookupDrafting() throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let e = chat.engine
+        e.loadLookup(NgramLookup(longest: 31, shortest: 16))
+        e.reset()
+        _ = QwenMetalEngineTests.turn(
+            e, QwenMetalEngineTests.mixedPrompt(chat), length: 384)
+        #expect(e.lookAccepted < e.lookDrafted, "every draft was whole")
+        #expect(e.lookCycles >= 5, "\(e.lookCycles) cycles in 384 tokens")
+    }
+
     static func same(_ a: [Int32], _ b: [Int32]) -> Int {
         zip(a, b).prefix { x, y in x == y }.count
     }

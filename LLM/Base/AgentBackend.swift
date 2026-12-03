@@ -101,6 +101,7 @@ public protocol AgentBackend: Sendable {
     func requestStop()
     func shouldStop() -> Bool
     func queuedCount() async -> Int
+    func dropQueued() async
     func drainSpecTurn() -> SpecTurn?
     func drainGPUSeconds() -> Double
     var gpuSeconds: Double { get }
@@ -134,6 +135,7 @@ public extension AgentBackend {
     func requestStop() {}
     func shouldStop() -> Bool { false }
     func queuedCount() async -> Int { 0 }
+    func dropQueued() async {}
     func drainSpecTurn() -> SpecTurn? { nil }
     func drainGPUSeconds() -> Double { 0 }
     var gpuSeconds: Double { 0 }

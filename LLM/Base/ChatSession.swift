@@ -107,6 +107,7 @@ private final class FedBackend: AgentBackend, @unchecked Sendable {
     func requestStop() { inner.requestStop() }
     func shouldStop() -> Bool { inner.shouldStop() }
     func queuedCount() async -> Int { await inner.queuedCount() }
+    func dropQueued() async { await inner.dropQueued() }
     func drainSpecTurn() -> SpecTurn? { inner.drainSpecTurn() }
     func drainGPUSeconds() -> Double { inner.drainGPUSeconds() }
     func useSpeculation(_ on: Bool) { inner.useSpeculation(on) }
@@ -2682,6 +2683,7 @@ public actor ChatSession {
                 }
             }
         }
+        await backend.dropQueued()
         if pending == nil, backend.eosIds.contains(cur), !Task.isCancelled,
            !backend.shouldStop(), let open = toolAt,
            ChatSession.index(bytes, ChatSession.closeFn, open) != nil {

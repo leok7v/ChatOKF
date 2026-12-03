@@ -98,7 +98,8 @@ final class GGUFWriter {
             out.append(GGUFWriter.str(t.name))
             out.append(GGUFWriter.u32(UInt32(t.dims.count)))
             for d in t.dims { out.append(GGUFWriter.u64(UInt64(d))) }
-            out.append(GGUFWriter.u32(UInt32(bitPattern: t.type.rawValue)))
+            out.append(GGUFWriter.u32(UInt32(
+                bitPattern: GGUFWriter.id(t.type))))
             out.append(GGUFWriter.u64(UInt64(t.offset)))
         }
         let pad = GGUFWriter.padding(out.count, alignment)
@@ -126,12 +127,32 @@ final class GGUFWriter {
         written += 1
     }
 
+    static func id(_ type: GGUFType) -> Int32 {
+        (type == .q2_64 ? .q2_0 : type).rawValue
+    }
+
+    private var ternaryReadsBack: Bool {
+        let block = GGUF.q2Block(declared.map { t in
+            (t.offset, t.dims.reduce(1, *), GGUFWriter.id(t.type))
+        }, end: next, alignment: alignment)
+        return declared.allSatisfy { t in
+            (t.type != .q2_64 || block == 64)
+                && (t.type != .q2_0 || block == 128)
+        }
+    }
+
     func close() throws {
         let missing = declared.count - written
         try handle.close()
+        var fault: String? = nil
         if missing != 0 {
+            fault = "\(missing) tensor(s) never appended"
+        } else if !ternaryReadsBack {
+            fault = "type 42 would read back with the wrong block size"
+        }
+        if let fault {
             try? FileManager.default.removeItem(atPath: scratch)
-            throw GGUFWriteErr.order("\(missing) tensor(s) never appended")
+            throw GGUFWriteErr.order(fault)
         }
         if rename(scratch, target) != 0 {
             throw GGUFWriteErr.io("rename \(scratch) -> \(target)")

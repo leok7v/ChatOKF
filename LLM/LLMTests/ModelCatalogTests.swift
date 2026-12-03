@@ -14,11 +14,10 @@ struct ModelCatalogTests {
         return dir
     }
 
-    private func seed(_ dest: URL, _ revision: String,
-                      _ file: String) throws -> URL {
+    private func seed(_ dest: URL, _ revision: String, _ file: String,
+                      name: String = ModelCatalogTests.name) throws -> URL {
         let fm = FileManager.default
-        let dir = dest.appendingPathComponent(ModelCatalogTests.name,
-                                              isDirectory: true)
+        let dir = dest.appendingPathComponent(name, isDirectory: true)
             .appendingPathComponent(revision, isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let at = dir.appendingPathComponent(file)
@@ -70,6 +69,35 @@ struct ModelCatalogTests {
         #expect(path == mine.path)
         #expect(fm.fileExists(atPath: mine.path))
         #expect(try Data(contentsOf: mine) == Data("weights".utf8))
+    }
+
+    private func finish(_ file: URL) {
+        FileManager.default.createFile(
+            atPath: file.deletingLastPathComponent()
+                .appendingPathComponent(HubFetch.sentinel).path,
+            contents: nil)
+    }
+
+    @Test func anEarlierDownloadRunsUntilTheNewOneIsComplete() throws {
+        let fm = FileManager.default
+        for (name, sets) in ModelCatalog.earlier {
+            let dest = try store()
+            defer { try? fm.removeItem(at: dest) }
+            let pin = try #require(ModelCatalog.source(name)?.revision)
+            let file = try #require(ModelCatalog.ggufFiles[name])
+            let was = try #require(sets.first)
+            #expect(was.revision != pin)
+            let old = try seed(dest, was.revision, was.file, name: name)
+            finish(old)
+            #expect(ModelCatalog.ggufPath(name, in: dest) == old.path)
+            let new = try seed(dest, pin, file, name: name)
+            #expect(ModelCatalog.localSet(name, in: dest)?.lastPathComponent
+                    == was.revision, "a part download took over")
+            finish(new)
+            #expect(ModelCatalog.ggufPath(name, in: dest) == new.path)
+            #expect(!fm.fileExists(atPath: old.path))
+        }
+        #expect(ModelCatalog.earlier.count >= 3)
     }
 
     @Test func anEmptyStoreIsLeftAlone() throws {

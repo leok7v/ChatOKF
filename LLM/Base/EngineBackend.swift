@@ -8,6 +8,7 @@ public protocol TextEngine: AnyObject {
     func reset()
     func extend(_ ids: [Int32]) -> Int32
     func decode(_ token: Int32) -> Int32
+    func dropQueued()
     func requestStop()
     func shouldStop() -> Bool
     func drainSpecTurn() -> SpecTurn?
@@ -28,6 +29,7 @@ public protocol TextEngine: AnyObject {
 
 public extension TextEngine {
     var queued: Int { 0 }
+    func dropQueued() {}
     func retain(from position: Int) {}
     func shift(keep: Int, count: Int) -> Bool { false }
     func shifted(_ b: Bookmark, keep: Int, count: Int) -> Bookmark? { nil }
@@ -103,6 +105,7 @@ public class EngineBackend<E: TextEngine, T: Tokenizing>: AgentBackend,
     public func requestStop() { engine.requestStop() }
     public func shouldStop() -> Bool { engine.shouldStop() }
     public func queuedCount() async -> Int { engine.queued }
+    public func dropQueued() async { engine.dropQueued() }
     public func drainSpecTurn() -> SpecTurn? { engine.drainSpecTurn() }
     public func drainGPUSeconds() -> Double { engine.drainGPUSeconds() }
     public var gpuSeconds: Double { engine.gpuSeconds }

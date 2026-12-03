@@ -54,7 +54,8 @@ extension Session {
     }
 
     static func revision8(_ name: String) -> String {
-        String((ModelCatalog.source(name)?.revision ?? "local").prefix(8))
+        let set = ModelCatalog.localSet(name, in: Bundle.modelStore())
+        return String((set?.lastPathComponent ?? "local").prefix(8))
     }
 
     static func parkStamp(_ name: String) -> String {

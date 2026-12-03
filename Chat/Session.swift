@@ -1060,7 +1060,7 @@ public enum TurnEvent: Sendable {
         let spec = ggufBackend?.drainSpecTurn()
         MTPTuning.shared.fold(MTPSample(
             model: modelName,
-            revision: ModelCatalog.source(modelName)?.revision ?? "",
+            revision: Session.revision8(modelName),
             drafts: spec == nil ? 0 : Session.draftCount,
             bucket: ThermalBucket.current,
             tokens: m.thinkTokens + m.contentTokens,

@@ -111,6 +111,43 @@ final class GGUFTests: XCTestCase {
         XCTAssertEqual(out[0], got.reduce(0, +), accuracy: 1e-5)
     }
 
+    private func written(_ type: GGUFType, _ n: Int) throws -> String {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".ggxf").path
+        let w = try GGUFWriter(path: path, alignment: 32)
+        for name in ["a", "b"] { w.declare(name, dims: [n, 1], type: type) }
+        w.finishHeader()
+        let zeros = [UInt8](repeating: 0, count: GGUF.rowByteCount(type, n))
+        for name in ["a", "b"] {
+            try zeros.withUnsafeBytes { raw in
+                try w.append(raw, expecting: name)
+            }
+        }
+        try w.close()
+        return path
+    }
+
+    func testTheWriterEmitsTheUpstreamIdForBothTernaryBlocks() throws {
+        for type in [GGUFType.q2_0, .q2_64] {
+            XCTAssertEqual(GGUFWriter.id(type), 42)
+            let g = try GGUF(path: try written(type, ternaryWeights))
+            XCTAssertEqual(g.tensor("b").type, type)
+        }
+        XCTAssertEqual(GGUFWriter.id(.ptq1_0), 143)
+        XCTAssertThrowsError(try written(.q2_64, 128),
+                             "too small to tell the blocks apart")
+    }
+
+    func testAPublishedFileWithOurOldIdStillReads() throws {
+        let n = ternaryWeights
+        var bytes = magic + le(3, 4) + le(1, 8) + le(0, 8)
+        bytes += tensorEntry("a", elements: n, offset: 0, type: 1042, rows: 1)
+        bytes += [UInt8](repeating: 0, count: (32 - bytes.count % 32) % 32)
+        bytes += [UInt8](repeating: 0, count: n / 64 * 18)
+        let g = try GGUF(path: try write(bytes, "published.ggxf"))
+        XCTAssertEqual(g.tensor("a").type, .q2_64)
+    }
+
     private func fileOf(_ names: [String]) throws -> String {
         let each = 4096 * 4
         var bytes = magic + le(3, 4) + le(UInt64(names.count), 8) + le(0, 8)

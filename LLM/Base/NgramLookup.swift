@@ -8,6 +8,7 @@ public final class NgramLookup {
     private var used = 0
     private var added = 0
     private var low = 0
+    private var resting = 0
     public private(set) var current: Int
 
     static let empty: Int32 = -1
@@ -21,12 +22,19 @@ public final class NgramLookup {
         table = [Int32](repeating: NgramLookup.empty, count: slots)
     }
 
+    static let rest = 256
+
     public func reset() {
-        for i in 0..<table.count { table[i] = NgramLookup.empty }
+        table = [Int32](repeating: NgramLookup.empty, count: table.count)
         used = 0
         added = 0
         low = 0
+        resting = 0
         current = longest
+    }
+
+    public func rebase(keeping count: Int) {
+        added = min(added, max(0, count - match))
     }
 
     private func slot(_ window: ArraySlice<Int32>) -> Int {
@@ -55,7 +63,9 @@ public final class NgramLookup {
 
     public func draft(_ history: [Int32], next token: Int32) -> [Int32] {
         var out: [Int32] = []
-        if history.count + 1 >= match {
+        if resting > 0 {
+            resting -= 1
+        } else if history.count + 1 >= match {
             var window = Array(history.suffix(match - 1)) + [token]
             var going = true
             while going && out.count < longest {
@@ -76,7 +86,10 @@ public final class NgramLookup {
             current = count >= drafted
                 ? min(longest, current * 2) : max(8, current / 2)
             low = count * 4 < drafted ? low + 1 : 0
-            if low >= 5 { reset() }
+            if low >= 5 {
+                resting = NgramLookup.rest
+                low = 0
+            }
         }
     }
 }

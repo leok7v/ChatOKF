@@ -124,6 +124,23 @@ public enum ModelCatalog {
             files: ["gemma-4-12b-it-qat-mtp.ggxf"]),
     ]
 
+    public struct Earlier: Sendable {
+        public let revision: String
+        public let file: String
+    }
+
+    public static let earlier: [String: [Earlier]] = [
+        "Ternary-Bonsai-2-2B": [Earlier(
+            revision: "b8c9e0a0b668fbea4d687cd60a1c1cf145650566",
+            file: "Ternary-Bonsai-2-2B-Q2_0.ggxf")],
+        "Ternary-Bonsai-2-4B": [Earlier(
+            revision: "24d6972c7dfe646dd3bae662e5c39b272ec16d71",
+            file: "Ternary-Bonsai-2-4B-Q2_0.ggxf")],
+        "Ternary-Bonsai-2-9B": [Earlier(
+            revision: "f04260b62dc4ec34cd79504aae7b2f46cdacea29",
+            file: "Ternary-Bonsai-2-9B-Q2_0.ggxf")],
+    ]
+
     public static func source(_ name: String) -> Source? {
         sources[name]
     }
@@ -158,9 +175,12 @@ public enum ModelCatalog {
 
     public static func ggufPath(_ name: String, in dest: URL) -> String? {
         var result: String? = nil
-        if let file = ggufFiles[name], let set = localSet(name, in: dest) {
+        if let pinned = ggufFiles[name], let set = localSet(name, in: dest) {
+            let old = earlier[name]?.first { e in
+                e.revision == set.lastPathComponent
+            }
             dropStale(name, in: dest)
-            result = set.appendingPathComponent(file).path
+            result = set.appendingPathComponent(old?.file ?? pinned).path
         }
         return result
     }
@@ -183,8 +203,13 @@ public enum ModelCatalog {
     public static func localSet(_ name: String, in dest: URL) -> URL? {
         var result: URL? = nil
         if let src = source(name) {
-            result = dest.appendingPathComponent(name, isDirectory: true)
-                .appendingPathComponent(src.revision, isDirectory: true)
+            let home = dest.appendingPathComponent(name, isDirectory: true)
+            let pinned = home.appendingPathComponent(src.revision,
+                                                     isDirectory: true)
+            let held = (earlier[name] ?? []).map { e in
+                home.appendingPathComponent(e.revision, isDirectory: true)
+            }
+            result = ([pinned] + held).first(where: isComplete) ?? pinned
         }
         return result
     }
