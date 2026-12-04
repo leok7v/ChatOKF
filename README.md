@@ -57,9 +57,10 @@ Product > Archive):
     xcodebuild -scheme ChatOKF -destination 'generic/platform=iOS' build
     xcodebuild -scheme chatokf -configuration Release -derivedDataPath Build build
 
-The last line builds the command-line tool at `Build/Products/Release/chatokf`.
-It takes a path to any `.ggxf` file: a chat, `--bench` for the llama-bench
-protocol, and the probe and gate modes the engines are gated against.
+The last line builds the command-line tool at
+`Build/Build/Products/Release/chatokf`. It takes a path to any `.ggxf` file: a
+chat, `--bench` for the llama-bench protocol, and the probe and gate modes the
+engines are gated against.
 
 ### Tests
 
@@ -105,8 +106,26 @@ on an M3 or later, an A17 Pro and an A18, for the Bonsai models that carry a
 drafter. A reply that repeats text already in the chat, such as an edited
 file, is faster still, because the app drafts it from the chat itself.
 
+On a MacBook Pro (M5 Max, 48 GB), measured the same way on 2026-12-04:
+
+| Model | Download GB | Prefill pp512 | Decode tg128 | Decode, drafting |
+|---|--:|--:|--:|--:|
+| Bonsai 1.7B | 0.46 | 4615 tok/s | 248 tok/s |  |
+| Bonsai 2 2B | 0.80 | 3786 tok/s | 300 tok/s |  |
+| Bonsai 2 4B | 1.45 | 1561 tok/s | 183 tok/s | 158 tok/s |
+| Gemma 4 E2B | 2.67 | 2445 tok/s | 123 tok/s |  |
+| Bonsai 2 9B | 2.89 | 850 tok/s | 124 tok/s | 116 tok/s |
+| Gemma 4 E4B | 3.79 | 1373 tok/s | 81.5 tok/s |  |
+| Gemma 4 12B | 6.82 | 624 tok/s | 49.6 tok/s |  |
+| Bonsai 2.5 27B | 6.87 | 249 tok/s | 48.9 tok/s | 52.4 tok/s |
+
+On the M5 Max drafting helps the 27B only. The 4B and the 9B decode faster
+without it.
+
 <sub>MacBook Air (M3): 10-core GPU; 8-core CPU (4 performance + 4
-efficiency); 100 GB/s unified-memory bandwidth; 24 GB RAM.</sub>
+efficiency); 100 GB/s unified-memory bandwidth; 24 GB RAM. MacBook Pro (M5
+Max): 40-core GPU; 18-core CPU (6 super + 12 performance); 614 GB/s
+unified-memory bandwidth; 48 GB RAM.</sub>
 
 On iPhone, one run each on 2026-12-02, 64 decoded tokens:
 
@@ -122,7 +141,7 @@ above, and paste this into Terminal. It takes about 8 minutes a model, and
 twice that for one with a drafter.
 
 ```zsh
-T=Build/Products/Release/chatokf
+T=Build/Build/Products/Release/chatokf
 M=~/Library/Containers/io.github.leok7v.ChatOKF/Data/Library/Application\ Support/models
 for rep in 1 2 3; do for f in $M/*/*/*.ggxf; do
   sleep 120; echo "${f:t} $($T $f --bench --ctx 512 2>/dev/null | grep t/s)"
