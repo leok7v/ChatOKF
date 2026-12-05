@@ -92,7 +92,6 @@ minutes before every run.
 
 | Model | Download GB | Prefill pp512 | Decode tg128 | Decode, drafting |
 |---|--:|--:|--:|--:|
-| Bonsai 1.7B | 0.46 | 942 tok/s | 97.3 tok/s |  |
 | Bonsai 2 2B | 0.80 | 832 tok/s | 103.5 tok/s |  |
 | Bonsai 2 4B | 1.45 | 326 tok/s | 51.1 tok/s | 53.9 tok/s |
 | Gemma 4 E2B | 2.67 | 626 tok/s | 57.1 tok/s |  |
@@ -106,18 +105,19 @@ on an M3 or later, an A17 Pro and an A18, for the Bonsai models that carry a
 drafter. A reply that repeats text already in the chat, such as an edited
 file, is faster still, because the app drafts it from the chat itself.
 
-On a MacBook Pro (M5 Max, 48 GB), measured the same way on 2026-12-04:
+On a MacBook Pro (M5 Max, 48 GB), measured on 2026-12-04. On an M5 the
+prefill runs through the Metal 4 tensor API, which reaches the neural
+accelerators in its GPU cores:
 
 | Model | Download GB | Prefill pp512 | Decode tg128 | Decode, drafting |
 |---|--:|--:|--:|--:|
-| Bonsai 1.7B | 0.46 | 4615 tok/s | 248 tok/s |  |
-| Bonsai 2 2B | 0.80 | 3786 tok/s | 300 tok/s |  |
-| Bonsai 2 4B | 1.45 | 1561 tok/s | 183 tok/s | 158 tok/s |
-| Gemma 4 E2B | 2.67 | 2445 tok/s | 123 tok/s |  |
-| Bonsai 2 9B | 2.89 | 850 tok/s | 124 tok/s | 116 tok/s |
-| Gemma 4 E4B | 3.79 | 1373 tok/s | 81.5 tok/s |  |
-| Gemma 4 12B | 6.82 | 624 tok/s | 49.6 tok/s |  |
-| Bonsai 2.5 27B | 6.87 | 249 tok/s | 48.9 tok/s | 52.4 tok/s |
+| Bonsai 2 2B | 0.80 | 9323 tok/s | 300 tok/s |  |
+| Bonsai 2 4B | 1.45 | 4164 tok/s | 183 tok/s | 158 tok/s |
+| Gemma 4 E2B | 2.67 | 3269 tok/s | 123 tok/s |  |
+| Bonsai 2 9B | 2.89 | 2481 tok/s | 124 tok/s | 116 tok/s |
+| Gemma 4 E4B | 3.79 | 2073 tok/s | 81.5 tok/s |  |
+| Gemma 4 12B | 6.82 | 1688 tok/s | 49.6 tok/s |  |
+| Bonsai 2.5 27B | 6.87 | 766 tok/s | 48.9 tok/s | 52.4 tok/s |
 
 On the M5 Max drafting helps the 27B only. The 4B and the 9B decode faster
 without it.
@@ -135,6 +135,13 @@ On iPhone, one run each on 2026-12-02, 64 decoded tokens:
 | 16e (A18, 8 GB) | Bonsai 2 4B | 120 tok/s | 24.5 tok/s, drafting |
 | 16e (A18, 8 GB) | Bonsai 2 9B | 65 tok/s | 12.1 tok/s |
 | 12 mini (A14, 4 GB) | Bonsai 2 2B | 146 tok/s | 27.7 tok/s |
+
+Bonsai 1.7B is no longer offered. It stays on a device that already has
+it, in practice the 3 GB iPhone SE. One run on 2026-11-21, on a hot phone:
+
+| iPhone | Model | Prefill pp512 | Decode |
+|---|---|--:|--:|
+| SE 2nd generation (A13, 3 GB) | Bonsai 1.7B | 12 tok/s | 6.3 tok/s |
 
 To measure your own Mac, download the models in the app, build the tool as
 above, and paste this into Terminal. It takes about 8 minutes a model, and

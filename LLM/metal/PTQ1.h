@@ -85,14 +85,6 @@ static inline void ptq1_coef(thread const float * y, ushort stride,
     c[4] = y[4 * stride];
 }
 
-__attribute__((always_inline))
-static inline float ptq1_byte_dot(uchar b, thread const float * c) {
-    const float u = (float) b * (1.0f / 256.0f);
-    return floor(3.0f * u) * c[0] + floor(9.0f * u) * c[1]
-         + floor(27.0f * u) * c[2] + floor(81.0f * u) * c[3]
-         + floor(243.0f * u) * c[4];
-}
-
 GEMM_MM_KERNEL(ptq1_0_gemm_mm_h, block_ptq1_0, half, 8, 128, dq_ptq1_0_h)
 
 inline void simd_mm_slice64(threadgroup const half * sa,
@@ -167,8 +159,9 @@ inline void gemm_mm64_impl(
         #pragma clang loop unroll(full)
         for (short i = 0; i < 16; i++) {
             const short kk = iy + i;
-            const short ib = 8 * (kk / 8) + lr1 / 8;
-            sb[64 * ib + 8 * (lr1 % 8) + kk % 8] = (half) y[i];
+            const short col = tiitg / NL1;
+            const short ib = 8 * (kk / 8) + col / 8;
+            sb[64 * ib + 8 * (col % 8) + kk % 8] = (half) y[i];
         }
         il = (il + 2 < NSUB) ? il + 2 : il % 2;
         x = (il < 2) ? x + 1 : x;

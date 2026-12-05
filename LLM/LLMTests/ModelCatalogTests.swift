@@ -93,6 +93,9 @@ struct ModelCatalogTests {
             let new = try seed(dest, pin, file, name: name)
             #expect(ModelCatalog.localSet(name, in: dest)?.lastPathComponent
                     == was.revision, "a part download took over")
+            #expect(ModelCatalog.ggufPath(name, in: dest) == old.path)
+            #expect(fm.fileExists(atPath: new.path),
+                    "a load deleted the download in progress")
             finish(new)
             #expect(ModelCatalog.ggufPath(name, in: dest) == new.path)
             #expect(!fm.fileExists(atPath: old.path))

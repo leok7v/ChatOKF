@@ -108,8 +108,9 @@ final class QwenMetalMTP {
     }
 
     func encodeRow(_ f: MetalEnc, token: Int, hidden: MTLBuffer,
-                   ropePos: Int) {
-        encodeInput(f, token: token, hidden: hidden, hiddenOffBytes: 0)
+                   hiddenOffBytes: Int = 0, ropePos: Int) {
+        encodeInput(f, token: token, hidden: hidden,
+                    hiddenOffBytes: hiddenOffBytes)
         encodeKV(f, ropePos: ropePos)
     }
 

@@ -143,6 +143,60 @@ struct QwenMetalEngineTests {
         #expect(e.lookCycles >= 5, "\(e.lookCycles) cycles in 384 tokens")
     }
 
+    private static func parked(_ e: QwenMetalEngine) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("park-" + UUID().uuidString)
+        try e.export(dir)
+        return dir
+    }
+
+    @Test func aStateParkedWithoutADrafterOpensWithOne() throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let plain = chat.engine
+        let prompt = chat.tokenizer.encode(QwenMetalEngineTests.prompts[0],
+                                           addSpecial: true)
+        plain.reset()
+        let next = plain.extend(prompt)
+        let dir = try QwenMetalEngineTests.parked(plain)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ring = try QwenMetalChat(ggufPath: draftedGgufPath!).engine
+        ring.loadMTP(drafts: 1)
+        try ring.attach(dir)
+        #expect(ring.pos == plain.pos, "the parked state was thrown away")
+        let want = QwenMetalEngineTests.plainRun(plain, next)
+        #expect(QwenMetalEngineTests.plainRun(ring, next) == want)
+    }
+
+    @Test func aStateParkedOffSlotZeroOpensWhereItStopped() throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let e = chat.engine
+        e.loadMTP(drafts: 1)
+        let prompt = chat.tokenizer.encode(QwenMetalEngineTests.prompts[0],
+                                           addSpecial: true)
+        e.reset()
+        let said = QwenMetalEngineTests.turn(e, prompt, length: nil)
+        #expect(e.bookmark().recSlot != 0, "the turn never left slot 0")
+        let next = try #require(said.last)
+        let dir = try QwenMetalEngineTests.parked(e)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let again = try QwenMetalChat(ggufPath: draftedGgufPath!).engine
+        again.loadMTP(drafts: 1)
+        try again.attach(dir)
+        #expect(again.pos == e.pos)
+        let want = QwenMetalEngineTests.plainRun(e, next)
+        #expect(QwenMetalEngineTests.plainRun(again, next) == want)
+    }
+
+    static func plainRun(_ e: QwenMetalEngine, _ first: Int32) -> [Int32] {
+        var out: [Int32] = []
+        var next = first
+        for _ in 0 ..< 8 {
+            next = e.decodePlain(next)
+            out.append(next)
+        }
+        return out
+    }
+
     static func same(_ a: [Int32], _ b: [Int32]) -> Int {
         zip(a, b).prefix { x, y in x == y }.count
     }

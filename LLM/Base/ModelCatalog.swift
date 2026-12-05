@@ -187,12 +187,12 @@ public enum ModelCatalog {
 
     public static func dropStale(_ name: String, in dest: URL) {
         let fm = FileManager.default
-        if let set = localSet(name, in: dest) {
+        if let set = localSet(name, in: dest), let src = source(name) {
             let home = dest.appendingPathComponent(name, isDirectory: true)
+            let kept = [set.lastPathComponent, src.revision]
             let kids = (try? fm.contentsOfDirectory(
                 at: home, includingPropertiesForKeys: nil)) ?? []
-            for kid in kids
-            where kid.lastPathComponent != set.lastPathComponent {
+            for kid in kids where !kept.contains(kid.lastPathComponent) {
                 try? fm.removeItem(at: kid)
             }
         }

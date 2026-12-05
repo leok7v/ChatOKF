@@ -55,7 +55,8 @@ final class ModelNamingTests: XCTestCase {
 
     func testARetiredModelIsKeptOnDiskAndNeverOfferedAgain() {
         let retired = ["Qwen3.5-2B", "Qwen3.5-4B", "Qwen3.5-9B",
-                       "Qwen3.8-27B-IQ1_S", "Ternary-Bonsai-2-27B"]
+                       "Qwen3.8-27B-IQ1_S", "Ternary-Bonsai-2-27B",
+                       "Ternary-Bonsai-1.7B"]
         let every = Set(Models.every)
         let held = Models.downloaded
         for name in retired where every.contains(name) {

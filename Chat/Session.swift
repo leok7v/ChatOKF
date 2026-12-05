@@ -275,7 +275,7 @@ public enum TurnEvent: Sendable {
                     backend, template: c.chatTemplate,
                     vocab: c.tokenizer.vocabCount,
                     presets: c.samplingPresets, shape: c.shape,
-                    warm: c.weightWarm(drafting: c.mtpDrafts > 0))
+                    warm: c.weightWarm(drafting: c.engine.mtpReady))
                 loadedMedia = backend.media()
             }
         } catch {

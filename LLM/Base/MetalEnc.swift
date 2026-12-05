@@ -178,8 +178,17 @@ struct MetalEnc {
         types.contains(t) ? kernelPrefix[t].map { p in p + family } : nil
     }
 
+    static let ptq1Block = 128
+
+    static func wholeBlocks(_ w: GGUFTensor) {
+        precondition(w.type != .ptq1_0 || w.dims[0] % ptq1Block == 0,
+                     "\(w.name): a PTQ1_0 row of \(w.dims[0]) weights is "
+                     + "not whole blocks of \(ptq1Block)")
+    }
+
     func gemv(_ w: GGUFTensor, x: MTLBuffer, out: MTLBuffer, off: WeightRef,
               xOffBytes: Int = 0, outOffBytes: Int = 0) {
+        MetalEnc.wholeBlocks(w)
         sync.tensor = w.name
         sync.bytes = w.byteCount
         if Blocks.superBlocked(w.type) || MetalEnc.spanTypes.contains(w.type) {
@@ -296,6 +305,7 @@ struct MetalEnc {
 
     func gemm(_ w: GGUFTensor, X: MTLBuffer, out: MTLBuffer, off: WeightRef,
               N: Int) {
+        MetalEnc.wholeBlocks(w)
         let k = w.dims[0], m = w.dims[1]
         var a = GemvArgs(woff: off.local, K: UInt32(k), M: UInt32(m))
         var nn = UInt32(N)
@@ -409,24 +419,34 @@ struct MetalEnc {
                      "MetalEnc.gemm: \(name) needs simdgroup matrix units; "
                      + "this GPU has none, so its caller should have been "
                      + "gated (see Gemma4MetalBackend.supportsSoftTokens)")
+        let tensor = N > 32 ? ctx.tensorTile(w.type) : nil
         let wide = w.type == .ptq1_0 && N > 32
-        let cols = wide ? 64 : 32
-        let tgmem = wide ? (m % 64 == 0 && N % 64 == 0 ? 8192 : 16384)
-                         : (fullTile ? 6144 : 8192)
-        let kname = wide ? "ptq1_0_gemm_mm64_h" : name
+        let cols = tensor != nil ? TensorKernels.columns : (wide ? 64 : 32)
+        let tgmem = tensor != nil ? TensorKernels.threadgroupBytes
+            : (wide ? (m % 64 == 0 && N % 64 == 0 ? 8192 : 16384)
+                    : (fullTile ? 6144 : 8192))
+        let kname = tensor ?? (wide ? "ptq1_0_gemm_mm64_h" : name)
         push(kname)
         let pipe = try! ctx.pipeline(kname)
+        let threads = tensor != nil
+            ? pipe.threadExecutionWidth * TensorKernels.simdgroups : 128
+        precondition(threads <= pipe.maxTotalThreadsPerThreadgroup,
+                     "\(kname): \(threads) threads exceed the pipeline max")
         e.setComputePipelineState(pipe)
         e.setBuffer(off.buf, offset: 0, index: 0)
         e.setBuffer(X, offset: 0, index: 1)
         e.setBuffer(out, offset: 0, index: 2)
         e.setBytes(&a, length: MemoryLayout<GemvArgs>.stride, index: 3)
         e.setBytes(&nn, length: 4, index: 4)
+        precondition(tgmem <= ctx.device.maxThreadgroupMemoryLength,
+                     "\(kname): threadgroup memory \(tgmem)B exceeds the "
+                     + "device max")
         e.setThreadgroupMemoryLength(tgmem, index: 0)
         e.dispatchThreadgroups(
             MTLSize(width: (N + cols - 1) / cols, height: (m + 63) / 64,
                     depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            threadsPerThreadgroup: MTLSize(width: threads, height: 1,
+                                           depth: 1))
         pop()
     }
 

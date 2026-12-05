@@ -301,6 +301,10 @@ public enum Flags {
             "fetch a model as Xet chunks, in parallel and written in place; "
             + "off, the whole blob comes from the LFS bridge, which measured "
             + "faster", scope: .engine, defaultValue: "0"),
+        Knob(name: "tensor", takesValue: false, help:
+            "prefill through the Metal 4 tensor tile on an Apple10 GPU; "
+            + "--no-tensor keeps the simdgroup tile", scope: .diagnostic,
+            defaultValue: "1"),
         Knob(name: "unsupported-gpu", takesValue: false, help:
             "treat this GPU as below Apple family 6, to see the screen an "
             + "A12 device gets", scope: .diagnostic, defaultValue: "0"),

@@ -55,7 +55,7 @@ public final class MetalContext {
 
     static let minWindows = 64
 
-    init(_ gguf: GGUF) throws {
+    init(_ gguf: GGUF, tensor: Bool = true) throws {
         let dev = MTLCreateSystemDefaultDevice()
         let q = dev?.makeCommandQueue()
         let limit = dev?.maxBufferLength ?? 0
@@ -72,10 +72,18 @@ public final class MetalContext {
         library = try device.makeDefaultLibrary(bundle: MetalContext.bundle)
         windows = mapped
         matrixUnits = device.supportsFamily(.apple7)
+        pipelines = TensorKernels.build(
+            device, wanted: tensor && TensorKernels.wanted(device))
         for t in gguf.tensors.values {
             let r = window(UInt64(t.base - gguf.map))
             precondition(Int(r.local) + t.byteCount <= r.buf.length,
                          "\(t.name) straddles a weight window")
+        }
+    }
+
+    func tensorTile(_ t: GGUFType) -> String? {
+        TensorKernels.name(t).flatMap { name in
+            pipelines[name] == nil ? nil : name
         }
     }
 
@@ -187,7 +195,7 @@ public final class MetalContext {
     }
 
     static func needsMatrixUnits(_ name: String) -> Bool {
-        name.hasSuffix("_mm") || name.hasSuffix("_mm_h")
+        name.split(separator: "_").contains { part in part.hasPrefix("mm") }
     }
 
     func prewarm() throws {

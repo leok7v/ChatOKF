@@ -123,12 +123,14 @@ public final class QwenMetalEngine {
                 slot = r.int()
                 for dict in [gdnConv, gdnRec] {
                     let blocks = StateBytes.keyed(&r) { r in r.bytes() }
-                    whole = whole && dict.allSatisfy { il, b in
-                        blocks[il]?.count == b.length
-                    }
                     for (il, b) in dict {
-                        if let src = blocks[il], src.count == b.length {
-                            _ = memcpy(b.contents(), src.baseAddress!, b.length)
+                        let src = blocks[il]
+                        let fits = src?.count == b.length / recSlots
+                            || src?.count == b.length
+                        whole = whole && fits
+                        if let src, fits {
+                            _ = memcpy(b.contents(), src.baseAddress!,
+                                       src.count)
                         }
                     }
                 }
@@ -173,10 +175,11 @@ public final class QwenMetalEngine {
         StateBytes.putHeader(&out)
         StateBytes.putInt(&out, pos)
         StateBytes.putInt(&out, ropeShift)
-        StateBytes.putInt(&out, recSlot)
+        StateBytes.putInt(&out, 0)
         for dict in [gdnConv, gdnRec] {
             StateBytes.putKeyed(&out, dict) { out, _, b in
-                StateBytes.putRaw(&out, b.contents(), b.length)
+                let per = b.length / recSlots
+                StateBytes.putRaw(&out, b.contents() + recSlot * per, per)
             }
         }
         var lens: [Int: Int] = [:]
@@ -221,6 +224,7 @@ public final class QwenMetalEngine {
         for (_, p) in kvPool { p.truncate(to: 0) }
         recSlot = 0
         specQueue.removeAll()
+        lookTail = nil
         mtp?.reset()
         if let prev = bSpecPrev { memset(prev.contents(), 0, prev.length) }
         forget()
@@ -248,7 +252,10 @@ public final class QwenMetalEngine {
     private func noteFed<S: Sequence>(_ tokens: S, at p: Int)
         where S.Element == Int32 {
         if lookup != nil {
-            if historyBase + history.count != p { history.removeAll() }
+            if historyBase + history.count != p {
+                history.removeAll()
+                lookup?.rebase(keeping: 0)
+            }
             if history.isEmpty { historyBase = p }
             history.append(contentsOf: tokens)
         }
@@ -364,6 +371,7 @@ public final class QwenMetalEngine {
         // A prior turn's Stop must not kill this one.
         stopSignal.clear()
         specQueue.removeAll()
+        lookTail = nil
         gpuFault = false
         let before = pos
         let out = ids.count > 1 ? prefillBatch(ids) : prefillOne(ids)
@@ -957,6 +965,7 @@ public final class QwenMetalEngine {
         ropeShift = b.ropeShift
         recSlot = b.recSlot
         specQueue.removeAll()
+        lookTail = nil
         for (il, a) in b.conv { copyIn(a, gdnConv[il]!) }
         for (il, a) in b.rec { copyIn(a, gdnRec[il]!) }
         for (il, s) in b.kv { kvPool[il]!.restore(s) }
@@ -1012,6 +1021,7 @@ public final class QwenMetalEngine {
             for pool in moved { pool.truncate(to: pool.len - count) }
             pos -= count
             if drafter == nil { mtp?.reorigin(at: pos) }
+            lookTail = nil
             forget()
         }
         return !gpuFault
@@ -1506,22 +1516,8 @@ public final class QwenMetalEngine {
                              _ b: BatchScratch, _ lg: MTLBuffer,
                              _ fed: [Int32], _ drafts: [Int32], at p0: Int,
                              from mtpBase: Int) -> [Int32] {
-        let c = cfg
         let width = fed.count
-        let lp = lg.contents().assumingMemoryBound(to: Float.self)
-        let gp = specPick!.contents().assumingMemoryBound(to: Int32.self)
-        var accepted = 0
-        var bonus: Int32 = 0
-        var scanning = true
-        while scanning {
-            let r = pickRow(lp + accepted * c.nVocab, gpu: gp[accepted])
-            if accepted < drafts.count && r == drafts[accepted] {
-                accepted += 1
-            } else {
-                bonus = r
-                scanning = false
-            }
-        }
+        let (accepted, bonus) = acceptScan(lg, specPick!, drafts)
         let m = accepted + 1
         recSlot = (recSlot + m) % recSlots
         if m < width {
@@ -1540,6 +1536,20 @@ public final class QwenMetalEngine {
         return out
     }
 
+    private func acceptScan(_ logits: MTLBuffer, _ picks: MTLBuffer,
+                            _ drafts: [Int32])
+        -> (accepted: Int, bonus: Int32) {
+        let lp = logits.contents().assumingMemoryBound(to: Float.self)
+        let gp = picks.contents().assumingMemoryBound(to: Int32.self)
+        var accepted = 0
+        var row = pickRow(lp, gpu: gp[0])
+        while accepted < drafts.count && row == drafts[accepted] {
+            accepted += 1
+            row = pickRow(lp + accepted * cfg.nVocab, gpu: gp[accepted])
+        }
+        return (accepted, row)
+    }
+
     // Rebuilds the drafter's KV over the committed tokens from the BASE
     // hiddens; draft 0 already wrote row `base` from this `prev`.
     private func maintainMTP(_ d: QwenMetalMTP, _ prev: MTLBuffer,
@@ -1547,19 +1557,19 @@ public final class QwenMetalEngine {
                              at p0: Int, count m: Int) {
         let c = cfg
         d.truncate(to: base + 1)
-        let cb = ctx.queue.makeCommandBuffer()!
-        let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
-        let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
-        var j = 1
-        while j < m {
+        if m > 1 {
+            let cb = ctx.queue.makeCommandBuffer()!
+            let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
+            let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
             let stride = MemoryLayout<Float>.stride
-            d.encodeStep(f, token: Int(fed[j]), hidden: b.normed,
-                         hiddenOffBytes: (j - 1) * c.nEmbd * stride,
-                         ropePos: p0 + j, head: false)
-            j += 1
+            for j in 1 ..< m {
+                d.encodeRow(f, token: Int(fed[j]), hidden: b.normed,
+                            hiddenOffBytes: (j - 1) * c.nEmbd * stride,
+                            ropePos: p0 + j)
+            }
+            e.endEncoding()
+            commitTimed(cb, "spec.maintain")
         }
-        e.endEncoding()
-        commitTimed(cb, "spec.maintain")
     }
 
     public private(set) var lookCycles = 0
@@ -1628,20 +1638,7 @@ public final class QwenMetalEngine {
         f.argmaxRows(x: lg, out: picks, n: c.nVocab, rows: width)
         e.endEncoding()
         commitTimed(cb, "lookup.verify")
-        let lp = lg.contents().assumingMemoryBound(to: Float.self)
-        let gp = picks.contents().assumingMemoryBound(to: Int32.self)
-        var accepted = 0
-        var bonus: Int32 = 0
-        var scanning = true
-        while scanning {
-            let r = pickRow(lp + accepted * c.nVocab, gpu: gp[accepted])
-            if accepted < drafts.count && r == drafts[accepted] {
-                accepted += 1
-            } else {
-                bonus = r
-                scanning = false
-            }
-        }
+        let (accepted, bonus) = acceptScan(lg, picks, drafts)
         let m = accepted + 1
         if m < width {
             rollBack(Array(fed.prefix(m)), at: p0, slot: slot0)
@@ -1679,10 +1676,9 @@ public final class QwenMetalEngine {
         var j = 0
         while j < m {
             let row = j == 0 ? 0 : (j - 1) * c.nEmbd * stride
-            d.encodeStep(f, token: Int(fed[j]),
-                         hidden: j == 0 ? prev : b.normed,
-                         hiddenOffBytes: row,
-                         ropePos: p0 + j, head: false)
+            d.encodeRow(f, token: Int(fed[j]),
+                        hidden: j == 0 ? prev : b.normed,
+                        hiddenOffBytes: row, ropePos: p0 + j)
             j += 1
         }
         e.endEncoding()
