@@ -323,9 +323,12 @@ import TTS
 
     func beginDuplex(rate: Double,
                      _ onSamples: @escaping @Sendable ([Float]) -> Void)
-        -> String? {
-        player.map { p in p.beginDuplex(rate: rate, onSamples) }
-            ?? "the reading voice is not available"
+        async -> String? {
+        var out: String? = "the reading voice is not available"
+        if let player {
+            out = await player.beginDuplex(rate: rate, onSamples)
+        }
+        return out
     }
 
     func endDuplex() {

@@ -65,6 +65,13 @@ final class VoicePlayer: @unchecked Sendable {
             NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange, object: engine,
                 queue: nil) { [weak self] _ in self?.recover() }
+            AudioSession.onInterruption { [weak self] in
+                if self?.duplex == true {
+                    self?.log("audio interrupted in duplex, the "
+                              + "conversation ends")
+                    self?.onDuplexLost?()
+                }
+            }
         } else {
             return nil
         }
@@ -100,6 +107,13 @@ final class VoicePlayer: @unchecked Sendable {
                                           voice: item.voice, speed: item.speed)
                     }
                     if !paused, self.engine.isRunning { self.node.play() }
+                }
+            } else if let self, kept, !self.engine.isRunning {
+                if (try? self.engine.start()) != nil {
+                    self.log("engine restarted inside the duplex grace")
+                } else {
+                    self.log("engine did not restart, the conversation ends")
+                    self.onDuplexLost?()
                 }
             }
         }
@@ -295,9 +309,13 @@ final class VoicePlayer: @unchecked Sendable {
 
     func beginDuplex(rate: Double,
                      _ onSamples: @escaping @Sendable ([Float]) -> Void)
-        -> String? {
+        async -> String? {
         stop()
-        return nodeQueue.sync { openDuplex(rate: rate, onSamples) }
+        return await withCheckedContinuation { done in
+            nodeQueue.async { [self] in
+                done.resume(returning: openDuplex(rate: rate, onSamples))
+            }
+        }
     }
 
     private func openDuplex(rate: Double,
@@ -468,9 +486,14 @@ final class VoicePlayer: @unchecked Sendable {
             let paused = isPaused
             lock.unlock()
             if live {
-                nodeQueue.sync { startEngine() }
-                scheduleKept(buffer, mark: mark, voice: voice, speed: speed)
-                if !paused, engine.isRunning { node.play() }
+                nodeQueue.sync {
+                    startEngine()
+                    if !superseded(mark) {
+                        scheduleKept(buffer, mark: mark, voice: voice,
+                                     speed: speed)
+                        if !paused, engine.isRunning { node.play() }
+                    }
+                }
             }
             notify()
             notifySpeaking()

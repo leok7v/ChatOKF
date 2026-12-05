@@ -128,6 +128,11 @@ public final class VoiceEar: @unchecked Sendable {
     private static let voicedFrames = 100
     private static let steadySpan: Float = 6
     private static let noiseAfter = 3.0
+    private static let sustainedSpan: Float = 28
+    public static let doubtBelow: Float = -0.4
+    public static let doubtWithin = 2.0
+    public static let briefUnder = 1.0
+    public static let sparseWords = 0.6
     private static let quietSeconds = 0.3
 
     public init(rate: Double, maxSeconds: Double, settleSeconds: Double,
@@ -154,6 +159,19 @@ public final class VoiceEar: @unchecked Sendable {
                 ? laterSettle : firstSettle)
             settled = true
         }
+        lock.unlock()
+    }
+
+    public func voiceStopped() {
+        lock.lock()
+        barge = nil
+        lock.unlock()
+    }
+
+    public func declined() {
+        lock.lock()
+        gate = nil
+        barge = BargeIn(rate: rate, settleSeconds: laterSettle)
         lock.unlock()
     }
 
@@ -203,7 +221,7 @@ public final class VoiceEar: @unchecked Sendable {
         var out: (said: [SpeechGate.Utterance], barged: Bool) = ([], false)
         let heard = watching.take()
         let trigger = Array(heard.suffix(Int(rate * BargeIn.holdSeconds)))
-        if VoiceEar.activeLevel(trigger, rate) >= VoiceEar.quietestTurn {
+        if VoiceEar.spoken(trigger, rate) {
             let fresh = primed([])
             out.said = fresh.push(heard).filter { u in
                 VoiceEar.spoken(u.samples, rate)
@@ -227,36 +245,52 @@ public final class VoiceEar: @unchecked Sendable {
 
     static func spoken(_ samples: [Float], _ rate: Double) -> Bool {
         activeLevel(samples, rate) >= VoiceEar.quietestTurn
+            && sustained(samples, rate)
     }
 
-    static func steady(_ samples: [Float], _ rate: Double) -> Bool {
-        let hop = max(Int(rate * 0.020), 1)
-        var levels: [Float] = []
+    static func levels(_ samples: [Float], _ rate: Double) -> [Float] {
+        let hop = max(Int(rate * BargeIn.hop), 1)
+        var out: [Float] = []
         var at = 0
         while at + hop <= samples.count {
             var rms: Float = 0
             samples.withUnsafeBufferPointer { p in
                 vDSP_rmsqv(p.baseAddress! + at, 1, &rms, vDSP_Length(hop))
             }
-            levels.append(20 * log10(max(rms, 1e-10)))
+            out.append(20 * log10(max(rms, 1e-10)))
             at += hop
         }
-        let ranked = levels.sorted()
+        return out
+    }
+
+    static func sustained(_ samples: [Float], _ rate: Double) -> Bool {
+        let ranked = levels(samples, rate).sorted()
+        return !ranked.isEmpty && ranked[ranked.count - 1]
+            - ranked[ranked.count / 2] < VoiceEar.sustainedSpan
+    }
+
+    public static func doubt(_ heard: String, score: Float?,
+                             seconds: Double) -> String? {
+        let words = heard.split { c in c.isWhitespace }.count
+        let out: String?
+        if let score, score < doubtBelow, seconds < briefUnder {
+            out = "brief"
+        } else if let score, score < doubtBelow, seconds < doubtWithin {
+            out = "score"
+        } else if seconds >= doubtWithin,
+                  Double(words) < seconds * sparseWords {
+            out = "sparse"
+        } else {
+            out = nil
+        }
+        return out
+    }
+
+    static func steady(_ samples: [Float], _ rate: Double) -> Bool {
+        let ranked = levels(samples, rate).sorted()
         let low = ranked.isEmpty ? 0 : ranked[ranked.count / 10]
         let high = ranked.isEmpty ? 0 : ranked[ranked.count * 9 / 10]
         return !ranked.isEmpty && high - low < VoiceEar.steadySpan
-    }
-
-    public static let stockPhrases: Set<String> = [
-        "thank you", "thanks", "thank you very much", "thanks for watching",
-        "you", "bye", "okay", "ok", "oh", "um", "uh", "hmm",
-    ]
-
-    public static func stock(_ heard: String) -> Bool {
-        let words = heard.lowercased()
-            .split { c in !c.isLetter && c != "'" }
-            .joined(separator: " ")
-        return VoiceEar.stockPhrases.contains(words)
     }
 
     static func voiced(_ samples: [Float], _ rate: Double) -> Float {
@@ -320,17 +354,7 @@ public final class VoiceEar: @unchecked Sendable {
     }
 
     static func activeLevel(_ samples: [Float], _ rate: Double) -> Float {
-        let hop = max(Int(rate * 0.020), 1)
-        var levels: [Float] = []
-        var at = 0
-        while at + hop <= samples.count {
-            var rms: Float = 0
-            samples.withUnsafeBufferPointer { p in
-                vDSP_rmsqv(p.baseAddress! + at, 1, &rms, vDSP_Length(hop))
-            }
-            levels.append(20 * log10(max(rms, 1e-10)))
-            at += hop
-        }
+        let levels = levels(samples, rate)
         let top = levels.max() ?? -200
         let live = levels.filter { db in db >= top - VoiceEar.activeSpan }
         let power = live.reduce(Float(0)) { sum, db in
@@ -365,7 +389,8 @@ public final class VoiceEar: @unchecked Sendable {
     }
 
     private func note(_ said: [SpeechGate.Utterance]) {
-        for u in said where !VoiceEar.spoken(u.samples, rate) {
+        for u in said
+        where DiagGate.voice.on && !VoiceEar.spoken(u.samples, rate) {
             dropped.append(String(
                 format: "%.1fs/%.0fdB/%.2fv", u.seconds,
                 VoiceEar.activeLevel(u.samples, rate),

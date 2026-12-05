@@ -259,11 +259,132 @@ struct VoiceEarTests {
         #expect(reply.said.count == 1, "a reply after the echo was dropped")
     }
 
-    @Test func aStockPhraseAloneIsNoise() {
-        #expect(VoiceEar.stock("Thank you."))
-        #expect(VoiceEar.stock(" okay "))
-        #expect(!VoiceEar.stock("Thank you, that is all."))
-        #expect(!VoiceEar.stock("What is the capital of Australia?"))
+    private static func typing(_ seconds: Double) -> [Float] {
+        var out = VoiceEarTests.noise(seconds, level: 0.0005, seed: 7)
+        let click = VoiceEarTests.noise(0.02, level: 0.05, seed: 8)
+        var at = Int(rate * 0.3)
+        while at + click.count < out.count {
+            for i in 0 ..< click.count { out[at + i] = click[i] }
+            at += Int(rate * 0.25)
+        }
+        return out
+    }
+
+    @Test func keyClicksOverAQuietRoomAreNotSpeech() {
+        let clicks = VoiceEarTests.typing(4)
+        #expect(VoiceEar.activeLevel(clicks, VoiceEarTests.rate)
+                >= VoiceEar.quietestTurn, "the clicks are loud enough")
+        #expect(!VoiceEar.sustained(clicks, VoiceEarTests.rate))
+        #expect(!VoiceEar.spoken(clicks, VoiceEarTests.rate))
+        let talk = VoiceEarTests.noise(0.15, level: 0.0005)
+            + VoiceEarTests.voice(2, level: 0.05)
+            + VoiceEarTests.noise(0.3, level: 0.0005, seed: 2)
+        #expect(VoiceEar.spoken(talk, VoiceEarTests.rate))
+    }
+
+    @Test func typingBesideTheMicrophoneIsNotATurn() {
+        let ear = VoiceEar(rate: VoiceEarTests.rate, maxSeconds: 30,
+                           settleSeconds: 1)
+        let got = VoiceEarTests.feed(
+            ear, VoiceEarTests.noise(2, level: 0.0005)
+                + VoiceEarTests.typing(6)
+                + VoiceEarTests.noise(2, level: 0.0005, seed: 3))
+        #expect(got.said.isEmpty,
+                "typing became \(got.said.count) turn(s)")
+    }
+
+    @Test func aLongSentenceIsKeptAtALowScoreAndAShortOneIsNot() {
+        #expect(VoiceEar.doubt(
+            "It is a humming noise in her room and hears and hates words.",
+            score: -0.421, seconds: 4.9) == nil)
+        #expect(VoiceEar.doubt("Stop that now.", score: -0.45,
+                               seconds: 1.2) == "score")
+        #expect(VoiceEar.doubt("location.", score: -0.43,
+                               seconds: 0.8) == "brief")
+        #expect(VoiceEar.doubt("Stop that now.", score: -0.2,
+                               seconds: 1.2) == nil)
+    }
+
+    @Test func aShortPhraseIsJudgedByItsScoreAndLengthAlone() {
+        #expect(VoiceEar.doubt("Thank you.", score: -0.019,
+                               seconds: 1.8) == nil)
+        #expect(VoiceEar.doubt("Okay.", score: -0.1,
+                               seconds: 0.6) == nil)
+        #expect(VoiceEar.doubt("Thank you.", score: -0.813,
+                               seconds: 0.9) == "brief")
+    }
+
+    @Test func aFewWordsOverManySecondsAreDoubted() {
+        #expect(VoiceEar.doubt("That's... That's...", score: -0.1,
+                               seconds: 9.7) == "sparse")
+        #expect(VoiceEar.doubt(
+            "I want to tell you a story how you just listened for a minute.",
+            score: -0.164, seconds: 7.9) == nil)
+        #expect(VoiceEar.doubt("Yes, please.", score: -0.1,
+                               seconds: 1.5) == nil)
+    }
+
+    @Test func aSoundAfterTheVoiceFellSilentIsNotABargeIn() {
+        let ear = VoiceEar(rate: VoiceEarTests.rate, maxSeconds: 30,
+                           settleSeconds: 1)
+        _ = VoiceEarTests.feed(ear, VoiceEarTests.noise(1.1, level: 0.0005))
+        ear.reads(true)
+        ear.voiceStarted()
+        _ = VoiceEarTests.feed(ear, VoiceEarTests.noise(2, level: 0.0005))
+        ear.voiceStopped()
+        #expect(!ear.watching)
+        let cough = VoiceEarTests.feed(
+            ear, VoiceEarTests.voice(1, level: 0.1)
+                + VoiceEarTests.noise(1, level: 0.0005, seed: 2))
+        #expect(cough.barged == 0, "a cough in the silence stopped the turn")
+        #expect(cough.said.isEmpty)
+        ear.voiceStarted()
+        let talk = VoiceEarTests.feed(
+            ear, VoiceEarTests.noise(1, level: 0.0005, seed: 3)
+                + VoiceEarTests.voice(1, level: 0.1))
+        #expect(talk.barged == 1, "the next sentence had no watch")
+    }
+
+    @Test func typingDoesNotStopTheVoiceAndSpeechDoes() {
+        let ear = VoiceEar(rate: VoiceEarTests.rate, maxSeconds: 30,
+                           settleSeconds: 1)
+        _ = VoiceEarTests.feed(ear, VoiceEarTests.noise(1.1, level: 0.0005))
+        ear.reads(true)
+        ear.voiceStarted()
+        var clicks = VoiceEarTests.noise(4, level: 0.0005, seed: 4)
+        let burst = VoiceEarTests.noise(0.32, level: 0.05, seed: 5)
+        var at = Int(VoiceEarTests.rate * 2)
+        for i in 0 ..< burst.count where i % 1600 < 320 {
+            clicks[at + i] = burst[i]
+        }
+        at += burst.count
+        for i in 0 ..< burst.count where i % 1600 >= 320 {
+            clicks[at - burst.count + i] = burst[i] * 0.02
+        }
+        let typed = VoiceEarTests.feed(ear, clicks)
+        #expect(typed.barged == 0, "key clicks stopped the voice")
+        let talk = VoiceEarTests.feed(
+            ear, VoiceEarTests.voice(1, level: 0.1))
+        #expect(talk.barged == 1, "speech after the clicks was not heard")
+    }
+
+    @Test func aDeclinedBargeInKeepsTheWatch() {
+        let ear = VoiceEar(rate: VoiceEarTests.rate, maxSeconds: 30,
+                           settleSeconds: 1)
+        _ = VoiceEarTests.feed(ear, VoiceEarTests.noise(1.1, level: 0.0005))
+        ear.reads(true)
+        ear.voiceStarted()
+        let first = VoiceEarTests.feed(
+            ear, VoiceEarTests.noise(2, level: 0.0005, seed: 2)
+                + VoiceEarTests.voice(1, level: 0.1))
+        #expect(first.barged == 1)
+        #expect(!ear.watching)
+        ear.declined()
+        #expect(ear.watching)
+        let again = VoiceEarTests.feed(
+            ear, VoiceEarTests.noise(1, level: 0.0005, seed: 3)
+                + VoiceEarTests.voice(1, level: 0.1))
+        #expect(again.barged == 1, "no watch after a declined barge-in")
     }
 
     @Test func aSteadyHumIsTheRoomAndSpeechIsNot() {

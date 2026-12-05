@@ -2300,6 +2300,8 @@ import UniformTypeIdentifiers
     static let conversationIdle = 60.0
     static let soundGap = 1.0
     static let missesAllowed = 3
+    static let voiceCeiling = 20.0
+    @ObservationIgnored private var quietSince = Date()
 
     func voice() {
         if conversing {
@@ -2370,7 +2372,7 @@ import UniformTypeIdentifiers
             let wanted = micOpening
             micOpening = false
             if allowed && wanted {
-                let failure = speech.beginDuplex(rate: format.rate) {
+                let failure = await speech.beginDuplex(rate: format.rate) {
                     [heard] block in
                     heard.captured(block.count)
                     heard.observe(block)
@@ -2457,7 +2459,21 @@ import UniformTypeIdentifiers
                 + (ear?.watching == true ? "is on" : "is off"))
         }
         if !sounds && voiceSounding { soundEndedAt = Date() }
+        if !sounds && ear?.watching == true
+            && Date().timeIntervalSince(soundEndedAt) >= ChatModel.soundGap {
+            ear?.voiceStopped()
+            Diag.shared.report(.voice, "[mic] the voice is silent, the "
+                + "watch is off")
+        }
         voiceSounding = sounds
+        let idle = genTask == nil && sendTask == nil && pendingSend == nil
+        if sounds || !idle { quietSince = Date() }
+        if idle && speech.engaged && Date().timeIntervalSince(quietSince)
+            >= ChatModel.voiceCeiling {
+            Diag.shared.report("[mic] the voice never ended, back to the "
+                + "user")
+            speech.stopSpeaking()
+        }
         if genTask == nil && sendTask == nil && pendingSend == nil
             && !speech.engaged {
             apologizing = false
@@ -2479,6 +2495,7 @@ import UniformTypeIdentifiers
         ear?.reads(true)
         voiceSounding = false
         soundEndedAt = Date.distantPast
+        quietSince = Date()
         listening = false
         hearingSpeech = false
         speechLevel = 0
@@ -2488,6 +2505,8 @@ import UniformTypeIdentifiers
         heard.add(ear?.finish() ?? [])
         if !heard.hasSpeech {
             flashNote("Nothing was said")
+        } else if canAttachAudio && !(canRunTurn && sendTask == nil) {
+            flashNote("One moment")
         } else {
             leaveTheUser()
             if DiagGate.voice.on {
@@ -2520,6 +2539,8 @@ import UniformTypeIdentifiers
                 caret = input.utf16.count
             }
             awaitUser()
+        } else if conversing && !listening {
+            ear?.declined()
         }
     }
 
@@ -2667,8 +2688,8 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var transcribedTo = 0
     @ObservationIgnored private var heardTexts: [String] = []
     @ObservationIgnored private var doubted = 0
+    @ObservationIgnored private var noisy = 0
 
-    nonisolated static let doubtBelow: Float = -0.4
     static let notCaught = "Sorry, I did not catch that."
 
     private func warmTranscriber() {
@@ -2682,6 +2703,7 @@ import UniformTypeIdentifiers
         transcribedTo = 0
         heardTexts = []
         doubted = 0
+        noisy = 0
     }
 
     private func transcribeFresh() {
@@ -2697,11 +2719,13 @@ import UniformTypeIdentifiers
                     fresh, by: await pending?.value, language: language)
                 heardTexts += got.texts
                 doubted += got.doubted
+                noisy += got.noise
                 Diag.shared.report(.voice, String(
                     format: "[hearing] %d utterance(s) -> %d chars, %d "
-                        + "doubted, in %.2fs", fresh.count,
+                        + "doubted, in %.2fs: ", fresh.count,
                     got.texts.reduce(0) { sum, t in sum + t.count },
-                    got.doubted, Date().timeIntervalSince(began)))
+                    got.doubted, Date().timeIntervalSince(began))
+                    + got.notes.joined(separator: " | "))
                 input = ([input] + got.texts)
                     .filter { text in !text.isEmpty }
                     .joined(separator: " ")
@@ -2719,12 +2743,17 @@ import UniformTypeIdentifiers
                 await self.transcribing?.value
                 let understood = !self.heardTexts.isEmpty
                 let doubtful = self.doubted > 0
+                let noise = self.noisy > 0
                 self.heard.clear()
                 self.transcribedTo = 0
                 self.heardTexts = []
                 self.doubted = 0
+                self.noisy = 0
                 self.sendTask = nil
-                if !understood {
+                if !understood && noise && !doubtful {
+                    Diag.shared.report(.voice, "[mic] noise dropped, "
+                        + "still listening")
+                } else if !understood {
                     self.missed(doubtful)
                 } else if !Task.isCancelled {
                     self.misses = 0
@@ -2748,27 +2777,35 @@ import UniformTypeIdentifiers
         }
     }
 
-    nonisolated static func doubtful(_ heard: Transcript) -> Bool {
-        let scores = heard.pieces.map { piece in piece.score }
-        return !scores.isEmpty
-            && scores.reduce(0, +) / Float(scores.count) < doubtBelow
-    }
+    typealias Heard = (texts: [String], doubted: Int, noise: Int,
+                       notes: [String])
 
     nonisolated private static func transcribed(
         _ said: [SpeechGate.Utterance], by transcriber: Transcriber?,
-        language: String?) async -> (texts: [String], doubted: Int) {
+        language: String?) async -> Heard {
         await Task.detached {
-            var out: (texts: [String], doubted: Int) = ([], 0)
+            var out: Heard = ([], 0, 0, [])
             for utterance in said {
                 if let got = transcriber?.transcribe(utterance.samples,
                                                      language: language) {
                     let text = got.text.trimmingCharacters(
                         in: .whitespacesAndNewlines)
-                    if ChatModel.doubtful(got) || VoiceEar.stock(text) {
+                    let scores = got.pieces.map { piece in piece.score }
+                    let score = scores.isEmpty ? nil
+                        : scores.reduce(0, +) / Float(scores.count)
+                    let why = VoiceEar.doubt(text, score: score,
+                                             seconds: utterance.seconds)
+                    if why == "score" {
                         out.doubted += 1
+                    } else if why != nil {
+                        out.noise += 1
                     } else if !text.isEmpty {
                         out.texts.append(text)
                     }
+                    out.notes.append(String(
+                        format: "%@ %.1fs %.2f ", why ?? "kept",
+                        utterance.seconds, score ?? 0)
+                        + text.debugDescription)
                 }
             }
             return out

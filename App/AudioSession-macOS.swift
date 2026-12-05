@@ -9,5 +9,6 @@ enum AudioSession {
     static func endRecording() { }
     static func beginPlayback() { }
     static func endPlayback() { }
+    static func onInterruption(_ body: @escaping @Sendable () -> Void) { }
     static func describe() -> String { "macOS: no session" }
 }
