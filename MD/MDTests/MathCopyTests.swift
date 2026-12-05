@@ -63,8 +63,30 @@ final class MathCopyTests: XCTestCase {
                              "RTFD is too small to hold the formula")
     }
 
+    private typealias Flavours = [NSPasteboard.PasteboardType: Data]
+
+    private func kept() -> [Flavours] {
+        (NSPasteboard.general.pasteboardItems ?? []).map { item in
+            var out: Flavours = [:]
+            for t in item.types { out[t] = item.data(forType: t) }
+            return out
+        }
+    }
+
+    private func restore(_ kept: [Flavours]) {
+        NSPasteboard.general.clearContents()
+        let items = kept.map { flavours in
+            let item = NSPasteboardItem()
+            for (t, d) in flavours { item.setData(d, forType: t) }
+            return item
+        }
+        NSPasteboard.general.writeObjects(items)
+    }
+
     // Drives a REAL copy through a real text view onto a real pasteboard.
     func testCopyPutsThePictureAndTheTeXOnThePasteboard() throws {
+        let before = kept()
+        defer { restore(before) }
         let ns = DocumentText.attributed(
             from: Markdown.parse("$$\\frac{a}{b}$$"), style: .default)
         let view = NativeText.ResizingTextView(frame: .zero)

@@ -6,11 +6,21 @@ import SwiftUI
 
     @State private var model = ChatModel()
 
+    static let underTest = ProcessInfo.processInfo
+        .environment["XCTestConfigurationFilePath"] != nil
+
+    init() {
+        if ChatOKFApp.underTest {
+            NSApplication.shared.setActivationPolicy(.accessory)
+        }
+    }
+
     var body: some Scene {
         Window(Bundle.appName, id: "main") {
             ContentView(model: model).frame(minWidth: 800, minHeight: 600)
         }
-        .defaultLaunchBehavior(.presented)
+        .defaultLaunchBehavior(ChatOKFApp.underTest ? .suppressed
+                                                    : .presented)
         .commands { ViewCommands(model: model) }
     }
 

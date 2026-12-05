@@ -37,6 +37,19 @@ struct MatrixKernelTests {
         }
     }
 
+    @Test func aLightModelDraftsNothingOnAnApple10GPU() {
+        let light = 3 << 30
+        let heavy = 7 << 30
+        #expect(MetalContext.drafts(apple9: true, apple10: false,
+                                    bytes: light))
+        #expect(!MetalContext.drafts(apple9: true, apple10: true,
+                                     bytes: light))
+        #expect(MetalContext.drafts(apple9: true, apple10: true,
+                                    bytes: heavy))
+        #expect(!MetalContext.drafts(apple9: false, apple10: false,
+                                     bytes: heavy))
+    }
+
     private static let matrixMarks = [
         "simdgroup_float8x8", "simdgroup_half8x8", "gemm_mm_impl",
         "gemm_mm64_impl", "simd_mm_slice", "iq_gemm_impl",

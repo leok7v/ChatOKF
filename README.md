@@ -101,7 +101,7 @@ minutes before every run.
 | Bonsai 2.5 27B | 6.87 | 51 tok/s | 9.8 tok/s | 13.0 tok/s |
 
 The last column is decoding with one token drafted ahead, which the app does
-on an M3 or later, an A17 Pro and an A18, for the Bonsai models that carry a
+on an M3 or M4, an A17 Pro and an A18, for the Bonsai models that carry a
 drafter. A reply that repeats text already in the chat, such as an edited
 file, is faster still, because the app drafts it from the chat itself.
 
@@ -112,15 +112,16 @@ accelerators in its GPU cores:
 | Model | Download GB | Prefill pp512 | Decode tg128 | Decode, drafting |
 |---|--:|--:|--:|--:|
 | Bonsai 2 2B | 0.80 | 9323 tok/s | 300 tok/s |  |
-| Bonsai 2 4B | 1.45 | 4164 tok/s | 183 tok/s | 158 tok/s |
+| Bonsai 2 4B | 1.45 | 4164 tok/s | 183 tok/s |  |
 | Gemma 4 E2B | 2.67 | 3269 tok/s | 123 tok/s |  |
-| Bonsai 2 9B | 2.89 | 2481 tok/s | 124 tok/s | 116 tok/s |
+| Bonsai 2 9B | 2.89 | 2481 tok/s | 124 tok/s |  |
 | Gemma 4 E4B | 3.79 | 2073 tok/s | 81.5 tok/s |  |
 | Gemma 4 12B | 6.82 | 1688 tok/s | 49.6 tok/s |  |
 | Bonsai 2.5 27B | 6.87 | 766 tok/s | 48.9 tok/s | 52.4 tok/s |
 
-On the M5 Max drafting helps the 27B only. The 4B and the 9B decode faster
-without it.
+On an M5 drafting helps the 27B only, so the app drafts for the 27B alone
+there. With one token drafted ahead the 4B decoded at 158 tok/s and the 9B at
+116 tok/s, slower than without.
 
 <sub>MacBook Air (M3): 10-core GPU; 8-core CPU (4 performance + 4
 efficiency); 100 GB/s unified-memory bandwidth; 24 GB RAM. MacBook Pro (M5

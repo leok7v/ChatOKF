@@ -132,7 +132,7 @@ public struct QwenMetalChat {
 
     public func loadDrafters() {
         engine.loadMTP(drafts: mtpDrafts)
-        if Flags.on("lookup") {
+        if Flags.on("lookup") && engine.ctx.paysForLookup {
             engine.loadLookup(NgramLookup(longest: 31, shortest: 16),
                               stops: tokenizer.eosIds)
         }

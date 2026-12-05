@@ -45,6 +45,7 @@ public final class MetalContext {
     // Apple7 (A14 / M1) and up. Building a simdgroup-matrix kernel on an older
     // GPU takes the shader compiler service down instead of returning an error.
     let matrixUnits: Bool
+    let weightBytes: Int
 
     private struct Window {
         let buf: MTLBuffer
@@ -72,6 +73,7 @@ public final class MetalContext {
         library = try device.makeDefaultLibrary(bundle: MetalContext.bundle)
         windows = mapped
         matrixUnits = device.supportsFamily(.apple7)
+        weightBytes = gguf.mapSize
         pipelines = TensorKernels.build(
             device, wanted: tensor && TensorKernels.wanted(device))
         for t in gguf.tensors.values {
@@ -87,7 +89,28 @@ public final class MetalContext {
         }
     }
 
-    var paysForDrafts: Bool { device.supportsFamily(.apple9) }
+    static let draftFloorBytes = 4 << 30
+
+    static func drafts(apple9: Bool, apple10: Bool, bytes: Int) -> Bool {
+        apple9 && (!apple10 || bytes >= draftFloorBytes)
+    }
+
+    private var apple10: Bool {
+        var out = false
+        if #available(macOS 26.0, iOS 26.0, *) {
+            out = device.supportsFamily(.apple10)
+        }
+        return out
+    }
+
+    var paysForDrafts: Bool {
+        MetalContext.drafts(apple9: device.supportsFamily(.apple9),
+                            apple10: apple10, bytes: weightBytes)
+    }
+
+    var paysForLookup: Bool {
+        !apple10 || weightBytes >= MetalContext.draftFloorBytes
+    }
 
     private static var bundle: Bundle { Bundle(for: MetalContext.self) }
 
