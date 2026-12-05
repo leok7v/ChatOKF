@@ -188,6 +188,7 @@ import UniformTypeIdentifiers
 
     func sceneActive(_ active: Bool) {
         if !active && isOS { endConversation() }
+        if active { downloads.restartClock() }
         if downloading, !active, parkedAt == nil {
             parkedAt = Date()
         } else if downloading, active, let since = parkedAt {
@@ -1095,7 +1096,10 @@ import UniformTypeIdentifiers
             }
             Session.pruneUnavailable()
             let setDir = ModelCatalog.localSet(name, in: Bundle.modelStore())
-            if let setDir, ModelCatalog.isComplete(setDir) {
+            if previewFirst, ModelCatalog.source(name) != nil {
+                downloadName = name
+                status = "download required"
+            } else if let setDir, ModelCatalog.isComplete(setDir) {
                 if let path = ModelCatalog.ggufPath(name,
                                                     in: Bundle.modelStore()) {
                     compiling = true
@@ -1149,6 +1153,7 @@ import UniformTypeIdentifiers
             Instrument.timed("show chat") {
                 compiling = false
                 status = ""
+                previewFirst = false
             }
             session.primeSession()
             ensureSidecars()
@@ -1587,6 +1592,7 @@ import UniformTypeIdentifiers
         lastPP = 0
         lastTG = Session.storedTG(name)
         modelName = name
+        installedCache = nil
         session.modelName = name
         UserDefaults.standard.set(name, forKey: "modelName")
         usedSamples = ChatModel.usedSamples(for: name)
@@ -1613,18 +1619,139 @@ import UniformTypeIdentifiers
     func isDownloaded(_ name: String) -> Bool { Session.isOnDisk(name) }
 
     func deleteModel(_ name: String) {
-        if name != modelName, !busy, !downloading {
+        let free = !busy && !downloading && !downloads.running(name)
+        if free, name == modelName, let next = chosenModel {
+            chosenModel = nil
+            switchModel(next)
+        }
+        if free, name != modelName {
+            if chosenModel == name { chosenModel = nil }
             Session.erase(name)
             diskRevision += 1
         }
     }
 
-    func requestDownload(_ name: String) {
-        if !busy, !downloading, !Session.isOnDisk(name),
-           ModelCatalog.source(name) != nil {
-            downloadName = name
+    let downloads = Downloads()
+    var termsFor: String?
+    var firstTerms = false
+
+    private var previewFirst = Flags.on("first-run")
+
+    var fetching: Bool { downloading || downloads.active }
+
+    var firstRun: Bool { previewFirst || downloadedModels == 0 }
+
+    func fetchHelpers() { ensureSidecars() }
+
+    func beginFirst(_ name: String) {
+        downloadName = name
+        if GemmaTerms.applies(to: name), !gemmaTermsAccepted {
+            firstTerms = true
+        } else {
+            confirmDownload()
         }
     }
+
+    func agreeFirstTerms() {
+        acceptGemmaTerms()
+        firstTerms = false
+        confirmDownload()
+    }
+
+    func abortFirst() {
+        fetchTask?.cancel()
+        downloadName = modelName
+        status = "download required"
+    }
+
+    @ObservationIgnored private var installedCache:
+        (revision: Int, names: [String])?
+
+    var installedModels: [String] {
+        var names: [String]
+        if let cached = installedCache, cached.revision == diskRevision {
+            names = cached.names
+        } else {
+            names = Models.cards(Models.all, using: modelName)
+                .filter { name in Session.isOnDisk(name) }
+            installedCache = (diskRevision, names)
+        }
+        return names
+    }
+
+    private(set) var chosenModel: String?
+    private(set) var settingsDirect = false
+
+    var selectedModel: String { chosenModel ?? modelName }
+
+    func choose(_ name: String) {
+        if !compiling, !downloading, Session.isOnDisk(name),
+           !downloads.running(name) {
+            chosenModel = name == modelName ? nil : name
+        }
+    }
+
+    private func applyChoice() {
+        if let name = chosenModel {
+            chosenModel = nil
+            if busy {
+                flashNote("Still answering, the model was not changed")
+            } else {
+                switchModel(name)
+            }
+        }
+    }
+
+    func showModels() {
+        settingsCategory = .models
+        openSettings()
+        settingsDirect = true
+    }
+
+    func download(_ name: String) {
+        if !Session.isOnDisk(name), ModelCatalog.source(name) != nil,
+           !downloads.running(name) {
+            if GemmaTerms.applies(to: name), !gemmaTermsAccepted {
+                termsFor = name
+            } else {
+                KeepAwake.hold(true)
+                downloads.start(name, with: session) {
+                    [weak self] name, failure, cancelled in
+                    self?.fetched(name, failure, cancelled)
+                }
+            }
+        }
+    }
+
+    func agreeTerms() {
+        acceptGemmaTerms()
+        if let name = termsFor {
+            termsFor = nil
+            download(name)
+        }
+    }
+
+    private func fetched(_ name: String, _ failure: String?,
+                         _ cancelled: Bool) {
+        if failure == nil, !cancelled {
+            diskRevision += 1
+            flashNote(Models.display(name) + " is ready", seconds: 6)
+        } else if let failure, !cancelled {
+            flashNote(Models.display(name) + ": " + failure, seconds: 8)
+        } else if cancelled {
+            Task { @MainActor in
+                await HubFetch.discard(
+                    partials: Bundle.modelStore()
+                        .appendingPathComponent(name),
+                    background: isOS)
+                diskRevision += 1
+            }
+        }
+        if !downloads.active, !downloading, genTask == nil {
+            KeepAwake.hold(false)
+        }
+    }
+
 
     func recordTrace(_ e: TraceEvent) {
         traceEvents.append(e)
@@ -1788,12 +1915,16 @@ import UniformTypeIdentifiers
     }
 
     func toggleSettings() {
-        showSettings.toggle()
-        if showSettings { showDebug = false }
+        if showSettings {
+            closeSettings()
+        } else {
+            openSettings()
+        }
     }
 
     func openSettings() {
         showDebug = false
+        settingsDirect = false
         showSettings = true
     }
 
@@ -1807,6 +1938,8 @@ import UniformTypeIdentifiers
 
     func closeSettings() {
         showSettings = false
+        settingsDirect = false
+        applyChoice()
         if isOS {
             optionDown = false
             settingsCategory = .system

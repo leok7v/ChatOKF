@@ -120,11 +120,15 @@ import XCTest
         XCTAssertFalse(Models.start.hasSuffix("-MTP"),
                        "the Mac must never start on a drafting file")
         let gb = installedGB
-        let plain = gb >= 16 ? "gemma-4-12B"
-            : (gb >= 8 ? "gemma-4-E4B" : Models.fallback)
+        let plain = gb >= 9 ? "Ternary-Bonsai-2.5-27B"
+            : (gb >= 8 ? "Ternary-Bonsai-2-9B" : Models.fallback)
         XCTAssertEqual(Models.start, plain,
-                       "the macOS default is the 12B where it fits, and "
-                           + "this Mac reports \(gb) GB")
+                       "the macOS default is the largest Bonsai that fits, "
+                           + "and this Mac reports \(gb) GB")
+        XCTAssertEqual(Models.cards(Models.all).first, Models.start)
+        XCTAssertTrue(Models.beyond(Models.all).allSatisfy { name in
+            !Models.all.contains(name)
+        })
     }
 
 }

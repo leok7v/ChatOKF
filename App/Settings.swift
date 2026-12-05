@@ -135,7 +135,11 @@ struct SettingsView: View {
                 }
             }
             .navigationDestination(for: Category.self) { item in
-                paneScroll(item).navigationTitle(item.rawValue)
+                let direct = model.settingsDirect && item == .models
+                paneScroll(item)
+                    .navigationTitle(item.rawValue)
+                    .navigationBarBackButtonHidden(direct)
+                    .toolbar { if direct { DoneToolbar(action: dismiss) } }
             }
             .navigationTitle("Settings")
             .toolbar { DoneToolbar(action: dismiss) }
@@ -146,7 +150,11 @@ struct SettingsView: View {
             }
         }
         .onChange(of: path) { _, now in
-            model.settingsCategory = now.last ?? .system
+            if now.isEmpty, model.settingsDirect {
+                dismiss()
+            } else {
+                model.settingsCategory = now.last ?? .system
+            }
         }
         .onChange(of: model.settingsCategory) { _, now in
             let wanted: [Category] = now == .system ? [] : [now]
@@ -175,8 +183,7 @@ struct SettingsView: View {
 
     private var categories: [Category] {
         Category.allCases.filter { c in
-            (c != .models || model.offered(unlocked: false).count > 1)
-                && (c != .voice || model.speech.available)
+            (c != .voice || model.speech.available)
                 && (c != .diagnostics || model.statusLine)
                 && (c != .storage || model.showsStorage)
         }
@@ -575,15 +582,20 @@ struct SettingsView: View {
     private var modelsPane: some View {
         VStack(alignment: .leading, spacing: 18) {
             title("Models")
-            card {
-                ForEach(listed, id: \.self) { name in
-                    if name != listed.first { hairline }
-                    modelRow(name)
+            VStack(spacing: 6) {
+                ForEach(Models.cards(listed, using: model.modelName),
+                        id: \.self) { name in
+                    modelCard(name)
+                }
+                ForEach(Models.beyond(listed), id: \.self) { name in
+                    ModelCard(name: name, among: listed, dimmed: true) {
+                        BeyondMark()
+                    }
                 }
             }
             .id(model.diskRevision)
             if model.downloadedModels > 1 {
-                note("Switch to another model to delete the one in use.")
+                note("Select another model to delete the one in use.")
             }
             if unlocked {
                 note("Every model this Mac can run, shown while Option is "
@@ -602,60 +614,78 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) { deleteName = nil }
         } message: {
-            Text("Frees the space it uses; you can download it again later.")
+            Text((deleteName == model.modelName
+                  ? "Ends this chat and starts a new one with "
+                    + Models.display(model.selectedModel, among: listed)
+                    + ". "
+                  : "")
+                 + "Frees the space it uses; you can download it again "
+                 + "later.")
         }
     }
 
-    private func modelRow(_ name: String) -> some View {
-        let downloaded = model.isDownloaded(name)
-        let active = name == model.modelName
-        let bytes = ModelCatalog.source(name)?.bytes ?? 0
-        let idle = !model.busy && !model.downloading && !model.compiling
-        return Button {
-            if downloaded {
-                model.switchModel(name)
-            } else {
-                model.requestDownload(name)
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Text(Models.display(name, among: listed))
-                Spacer()
-                Text(ByteCountFormatter.string(fromByteCount: bytes,
-                                               countStyle: .file))
-                    .appFont(.caption)
-                    .foregroundStyle(.secondary)
-                rowMark(name, downloaded: downloaded, active: active,
-                        idle: idle)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
+    private func modelNote(_ name: String) -> String? {
+        var out = model.downloads.failures[name]
+        if model.downloads.running(name) {
+            out = model.downloads.counter(name)
+                + (model.downloads.timeLeft(name).map { left in
+                    ", " + left
+                } ?? "")
         }
-        .buttonStyle(.plain)
-        .disabled(!idle)
-        .help(active ? "" : downloaded ? "Switch to this model"
-                                       : "Download and switch to this model")
+        return out
+    }
+
+    private func modelCard(_ name: String) -> some View {
+        let running = model.downloads.running(name)
+        let usable = name != model.selectedModel && !running
+            && model.isDownloaded(name)
+        return ModelCard(name: name, among: listed, note: modelNote(name),
+                         fraction: running ? model.downloads.fraction(name)
+                                           : nil,
+                         selected: name == model.selectedModel) {
+            cardControl(name, running: running)
+        }
+        .onTapGesture { model.choose(name) }
+        .help(usable ? (name == model.modelName
+                        ? "Click to stay with this model."
+                        : "Click to use. Starts a new chat.") : "")
+        .accessibilityAddTraits(usable ? .isButton : [])
     }
 
     @ViewBuilder
-    private func rowMark(_ name: String, downloaded: Bool, active: Bool,
-                         idle: Bool) -> some View {
-        if active {
+    private func cardControl(_ name: String, running: Bool) -> some View {
+        let idle = !model.busy && !model.downloading && !model.compiling
+        if name == model.selectedModel {
             Image(systemName: model.compiling ? "hourglass" : "checkmark")
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 22, height: 22)
-        } else if downloaded {
+                .accessibilityLabel("In use")
+        } else if running {
+            Button { model.downloads.cancel(name) } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Cancel the download")
+            .accessibilityLabel("Cancel the download")
+        } else if model.isDownloaded(name) {
             Button { deleteName = name } label: {
                 Image(systemName: "trash").frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
             .foregroundStyle(idle ? Color.red : Color.secondary.opacity(0.4))
+            .disabled(!idle)
             .help("Delete from this device")
         } else {
-            Image(systemName: "arrow.down.circle")
-                .foregroundStyle(idle ? Color.accentColor : Color.secondary)
-                .frame(width: 22, height: 22)
+            Button { model.download(name) } label: {
+                Image(systemName: "arrow.down.circle")
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .help("Download")
+            .accessibilityLabel("Download")
         }
     }
 

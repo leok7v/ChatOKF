@@ -32,7 +32,7 @@ struct DebugView: View {
             if isOS {
                 NavigationStack {
                     content.navigationTitle("Session Debug")
-                        .toolbar { DoneToolbar(action: onClose) }
+                        .toolbar { CloseToolbar(action: onClose) }
                 }
             } else {
                 VStack(spacing: 0) {
@@ -71,7 +71,7 @@ struct DebugView: View {
                 .appFont(.headline)
             eventCount.fixedSize()
             Spacer()
-            DoneButton(action: onClose)
+            CloseButton(action: onClose)
             EscapeToClose(action: onClose)
         }
         .padding(12)

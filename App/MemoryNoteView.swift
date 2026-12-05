@@ -47,7 +47,7 @@ struct MemoryNoteView: View {
             Label("Memory", systemImage: "brain")
                 .appFont(.headline)
             Spacer()
-            DoneButton(action: onClose)
+            CloseButton(action: onClose)
             EscapeToClose(action: onClose)
         }
         .padding(12)

@@ -46,7 +46,6 @@ struct ContentView: View {
     @State private var tailInset: CGFloat = 0
     @State private var tailCollapse: Task<Void, Never>?
     @ScaledMetric(relativeTo: .body) private var tailInsetSize: CGFloat = 64
-    @State private var showModelInvite = false
     @State private var dropActive = false
     @State private var pinchFrom: Int?
     @State private var pinchShown: Int?
@@ -151,6 +150,9 @@ struct ContentView: View {
                            landed: model.speech.packLanded,
                            onAgree: model.speech.agree,
                            onCancel: model.speech.decline)
+        } else if let name = model.termsFor {
+            GemmaTermsView(model: name, onAgree: model.agreeTerms,
+                           onCancel: { model.termsFor = nil })
         } else if model.showSettings {
             SettingsView(model: model, onClose: model.closeSettings)
         } else if model.showDebug {
@@ -348,6 +350,14 @@ struct ContentView: View {
                 unsupportedView
             } else if !model.eulaAccepted {
                 EULAView(onAgree: model.acceptEULA)
+            } else if let name = model.downloadName, model.firstRun {
+                if model.firstTerms {
+                    GemmaTermsView(model: name,
+                                   onAgree: model.agreeFirstTerms,
+                                   onCancel: { model.firstTerms = false })
+                } else {
+                    FirstRunView(model: model)
+                }
             } else if let name = model.downloadName {
                 if GemmaTerms.applies(to: name), !model.gemmaTermsAccepted {
                     GemmaTermsView(model: name,
@@ -358,6 +368,8 @@ struct ContentView: View {
                 }
             } else if !model.accepted {
                 DisclaimerView(onAgree: model.accept)
+            } else if model.downloading, model.firstRun {
+                FirstRunView(model: model)
             } else if model.downloading {
                 downloadProgress
             } else if let err = model.loadError {
@@ -415,38 +427,36 @@ struct ContentView: View {
         model.offered(unlocked: model.unlocked)
     }
 
-    private func pick(_ name: String) {
-        if model.isDownloaded(name) {
-            model.switchModel(name)
-        } else {
-            model.requestDownload(name)
-        }
-    }
+    private var installed: [String] { model.installedModels }
 
     private var modelPicker: some View {
         Group {
-            if pickable.count < 2 {
-                Button { showModelInvite = true } label: { modelPickerLabel }
+            if installed.count < 2 {
+                Button(action: model.showModels) { modelPickerLabel }
                     .buttonStyle(.plain)
             } else {
                 Menu {
-                    ForEach(pickable, id: \.self) { name in
+                    ForEach(installed, id: \.self) { name in
                         Button(Models.display(name, among: pickable)) {
-                            pick(name)
+                            model.switchModel(name)
                         }
                     }
+                    Divider()
+                    Button("More models\u{2026}", action: model.showModels)
                 } label: { modelPickerLabel }
                 .menuIndicator(.hidden)
                 .disabled(model.busy)
             }
         }
-        .alert("More models on Mac", isPresented: $showModelInvite) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("This iPhone runs \(Models.display(model.modelName)) to stay "
-               + "fast and light. On a Mac, ChatOKF can run our larger 2B, 4B "
-               + "and 9B models that are noticeably smarter, "
-               + "with much sharper image understanding.")
+        .overlay(alignment: .bottom) {
+            if model.downloads.active {
+                ProgressView(value: model.downloads.fraction)
+                    .progressViewStyle(.linear)
+                    .controlSize(.mini)
+                    .frame(height: 2)
+                    .offset(y: 5)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -456,9 +466,7 @@ struct ContentView: View {
                 .appFont(.subheadline)
                 .fontWeight(.semibold)
                 .lineLimit(1)
-            if pickable.count >= 2 {
-                Image(systemName: "chevron.down").appFont(.caption2)
-            }
+            Image(systemName: "chevron.down").appFont(.caption2)
         }
     }
 
@@ -772,6 +780,7 @@ struct ContentView: View {
         }
         .overlay(alignment: .top) { if findActive { findBar } }
         .animation(.easeInOut(duration: 0.2), value: findActive)
+
     }
 
     private var composerBar: some View {
@@ -810,8 +819,10 @@ struct ContentView: View {
                 Image(systemName: "chevron.down")
             }
             .disabled(findCount == 0)
-            Button("Done", action: closeFind)
+            Button(action: closeFind) { Image(systemName: "xmark") }
                 .keyboardShortcut(.cancelAction)
+                .help("Close")
+                .accessibilityLabel("Close")
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)

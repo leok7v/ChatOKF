@@ -6,13 +6,15 @@ import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     nonisolated(unsafe) static var completion: (() -> Void)?
+    static let refillSeconds = 3.0
 
     func application(
         _ app: UIApplication,
         didFinishLaunchingWithOptions opts:
             [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         Relay.idle = {
-            DispatchQueue.main.async {
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + AppDelegate.refillSeconds) {
                 AppDelegate.completion?()
                 AppDelegate.completion = nil
             }
@@ -42,7 +44,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                     BackgroundGate.shared.setBackgrounded(phase != .active)
                     model.sceneActive(phase == .active)
                     if phase == .background { commitInBackground() }
+                    if phase != .active, model.fetching { holdForHandover() }
                 }
+        }
+    }
+
+    static let handoverSeconds = 12.0
+
+    private func holdForHandover() {
+        let ticket = UIApplication.shared.beginBackgroundTask()
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(
+                ChatOKFApp.handoverSeconds))
+            UIApplication.shared.endBackgroundTask(ticket)
         }
     }
 

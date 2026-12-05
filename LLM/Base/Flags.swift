@@ -308,6 +308,10 @@ public enum Flags {
         Knob(name: "unsupported-gpu", takesValue: false, help:
             "treat this GPU as below Apple family 6, to see the screen an "
             + "A12 device gets", scope: .diagnostic, defaultValue: "0"),
+        Knob(name: "first-run", takesValue: false, help:
+            "show the first-run screens at launch as if no model were on "
+            + "this device; nothing is erased", scope: .diagnostic,
+            defaultValue: "0"),
         Knob(name: "gpu-fault-rate", takesValue: true, help:
             "the fraction of command buffers reported as failed, drawn from "
             + "the --seed generator, to drive the retry and the cancel on a "

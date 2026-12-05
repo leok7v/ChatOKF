@@ -130,14 +130,54 @@ public enum Models {
         !unjudged.contains(name) && Flags.on("judged-recall")
     }
 
+    public static let shown: [String] = [
+        "Ternary-Bonsai-2.5-27B", "Ternary-Bonsai-2-9B",
+        "Ternary-Bonsai-2-4B", "Ternary-Bonsai-2-2B",
+        "gemma-4-12B", e4b, e2b,
+    ]
+
     public static var start: String {
         let list = all
-        var out = list.contains(fallback) ? fallback : (list.first ?? fallback)
-        let preferred: [String?] = isOS
-            ? [e2b, gemmaRung(installedGB)]
-            : [e2b, e4b, "gemma-4-12B"]
-        for name in preferred.compactMap({ n in n }) where list.contains(name) {
-            out = name
+        return shown.first { name in list.contains(name) }
+            ?? (list.contains(fallback) ? fallback : (list.first ?? fallback))
+    }
+
+    public static func cards(_ offered: [String],
+                             using: String = "") -> [String] {
+        let known = shown.filter { name in offered.contains(name) }
+        return known + offered.filter { name in
+            !shown.contains(name) && name == using
+        }
+    }
+
+    public static func beyond(_ offered: [String]) -> [String] {
+        shown.filter { name in
+            !offered.contains(name) && (isOS || name != e2b)
+        }.sorted { a, b in
+            (ModelCatalog.source(a)?.bytes ?? 0)
+                < (ModelCatalog.source(b)?.bytes ?? 0)
+        }
+    }
+
+    public static func blurb(_ name: String) -> String {
+        let out: String
+        switch name {
+        case "Ternary-Bonsai-2.5-27B":
+            out = "The most capable. Deep reasoning for hard questions."
+        case "Ternary-Bonsai-2-9B":
+            out = "A good balance of speed and depth."
+        case "Ternary-Bonsai-2-4B":
+            out = "Fast answers and a small download."
+        case "Ternary-Bonsai-2-2B":
+            out = "Quick everyday answers. The lightest."
+        case "gemma-4-12B":
+            out = "Understands pictures, sound and video. The most thorough."
+        case e4b:
+            out = "Understands pictures, sound and video."
+        case e2b:
+            out = "Understands pictures and sound. Light."
+        default:
+            out = "An earlier model, kept on this device."
         }
         return out
     }

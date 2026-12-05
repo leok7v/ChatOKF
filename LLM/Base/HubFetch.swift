@@ -363,13 +363,17 @@ public struct HubFetch: Sendable {
             try await reserve(part, e.size)
             try commit(part, have)
             let ledger = Ledger(part, have, e.size, span, onBytes)
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for lane in 0..<lanes {
-                    group.addTask {
-                        try await run(lane, url, pump, ledger)
+            try await withTaskCancellationHandler {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for lane in 0..<lanes {
+                        group.addTask {
+                            try await run(lane, url, pump, ledger)
+                        }
                     }
+                    for try await _ in group {}
                 }
-                for try await _ in group {}
+            } onCancel: {
+                pump.abort()
             }
         }
     }
@@ -742,14 +746,24 @@ final class Pump: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
 
     func done() {
+        for s in drop() {
+            s.finishTasksAndInvalidate()
+        }
+    }
+
+    func abort() {
+        for s in drop() {
+            s.invalidateAndCancel()
+        }
+    }
+
+    private func drop() -> [URLSession] {
         lock.lock()
         let all = Array(live.values)
         live.removeAll()
         served.removeAll()
         lock.unlock()
-        for s in all {
-            s.finishTasksAndInvalidate()
-        }
+        return all
     }
 
     private func take(_ task: URLSessionTask) -> Waiter? {
