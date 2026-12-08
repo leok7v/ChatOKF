@@ -23,7 +23,8 @@ struct TensorKernelTests {
         let built = try TensorKernelTests.metal("Kernels.metal")
             + TensorKernelTests.metal("PTQ1.h")
         let copies = [TensorKernels.ptq1Decoder, TensorKernels.q4Decoder,
-                      TensorKernels.q2Decoder]
+                      TensorKernels.q2Decoder, TensorKernels.q8Decoder,
+                      TensorKernels.nvfp4Decoder]
         for copy in copies {
             let found = TensorKernelTests.parts(copy)
             #expect(found.count >= 2)
@@ -41,7 +42,7 @@ struct TensorKernelTests {
                 TensorKernels.source.contains("GEMM_TENSOR_KERNEL(" + n + ",")
             } == true, "\(type)")
         }
-        #expect(TensorKernels.name(.q8_0) == nil)
+        #expect(TensorKernels.name(.q5k) == nil)
     }
 
     @Test func theTileGeometryFitsOneThreadPerChunk() {

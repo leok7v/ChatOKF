@@ -55,6 +55,13 @@ enum Credits {
                changed: "Re-hosted as one file: the vision projector and "
                    + "the sampling card ride in the weight file's header, "
                    + "and the tensor data is PrismML's, unchanged."),
+        Credit(name: "Inkling 2 Mini",
+               author: "Thinking Machines Lab",
+               terms: "Apache-2.0",
+               source: "https://huggingface.co/thinkingmachines/"
+                   + "Inkling-2-Mini",
+               changed: "Runs from the Unsloth GGUF quantization, the file "
+                   + "unchanged, on our own engine in Swift."),
         Credit(name: "Supertonic 3",
                author: "Supertone Inc.",
                terms: "Open RAIL-M",

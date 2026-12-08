@@ -277,6 +277,56 @@ struct GemmaMetalKernelTests {
                 "rewind replay diverged: \(first) vs \(again)")
     }
 
+    static let small = NSHomeDirectory()
+        + "/huggingface.co/leok7v/gemma-4-e2b-it-qat/gemma-4-e2b-it-qat.ggxf"
+
+    static func rolled(_ chat: GemmaChat, _ all: [Int32], back: Bool)
+        async throws -> [Int32] {
+        let backend = try chat.metalBackend()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gemma-rolled-\(UUID().uuidString)")
+        try await backend.attach(dir)
+        _ = try await backend.extend(Array(all[0..<1200]))
+        try await backend.mark()
+        if back {
+            _ = try await backend.extend(Array(all[1200..<1250]))
+            let turn = try await backend.checkpoint()
+            _ = try await backend.extend(Array(all[1250..<2400]))
+            try await backend.mark()
+            var next = try await backend.extend(Array(all[2400..<2500]))
+            for _ in 0..<8 { next = try await backend.decode(next) }
+            try await backend.rollback(turn)
+            try await backend.rewind()
+        }
+        var next = try await backend.extend(Array(all[3000..<3020]))
+        var out: [Int32] = []
+        for _ in 0..<24 {
+            out.append(next)
+            next = try await backend.decode(next)
+        }
+        await backend.detach()
+        try? FileManager.default.removeItem(at: dir)
+        return out
+    }
+
+    @Test func aTurnRolledBackAfterAMarkKeepsTheWindowOfTheOldMark()
+        async throws {
+        let file = GemmaMetalKernelTests.small
+        if FileManager.default.fileExists(atPath: file) {
+            let url = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("fixtures/pplit/pplit-corpus.txt")
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let chat = try GemmaChat(ggufPath: file)
+            let all = chat.encodeRaw(text)
+            let plain = try await GemmaMetalKernelTests.rolled(
+                chat, all, back: false)
+            let back = try await GemmaMetalKernelTests.rolled(
+                chat, all, back: true)
+            #expect(back == plain)
+        }
+    }
+
     @Test(needsGemmaMTPWeights) func adapterReachesTheEngineLevers() async throws {
         let path = try #require(gemmaMTPGgufPath)
         let backend = try GemmaChat(ggufPath: path).metalBackend()

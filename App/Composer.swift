@@ -232,7 +232,10 @@ struct Composer: View {
         HStack(spacing: 8) {
             HStack(spacing: gap) {
                 AttachButton(model: model)
-                if !model.micInUse { thinkingButton }
+                if !model.micInUse,
+                   !Models.alwaysThinks(model.modelName) {
+                    thinkingButton
+                }
                 accessButton
             }
             Spacer()

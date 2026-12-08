@@ -5,6 +5,7 @@ import Observation
 public enum TurnEvent: Sendable {
     case reasoning(String)
     case answer(String)
+    case rethought(String)
     case toolStarting
     case toolRound(ToolRoundEvent)
     case looking(VideoPeek)
@@ -22,6 +23,7 @@ public enum TurnEvent: Sendable {
         public let onReasoning: @Sendable (String) -> Void
         public let onTool: @Sendable (String) -> Void
         public let onToolRound: @Sendable (ToolRoundEvent) -> Void
+        public let onRethink: @Sendable (String) -> Void
         public let onLooking: @Sendable (VideoPeek) -> Void
         public let onDoneLooking: @Sendable () -> Void
         public let onSoft: @Sendable (URL) -> Void
@@ -251,6 +253,7 @@ public enum TurnEvent: Sendable {
                   failure: String?) {
         Footprint.report(.load, "before \(name)")
         Diag.shared.report(.load, "[gpu] " + MetalContext.deviceSummary)
+        var headed = false
         var built: HeavyBuild?
         var loadedMedia: (any MediaEncoder)?
         var failure: String? = nil
@@ -266,6 +269,14 @@ public enum TurnEvent: Sendable {
                 if await gpu.supportsSoftTokens() {
                     loadedMedia = c.media(ctx: gpu.ctx)
                 }
+            } else if InklingGate.isModel(path) {
+                let c = try InklingChat(ggufPath: path)
+                Session.draftCount = c.drafting ? InklingChat.drafts : 0
+                headed = c.headed
+                built = Session.built(
+                    c.backend(), template: c.chatTemplate,
+                    vocab: c.vocabCount, presets: c.samplingPresets,
+                    shape: c.shape, warm: c.weightWarm(drafting: false))
             } else {
                 let c = try QwenMetalChat(ggufPath: path)
                 c.loadDrafters()
@@ -282,6 +293,10 @@ public enum TurnEvent: Sendable {
             Diag.shared.report("model prep FAILED \(name): \(error)")
             built = nil
             failure = "\(error)"
+        }
+        Session.headDrafts = headed
+        if headed {
+            Diag.shared.report(.load, "[chat] \(name) drafts with its head")
         }
         Footprint.report(.load, "loaded \(name)")
         return (built, loadedMedia, failure)
@@ -363,6 +378,7 @@ public enum TurnEvent: Sendable {
     }
 
     nonisolated(unsafe) static var draftCount = 0
+    nonisolated(unsafe) public static var headDrafts = false
 
     nonisolated static func tgKey(_ name: String) -> String { "tg.\(name)" }
 
@@ -1087,6 +1103,7 @@ public enum TurnEvent: Sendable {
                 cont.yield(.toolRound(event))
                 Task { @MainActor in self.noteToolRound(event) }
             },
+            onRethink: { text in cont.yield(.rethought(text)) },
             onLooking: { peek in cont.yield(.looking(peek)) },
             onDoneLooking: { cont.yield(.doneLooking) },
             onSoft: { url in cont.yield(.soft(url)) })
@@ -1197,7 +1214,8 @@ public enum TurnEvent: Sendable {
                 ask, parts: built.parts + [.text(ask)], spans: built.spans,
                 labelled: labelled,
                 onReasoning: hooks.onReasoning,
-                onToolRound: hooks.onToolRound)
+                onToolRound: hooks.onToolRound,
+                onRethink: hooks.onRethink)
         }
     }
 
@@ -1215,7 +1233,8 @@ public enum TurnEvent: Sendable {
                 session.reply(prompt, stoppable: stoppable,
                               onReasoning: hooks.onReasoning,
                               onTool: hooks.onTool,
-                              onToolRound: hooks.onToolRound)
+                              onToolRound: hooks.onToolRound,
+                              onRethink: hooks.onRethink)
             }
             result = (asked, events)
         }

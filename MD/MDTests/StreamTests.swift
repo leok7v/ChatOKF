@@ -228,6 +228,8 @@ final class StreamTests: XCTestCase {
         "The formula:\n\\[\nE = mc^2\n\\]\nholds.\n\n\\[sic\\] and \\[1\\]",
         "\\[\nx = 1\n- y\nz \\]\n\nso \\[ a+b \\] inline",
         "\\[ \\alpha \\]\n- item\n\n  \\[\n  x^2\n  \\]",
+        HtmlTests.reply,
+        "Here it is:\n" + HtmlTests.page + "\nand after it",
     ]
 
     static let pieceSeeds: [UInt64] = [0, 7, 20260926]
@@ -270,6 +272,7 @@ final class StreamTests: XCTestCase {
             return shapes[n % shapes.count] + " \(n)"
         }.joined(separator: "\n") + "\n~~~\n"),
         ("mixed", StreamTests.mixedSample),
+        ("html page", HtmlTests.reply),
     ]
 
     static let fenceLines: [String] = [

@@ -193,4 +193,73 @@ final class HtmlTests: XCTestCase {
             .contains("leok7v.github.io"))
     }
 
+    static let page = """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width">
+        <title>1 Minute Timer</title>
+        <style>
+          * { margin: 0; }
+          body { font-family: system-ui; text-align: center; }
+          #display { font-size: 96px; margin: 20px 0; }
+          button { font-size: 20px; padding: 10px 24px; }
+        </style>
+        </head>
+        <body>
+        <h1>1 Minute Timer</h1>
+        <div id="display">01:00</div>
+        <button id="start">Start</button>
+
+        <script>
+          let secondsLeft = 60;
+          function render() {
+            const m = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+            const s = String(secondsLeft % 60).padStart(2, '0');
+            display.textContent = m + ':' + s;
+          }
+        </script>
+        </body>
+        </html>
+        """
+
+    static let reply = "Sure, here is a page that counts down a minute.\n\n"
+        + page + "\n\nLet me fix that carefully."
+
+    func testAnUnfencedPageIsOneHtmlCodeBlock() {
+        let code = Markdown.Block.code(language: "html", text: Self.page)
+        for md in [Self.reply, "Here it is:\n" + Self.page + "\n"] {
+            let got = Markdown.parse(md).items.map { item in item.block }
+            var codes: [Markdown.Block] = []
+            for block in got {
+                if case .code = block { codes.append(block) }
+            }
+            XCTAssertEqual(codes, [code], md)
+            XCTAssertEqual(got.dropFirst().first, code, md)
+        }
+        let after = Markdown.parse(Self.reply).items.last?.block
+        if case .paragraph(let a)? = after {
+            XCTAssertEqual(text(a), "Let me fix that carefully.")
+        } else {
+            XCTFail("the prose after </html> is a paragraph again")
+        }
+    }
+
+    func testAFenceAndAnInlineTagStayAsTheyWere() throws {
+        let fenced = "```html\n<html>\n  <p>x</p>\n</html>\n```"
+        let got = Markdown.parse("Some <b>bold</b> prose.\n\n" + fenced)
+            .items.map { item in item.block }
+        XCTAssertEqual(got.count, 2)
+        XCTAssertEqual(got.last, .code(language: "html",
+                                       text: "<html>\n  <p>x</p>\n</html>"))
+        let a = try XCTUnwrap(paragraph("Some <b>bold</b> prose."))
+        XCTAssertEqual(text(a), "Some bold prose.")
+        XCTAssertTrue(a.runs.contains { run in
+            run.inlinePresentationIntent?.contains(.stronglyEmphasized)
+                == true && String(a[run.range].characters) == "bold"
+        })
+        XCTAssertNotNil(paragraph("The <html> tag is the root."))
+    }
+
 }

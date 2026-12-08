@@ -317,6 +317,12 @@ public actor ChatSession {
     private var grammarVocab: GrammarVocab?
     private let toolDialectXML: Bool
     private let wire: ChatWire
+    private let quietEffort: String?
+    private let controlMarks: [UInt8: [[UInt8]]]
+    private let openerId: Int32?
+    static let maxReentries = 3
+    static let maxInjects = 3
+    static let nameSpan = 64
     private var logitTap: (@Sendable ([Float]) -> Void)?
     static let maxToolRounds = 10
     static let maxFruitless = 2
@@ -361,6 +367,7 @@ public actor ChatSession {
     }
 
     public static let memoryEnd = "memory"
+    public static let contextEnd = "context"
     static let memoryEvery = 16
 
     struct Turn: Sendable {
@@ -372,6 +379,7 @@ public actor ChatSession {
         var softReasoningCap: Int
         var runner: (any ToolRunner)?
         var traceSink: (@Sendable (TraceEvent) -> Void)?
+        var rethink: (@Sendable (String) -> Void)?
         var forceEndThink = false
         var quickTurn = false
         var metaTurn = false
@@ -391,6 +399,7 @@ public actor ChatSession {
             out.softReasoningCap = 0
             out.runner = nil
             out.traceSink = nil
+            out.rethink = nil
             out.metaTurn = true
             return out
         }
@@ -456,6 +465,20 @@ public actor ChatSession {
         self.thinkOpen = Array(wire.reasoningOpen.utf8)
         self.thinkClose = Array(wire.reasoningClose.utf8)
         self.toolDialectXML = template.contains("<function=")
+        self.quietEffort = ChatSession.quiet(template)
+        var marks: [UInt8: [[UInt8]]] = [:]
+        for id in backend.controlIds {
+            let spelled = backend.tokenBytes(id)
+            if spelled.count > 1, let first = spelled.first {
+                marks[first, default: []].append(spelled)
+            }
+        }
+        self.controlMarks = marks.mapValues { list in
+            list.sorted { a, b in a.count > b.count }
+        }
+        let opener = backend.encode(wire.reasoningOpen)
+        self.openerId = opener.count == 1
+            && backend.controlIds.contains(opener[0]) ? opener[0] : nil
         self.systemStable = system
         self.systemTail = systemTail
         self.presets = presets
@@ -489,7 +512,7 @@ public actor ChatSession {
         self.wireTokens = specials
         self.bannedControl = ChatSession.bannedControl(backend, template)
         var openers: Set<Int32> = []
-        if wire.derivedReasoning,
+        if wire.derivedReasoning, !wire.segmented,
            let first = backend.encode(wire.reasoningOpen).first {
             let text = String(decoding: backend.tokenBytes(first),
                               as: UTF8.self)
@@ -501,6 +524,44 @@ public actor ChatSession {
         self.history = [AgentMessage(role: "system",
                                      content: system + systemTail)]
         self.committed = []
+    }
+
+    static func quiet(_ template: String) -> String? {
+        let probe = [AgentMessage(role: "user", content: "x")]
+        let plain = try? renderPrompt(
+            template: template, messages: probe, tools: [],
+            addGenerationPrompt: false, enableThinking: false)
+        let none = try? renderPrompt(
+            template: template, messages: probe, tools: [],
+            addGenerationPrompt: false, enableThinking: false,
+            reasoningEffort: "none")
+        let heard = none.map { text in !text.isEmpty && text != plain }
+        return heard == true ? "none" : nil
+    }
+
+    func plain(_ text: String) -> String {
+        let b = Array(text.utf8)
+        var out: [UInt8] = []
+        var cut = 0
+        var i = 0
+        while i < b.count {
+            let found = controlMarks[b[i]]?.first { mark in
+                i + mark.count <= b.count
+                    && b[i ..< i + mark.count].elementsEqual(mark)
+            }
+            if let found {
+                i += found.count
+                cut += 1
+            } else {
+                out.append(b[i])
+                i += 1
+            }
+        }
+        if cut > 0 {
+            Diag.shared.report("removed \(cut) control token(s) from a "
+                               + "text the model reads")
+        }
+        return cut > 0 ? String(decoding: out, as: UTF8.self) : text
     }
 
     public func setThinking(_ on: Bool) {
@@ -855,12 +916,57 @@ public actor ChatSession {
     private func render(_ messages: [AgentMessage], tools: [ToolSpec] = [],
                         generation: Bool = false,
                         plain: Bool = false) -> String {
+        let thinking = plain ? false : current.enableThinking
+        var effort = plain ? nil : current.reasoningEffort
+        if let quietEffort {
+            effort = current.enableThinking ? current.reasoningEffort
+                                            : quietEffort
+        }
+        var out = rendered(messages, tools, generation, thinking, effort)
+        if out.isEmpty, !thinking, effort != nil {
+            out = rendered(messages, tools, generation, thinking, nil)
+        }
+        return out
+    }
+
+    private func rendered(_ messages: [AgentMessage], _ tools: [ToolSpec],
+                          _ generation: Bool, _ thinking: Bool,
+                          _ effort: String?) -> String {
         (try? renderPrompt(
             template: template, messages: messages, tools: tools,
-            addGenerationPrompt: generation,
-            enableThinking: plain ? false : current.enableThinking,
-            reasoningEffort: plain ? nil : current.reasoningEffort,
-            bosToken: backend.bosToken)) ?? ""
+            addGenerationPrompt: generation, enableThinking: thinking,
+            reasoningEffort: effort, bosToken: backend.bosToken)) ?? ""
+    }
+
+    private func leadIn() -> String {
+        var out = ""
+        let user = ChatSession.metaUser
+        let one = render([AgentMessage(role: "user", content: user)])
+        if wire.segmented, !wire.turnOpen.isEmpty,
+           let at = one.range(of: wire.turnOpen + user) {
+            out = String(one[..<at.lowerBound])
+        }
+        return out
+    }
+
+    enum Opening { case thought, answer, free }
+
+    private func opened(_ gen: String, _ kind: Opening) -> String {
+        var out = gen
+        if wire.segmented && gen.isEmpty {
+            switch kind {
+            case .thought: out = wire.header + wire.reasoningOpen
+            case .answer: out = wire.header + wire.answerOpen
+            case .free: out = wire.header
+            }
+        }
+        return out
+    }
+
+    private var closing: String {
+        wire.segmented
+            ? wire.reasoningClose + wire.header + wire.answerOpen
+            : wire.reasoningClose + "\n\n"
     }
 
     private struct Block {
@@ -881,15 +987,22 @@ public actor ChatSession {
         if !full.hasPrefix(shut) {
             Diag.shared.report("generation prompt is not a render suffix")
         }
-        let closed = shut.hasPrefix(head)
+        var closed = shut.hasPrefix(head)
             ? String(shut.dropFirst(head.count)) : shut
+        let lead = context?.isEmpty == true && head.isEmpty ? leadIn() : ""
+        if !lead.isEmpty, closed.hasPrefix(lead) {
+            closed = String(closed.dropFirst(lead.count))
+        }
         let gen = full.hasPrefix(shut)
             ? String(full.dropFirst(shut.count)) : ""
         return Block(closed: closed, gen: gen)
     }
 
     private func seeded(_ gen: String) -> String {
-        var out = gen
+        let thinks = current.enableThinking && !current.suppressReasoning
+            && !current.metaTurn
+        var out = opened(gen, current.metaTurn ? .answer
+                                               : thinks ? .thought : .free)
         if current.metaTurn { out += ChatSession.titleSeed(out, wire) }
         out = reasoningSeed(out)
         genStartsThink = wire.startsInReasoning(genPrompt: out, enabled: true)
@@ -1079,11 +1192,13 @@ public actor ChatSession {
         _ user: String, stoppable: String? = nil,
         onReasoning: (@Sendable (String) -> Void)? = nil,
         onTool: (@Sendable (String) -> Void)? = nil,
-        onToolRound: (@Sendable (ToolRoundEvent) -> Void)? = nil
+        onToolRound: (@Sendable (ToolRoundEvent) -> Void)? = nil,
+        onRethink: (@Sendable (String) -> Void)? = nil
     ) -> AsyncStream<String> {
         AsyncStream { cont in
             self.claims.add(1)
             let task = Task {
+                await self.setRethink(onRethink)
                 await self.runTurn(user, stoppable: stoppable,
                                    onReasoning: onReasoning,
                                    onTool: onTool,
@@ -1100,11 +1215,13 @@ public actor ChatSession {
         _ user: String, parts: [ContentPart], spans: [SoftSpan],
         labelled: Bool = true,
         onReasoning: (@Sendable (String) -> Void)? = nil,
-        onToolRound: (@Sendable (ToolRoundEvent) -> Void)? = nil
+        onToolRound: (@Sendable (ToolRoundEvent) -> Void)? = nil,
+        onRethink: (@Sendable (String) -> Void)? = nil
     ) -> AsyncStream<String> {
         AsyncStream { cont in
             self.claims.add(1)
             let task = Task {
+                await self.setRethink(onRethink)
                 await self.runSoftTurn(
                     user, parts: parts, spans: spans, labelled: labelled,
                     onReasoning: onReasoning, onToolRound: onToolRound
@@ -1113,6 +1230,10 @@ public actor ChatSession {
             }
             cont.onTermination = { _ in task.cancel() }
         }
+    }
+
+    private func setRethink(_ hook: (@Sendable (String) -> Void)?) {
+        turn.rethink = hook
     }
 
     private func reasoningSeed(_ gen: String) -> String {
@@ -1199,7 +1320,8 @@ public actor ChatSession {
             let full = render([probe, prior, ask], generation: true)
             if let body = asked.range(of: ChatSession.metaBody),
                full.hasPrefix(asked) {
-                var gen = String(full.dropFirst(asked.count))
+                var gen = opened(String(full.dropFirst(asked.count)),
+                                 .answer)
                 gen += ChatSession.titleSeed(gen, wire)
                 if !fenced { gen.removeLast(ChatSession.metaBlock.count) }
                 let laid = backend.encode(String(asked[body.upperBound...]))
@@ -1237,7 +1359,8 @@ public actor ChatSession {
         if history.count == 1 {
             let made = block([AgentMessage(role: "user", content: ask)],
                              after: [])
-            out = (backend.encode(made.closed + made.gen), "fresh")
+            out = (backend.encode(
+                made.closed + opened(made.gen, .answer)), "fresh")
         } else if pending.count > committed.count {
             out = (await askIds(ask, fenced: false), "append")
         } else {
@@ -1528,7 +1651,7 @@ public actor ChatSession {
             let full = await enterTurn(adding: backend.encode(
                 ChatSession.folded(unanswered, user)).count)
             current.stoppable = stoppable
-            let asked = ChatSession.folded(unanswered, user)
+            let asked = plain(ChatSession.folded(unanswered, user))
             unanswered = ""
             ReadBudget.shared.setQuestion(asked)
             trace(.user, ctx: await backend.position,
@@ -1558,9 +1681,15 @@ public actor ChatSession {
                   summary: String(user.prefix(80))
                       + " [\(spans.count) attachment(s), \(rows) soft]",
                   text: user)
+            let cleaned = parts.map { part in
+                if case .text(let said) = part {
+                    return ContentPart.text(plain(said))
+                }
+                return part
+            }
             history.append(AgentMessage(
-                role: "user", content: user,
-                contentParts: numbered(parts, labelled)))
+                role: "user", content: plain(user),
+                contentParts: numbered(cleaned, labelled)))
             await installTurnSampler(vision: true)
             await runSeed(full: full, soft: spans, onReasoning: onReasoning,
                           onTool: nil, onToolRound: onToolRound, yield)
@@ -2012,7 +2141,7 @@ public actor ChatSession {
         let soft = !turn.spans.isEmpty
         if soft { softTurns += 1 }
         history.append(AgentMessage(
-            role: "user", content: turn.prompt,
+            role: "user", content: plain(turn.prompt),
             contentParts: soft ? numbered(turn.parts, turn.labelled) : nil))
         let laid = try await seedTurn(soft: turn.spans, stoppable: nil,
                                       decoding: false).laid
@@ -2427,6 +2556,20 @@ public actor ChatSession {
         var stop = false
         var starved: String? = nil
         var thinkRescues = 0
+        var reentries = 0
+        var injects = 0
+        var reasoned = false
+        var thoughtGap = false
+        var replyGap = false
+        var said: [UInt8] = []
+        var pieceAt = 0
+        var stray: Range<Int>? = nil
+        var nameFrom: Int? = wire.nameLeads && !startsInThink
+            && !current.metaTurn ? 0 : nil
+        var controlOpens: Set<Int> = []
+        let headerTag = Array(wire.header.utf8)
+        let answerTag = Array(wire.answerOpen.utf8)
+        let answerEnd = Array(wire.answerClose.utf8)
         let g0 = Date()
         var steady: Date? = nil
         let gpu0 = backend.gpuSeconds
@@ -2437,6 +2580,7 @@ public actor ChatSession {
         while !backend.eosIds.contains(cur) && !stop && !Task.isCancelled
               && !backend.shouldStop() {
             ids.append(cur)
+            if cur == openerId { controlOpens.insert(bytes.count) }
             bytes.append(contentsOf: backend.tokenBytes(cur))
             let wasArmed = gate?.armed ?? false
             let wasOpen = toolAt != nil
@@ -2500,18 +2644,33 @@ public actor ChatSession {
                 ? ChatSession.partialSuffix(bytes, openTag, n)
                 : 0
             if inThink {
-                let hold = max(openHold, ChatSession.partialSuffix(
-                    bytes, thinkClose, n))
-                let end = min(toolAt ?? Int.max, n - hold)
+                let hold = max(
+                    openHold,
+                    ChatSession.partialSuffix(bytes, thinkClose, n),
+                    ChatSession.partialSuffix(bytes, thinkOpen, n))
+                var end = min(toolAt ?? Int.max, n - hold)
+                let again = openerPending
+                    ? nil : ChatSession.index(bytes, thinkOpen, emitted)
+                let cut = again.map { at in at < end } == true
+                if let again, cut { end = again }
                 if end > emitted, !openerPending {
+                    if thoughtGap { onReasoning?("\n\n") }
+                    thoughtGap = false
+                    reasoned = true
                     onReasoning?(String(decoding: bytes[emitted ..< end],
                                         as: UTF8.self))
                     emitted = end
+                }
+                if let again, cut, emitted == again {
+                    emitted = again + thinkOpen.count
                 }
             } else if thinkDecided {
                 if let at = closeAt, emitted <= at {
                     let flush = min(at, toolAt ?? Int.max)
                     if flush > emitted {
+                        if thoughtGap { onReasoning?("\n\n") }
+                        thoughtGap = false
+                        reasoned = true
                         onReasoning?(String(decoding: bytes[emitted ..< flush],
                                             as: UTF8.self))
                     }
@@ -2529,6 +2688,7 @@ public actor ChatSession {
                     var hold = openHold
                     var markAt = Int.max
                     var markLen = 0
+                    var mark: [UInt8] = []
                     // A close with no opener ANYWHERE this round closes
                     // nothing; a quoted pair keeps its close, one preceded it.
                     var marks = [thinkClose, thinkOpen]
@@ -2538,6 +2698,7 @@ public actor ChatSession {
                         marks.append(openTag)
                         marks.append(closeTag)
                     }
+                    marks += [headerTag, answerTag, answerEnd]
                     for pat in marks where !pat.isEmpty {
                         hold = max(hold,
                                    ChatSession.partialSuffix(bytes, pat, n))
@@ -2545,20 +2706,69 @@ public actor ChatSession {
                            at < markAt {
                             markAt = at
                             markLen = pat.count
+                            mark = pat
                         }
                     }
-                    let end = min(toolAt ?? Int.max, n - hold)
+                    var end = min(toolAt ?? Int.max, n - hold)
+                    if let from = nameFrom {
+                        if let open = toolAt {
+                            emitted = max(emitted, open)
+                            nameFrom = nil
+                        } else if markAt == from
+                                    || n - from > ChatSession.nameSpan {
+                            nameFrom = nil
+                        } else {
+                            end = min(end, from)
+                        }
+                    }
                     let upto = min(end, markAt)
                     if upto > emitted {
-                        yield(String(decoding: bytes[emitted ..< upto],
-                                     as: UTF8.self))
+                        let piece = Array(bytes[emitted ..< upto])
+                        let blank = piece.allSatisfy { c in
+                            ChatSession.isBlank(c)
+                        }
+                        if let gone = stray, !blank {
+                            current.rethink?(String(decoding: said[gone],
+                                                    as: UTF8.self))
+                            said.removeSubrange(gone)
+                            pieceAt -= gone.count
+                            stray = nil
+                        }
+                        if replyGap, !blank {
+                            yield("\n\n")
+                            said += Array("\n\n".utf8)
+                            pieceAt = said.count
+                            replyGap = false
+                        }
+                        yield(String(decoding: piece, as: UTF8.self))
+                        said += piece
                         emitted = upto
                     }
                     if markAt == emitted, markAt + markLen <= n {
-                        if markLen == closeTag.count, !sawToolOpen {
+                        if mark == closeTag, mark != answerEnd,
+                           mark != thinkClose, !sawToolOpen {
                             Diag.shared.report("suppressed a stray close tag")
                         }
                         emitted = markAt + markLen
+                        let real = openerId == nil
+                            || controlOpens.contains(markAt)
+                        if mark == thinkOpen, real,
+                           reentries < ChatSession.maxReentries {
+                            closeAt = nil
+                            thinkSearch = emitted
+                            inThinkRegion = true
+                            wsDone = false
+                            reentries += 1
+                            thoughtGap = reasoned
+                            replyGap = !said.isEmpty
+                        } else if mark == thinkClose, !wire.segmented,
+                                  said.count > pieceAt {
+                            stray = pieceAt ..< said.count
+                        }
+                        if mark == headerTag, wire.nameLeads {
+                            nameFrom = emitted
+                        }
+                        pieceAt = said.count
                     }
                 }
             }
@@ -2584,7 +2794,8 @@ public actor ChatSession {
             // toolAt non-nil suppresses injection: a call is mid-flight and
             // </think> must not land inside its markup.
             let overflow = inThink && toolAt == nil
-                && (current.forceEndThink || current.suppressReasoning
+                && (current.forceEndThink
+                    || (current.suppressReasoning && !wire.segmented)
                     || softOver || loopRescue
                     || (current.maxReasoning > 0
                         && thought >= current.maxReasoning))
@@ -2636,11 +2847,12 @@ public actor ChatSession {
                 bytes.count - at > ChatSession.maxOpenCallBytes
             } == true
             stop = content >= current.maxTokens
+                || (context > 0 && fed + 1 >= context)
                 || (looping && !loopRescue)
                 || pending != nil
                 || openRunaway
                 || starved != nil
-            if overflow && !stop {
+            if overflow && !stop && injects < ChatSession.maxInjects {
                 if await backend.queuedCount() > 0 {
                     // Spec-committed tokens the transcript has not seen yet:
                     // </think> injected now would land after them; drain first.
@@ -2648,11 +2860,12 @@ public actor ChatSession {
                     fed += 1
                 } else {
                     current.forceEndThink = false
+                    injects += 1
                     if loopRescue { thinkRescues = 1 }
                     // The injected close marker is found next pass, and the
                     // whitespace skip eats its newlines, so none of it streams.
                     let close = backend.encode(
-                        ChatSession.budgetNote + wire.reasoningClose + "\n\n")
+                        ChatSession.budgetNote + closing)
                     ids.append(contentsOf: close)
                     for id in close {
                         bytes.append(contentsOf: backend.tokenBytes(id))
@@ -2670,8 +2883,7 @@ public actor ChatSession {
                    toolAt == nil, thinkRescues == 0,
                    await backend.queuedCount() == 0 {
                     thinkRescues = 1
-                    let close = backend.encode(
-                        wire.reasoningClose + "\n\n")
+                    let close = backend.encode(closing)
                     ids.append(contentsOf: close)
                     for id in close {
                         bytes.append(contentsOf: backend.tokenBytes(id))
@@ -2698,10 +2910,16 @@ public actor ChatSession {
         let readable = min(toolAt ?? whole, whole)
         if pending == nil, emitted < readable, thinkDecided,
            closeAt != nil || !inThinkRegion {
-            let tail = String(decoding: bytes[emitted ..< readable],
+            var tail = String(decoding: bytes[emitted ..< readable],
                               as: UTF8.self)
+            for marker in [wire.reasoningOpen, wire.reasoningClose,
+                           wire.header, wire.answerOpen, wire.answerClose]
+            where !marker.isEmpty {
+                tail = tail.replacingOccurrences(of: marker, with: "")
+            }
             if !strippedOfToolBlocks(tail).isEmpty {
                 yield(tail)
+                said += Array(tail.utf8)
                 emitted = readable
             }
         }
@@ -2720,6 +2938,8 @@ public actor ChatSession {
             trace(.inject, summary: "chat starved: " + starved)
         } else if content >= current.maxTokens {
             reason = "max-tokens"
+        } else if context > 0 && fed + 1 >= context {
+            reason = ChatSession.contextEnd
         } else if toolAt.map({ at in
             bytes.count - at > ChatSession.maxOpenCallBytes }) == true {
             reason = "tool-runaway"
@@ -2733,10 +2953,8 @@ public actor ChatSession {
         if pending == nil {
             // An opener that never resolved must not enter history as prose; a
             // quoted pair the recovery released has already cleared toolAt.
-            let raw = toolAt.map { at in
-                String(decoding: bytes[..<at], as: UTF8.self)
-            } ?? backend.text(ids)
-            var answer = answerText(raw, sawThink: inThinkRegion)
+            var answer = String(decoding: said, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if strippedOfToolBlocks(answer).isEmpty {
                 answer = ""
             } else {
@@ -2752,16 +2970,8 @@ public actor ChatSession {
             history.append(AgentMessage(role: "assistant", content: answer))
             committedAnswer = answer
         } else {
-            let decoded = backend.text(ids)
-            var body = inThinkRegion ? "" : decoded
-            if inThinkRegion,
-               let c = decoded.range(of: wire.reasoningClose) {
-                body = String(decoded[c.upperBound...])
-            }
-            if let tc = body.range(of: wire.toolCallOpen) {
-                body = String(body[..<tc.lowerBound])
-            }
-            preamble = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            preamble = String(decoding: said, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let ctx = await backend.position
         let tg = ChatSession.steadyRate(steps, steady)
@@ -2919,7 +3129,7 @@ public actor ChatSession {
                          toolCalls: [AgentToolCall(
                              name: call.functionName,
                              arguments: sanitizedArgs(call, resolved))]),
-            AgentMessage(role: "tool", content: result,
+            AgentMessage(role: "tool", content: plain(result),
                          name: resolved ?? call.functionName),
         ]
         let made = block(round, after: [user])
@@ -2956,17 +3166,5 @@ public actor ChatSession {
             out.removeSubrange(open.lowerBound ..< close.upperBound)
         }
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func answerText(_ decoded: String, sawThink: Bool) -> String {
-        var body = ""
-        if sawThink {
-            if let close = decoded.range(of: wire.reasoningClose) {
-                body = String(decoded[close.upperBound...])
-            }
-        } else {
-            body = decoded
-        }
-        return body.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

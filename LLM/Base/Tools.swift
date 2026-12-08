@@ -459,7 +459,8 @@ public enum Tools {
                with: Data(block.utf8)) as? [String: Any],
            let name = obj["name"] as? String, !name.isEmpty {
             result = ToolCall(functionName: name,
-                              params: jsonArgs(obj["arguments"]),
+                              params: jsonArgs(obj["arguments"]
+                                               ?? obj["args"]),
                               rawBlock: String(block))
         }
         return result

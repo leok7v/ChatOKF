@@ -53,6 +53,13 @@ final class ModelNamingTests: XCTestCase {
         }
     }
 
+    func testInklingIsShownByItsShortName() {
+        XCTAssertEqual(Models.display(Models.inkling), "Inkling")
+        XCTAssertEqual(Models.shift(Models.inkling), .off)
+        XCTAssertEqual(Models.shown.contains(Models.inkling), true)
+        XCTAssertNotNil(ModelCatalog.source(Models.inkling))
+    }
+
     func testARetiredModelIsKeptOnDiskAndNeverOfferedAgain() {
         let retired = ["Qwen3.5-2B", "Qwen3.5-4B", "Qwen3.5-9B",
                        "Qwen3.8-27B-IQ1_S", "Ternary-Bonsai-2-27B",
@@ -665,5 +672,19 @@ final class BargeInFoldTests: XCTestCase {
         let answered = Message(fromUser: false, text: "Dark energy is")
         XCTAssertEqual(ChatModel.unanswered([asked, answered]), "")
         XCTAssertEqual(ChatModel.unanswered([silent]), "")
+    }
+}
+
+final class RethoughtTests: XCTestCase {
+
+    func testTextBeforeASecondCloseLeavesTheAnswer() {
+        XCTAssertEqual(ChatModel.without(
+            "Wait, check the sum.", in: "Wait, check the sum.\n\n"), "")
+        XCTAssertEqual(ChatModel.without(
+            "Wait.", in: "First part.\n\nWait.\n\nThe sum is 12."),
+            "First part.\n\nThe sum is 12.")
+        XCTAssertEqual(ChatModel.without("x", in: "a x b x c"), "a x b c")
+        XCTAssertNil(ChatModel.without("not there", in: "The sum is 12."))
+        XCTAssertNil(ChatModel.without("", in: "The sum is 12."))
     }
 }

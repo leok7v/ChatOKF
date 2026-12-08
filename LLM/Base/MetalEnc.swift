@@ -138,7 +138,7 @@ struct MetalEnc {
 
     static let kernelPrefix: [GGUFType: String] = [
         .q2_0: "q2_0", .q2_64: "q2_64", .ptq1_0: "ptq1_0",
-        .q4_0: "q4_0", .q8_0: "q8_0",
+        .q4_0: "q4_0", .q8_0: "q8_0", .nvfp4: "nvfp4",
         .iq4_nl: "iq4_nl", .bf16: "bf16", .f16: "f16", .f32: "f32",
         .q2k: "q2_k", .q3k: "q3_k", .q4k: "q4_k", .q5k: "q5_k", .q6k: "q6_k",
         .iq1_s: "iq1_s", .iq1_m: "iq1_m", .iq2_xxs: "iq2_xxs",
@@ -161,7 +161,7 @@ struct MetalEnc {
         .iq3_s, .iq2_xxs, .iq2_xs, .iq1_s, .iq1_m,
     ]
     static let packedTileTypes: Set<GGUFType> = [
-        .q2_0, .q2_64, .ptq1_0, .q4_0, .iq4_nl, .q8_0,
+        .q2_0, .q2_64, .ptq1_0, .q4_0, .iq4_nl, .q8_0, .nvfp4,
     ]
     static let kqTileTypes: Set<GGUFType> = [
         .q4k, .q5k, .q6k, .iq4_xs, .q3k, .iq2_s, .iq3_xxs, .iq3_s, .iq2_xxs,
@@ -250,12 +250,22 @@ struct MetalEnc {
 
 
     func gemmRows(_ w: GGUFTensor, X: MTLBuffer, out: MTLBuffer,
-                  off: WeightRef, N: Int) {
+                  off: WeightRef, N: Int, at: GemmAt = GemmAt()) {
         let k = w.dims[0], m = w.dims[1]
         for j in 0 ..< N {
-            gemv(w, x: X, out: out, off: off, xOffBytes: j * k * 4,
-                 outOffBytes: j * m * 4)
+            gemv(w, x: X, out: out, off: off, xOffBytes: at.x + j * k * 4,
+                 outOffBytes: at.out + j * m * 4)
         }
+    }
+
+    struct GemmAt {
+        var x = 0
+        var out = 0
+    }
+
+    static func hasGemv(_ t: GGUFType) -> Bool {
+        Blocks.superBlocked(t) || spanTypes.contains(t)
+            || packedGemvTypes.contains(t)
     }
 
     static let narrowMax = 5
@@ -263,15 +273,15 @@ struct MetalEnc {
     static func narrowRows() -> Int { 16 }
 
     func gemmNarrow(_ w: GGUFTensor, X: MTLBuffer, out: MTLBuffer,
-                    off: WeightRef, N: Int) {
+                    off: WeightRef, N: Int, at: GemmAt = GemmAt()) {
         let k = w.dims[0], m = w.dims[1]
         var a = GemvArgs(woff: off.local, K: UInt32(k), M: UInt32(m))
         let rows = w.type == .ptq1_0 ? 8 : MetalEnc.narrowRows()
         let name = (MetalEnc.narrowPackedName(w.type) ?? "") + "\(N)"
         groups(name, (m + rows - 1) / rows, tpg: 32) { e in
             e.setBuffer(off.buf, offset: 0, index: 0)
-            e.setBuffer(X, offset: 0, index: 1)
-            e.setBuffer(out, offset: 0, index: 2)
+            e.setBuffer(X, offset: at.x, index: 1)
+            e.setBuffer(out, offset: at.out, index: 2)
             e.setBytes(&a, length: MemoryLayout<GemvArgs>.stride, index: 3)
         }
     }
@@ -285,7 +295,7 @@ struct MetalEnc {
     }
 
     func gemmNarrowIQ(_ w: GGUFTensor, X: MTLBuffer, out: MTLBuffer,
-                      off: WeightRef, N: Int) {
+                      off: WeightRef, N: Int, at: GemmAt = GemmAt()) {
         var a = iqArgs(off, w.type, k: w.dims[0], m: w.dims[1])
         let wide = w.dims[0] >= 8192 || (N == 3 && w.dims[1] >= 65536)
         let nw = N == 3 && MetalEnc.fusedTypes.contains(w.type)
@@ -297,14 +307,15 @@ struct MetalEnc {
         groups(name, (w.dims[1] + rows - 1) / rows, tpg: nw ? 32 : 32 * sg,
                tgmem: nw ? 0 : N * 128 * 16) { e in
             e.setBuffer(off.buf, offset: 0, index: 0)
-            e.setBuffer(X, offset: 0, index: 1)
-            e.setBuffer(out, offset: 0, index: 2)
+            e.setBuffer(X, offset: at.x, index: 1)
+            e.setBuffer(out, offset: at.out, index: 2)
             e.setBytes(&a, length: MemoryLayout<IQArgs>.stride, index: 3)
         }
     }
 
     func gemm(_ w: GGUFTensor, X: MTLBuffer, out: MTLBuffer, off: WeightRef,
-              N: Int) {
+              N: Int, at: GemmAt = GemmAt(),
+              exact: Bool = MetalEnc.exactTiles) {
         MetalEnc.wholeBlocks(w)
         let k = w.dims[0], m = w.dims[1]
         var a = GemvArgs(woff: off.local, K: UInt32(k), M: UInt32(m))
@@ -329,23 +340,35 @@ struct MetalEnc {
                          "MetalEnc.gemm: no kernel for \(w.type) (\(w.name))")
             name = MetalEnc.kqTileName(w.type) ?? "iq_gemm_mm_h"
         }
-        if N == 1 {
-            gemmRows(w, X: X, out: out, off: off, N: N)
+        let tiled = exact && MetalEnc.exactTile(w.type) != nil && N > 1
+        if N == 1 && MetalEnc.hasGemv(w.type) {
+            gemmRows(w, X: X, out: out, off: off, N: N, at: at)
+        } else if tiled {
+            gemmTiled(name, w, X: X, out: out, off: off, N: N, a: &a, nn: &nn,
+                      fullTile: fullTile, at: at, exact: true)
         } else if narrow {
-            gemmNarrow(w, X: X, out: out, off: off, N: N)
+            gemmNarrow(w, X: X, out: out, off: off, N: N, at: at)
         } else if kqNarrow {
-            gemmNarrowIQ(w, X: X, out: out, off: off, N: N)
+            gemmNarrowIQ(w, X: X, out: out, off: off, N: N, at: at)
         } else if iqNarrow {
-            gemmRows(w, X: X, out: out, off: off, N: N)
+            gemmRows(w, X: X, out: out, off: off, N: N, at: at)
         } else if name.hasPrefix("iq_gemm_mm") {
             iqGemmTiled(name, w, X: X, out: out, off: off, N: N,
-                        fullTile: fullTile)
+                        fullTile: fullTile, at: at)
         } else if name.isEmpty {
-            gemmRows(w, X: X, out: out, off: off, N: N)
+            gemmRows(w, X: X, out: out, off: off, N: N, at: at)
         } else {
             gemmTiled(name, w, X: X, out: out, off: off, N: N, a: &a, nn: &nn,
-                      fullTile: fullTile)
+                      fullTile: fullTile, at: at, exact: exact)
         }
+    }
+
+    static let exactTiles = Flags.on("exact-tiles")
+    static let exactTileTypes: Set<GGUFType> = [.q8_0, .nvfp4, .f32]
+    static let exactTileBytes = 16384
+
+    static func exactTile(_ t: GGUFType) -> String? {
+        kernel(t, "_gemm_mm_f", in: exactTileTypes)
     }
 
     static let fusedTypes: Set<GGUFType> = [.q4k, .q5k, .q6k, .iq4_xs]
@@ -389,7 +412,7 @@ struct MetalEnc {
 
     private func iqGemmTiled(_ name: String, _ w: GGUFTensor, X: MTLBuffer,
                              out: MTLBuffer, off: WeightRef, N: Int,
-                             fullTile: Bool) {
+                             fullTile: Bool, at: GemmAt = GemmAt()) {
         let m = w.dims[1]
         var a = iqArgs(off, w.type, k: w.dims[0], m: m)
         var nn = UInt32(N)
@@ -398,8 +421,8 @@ struct MetalEnc {
         push(name)
         e.setComputePipelineState(try! ctx.pipeline(name))
         e.setBuffer(off.buf, offset: 0, index: 0)
-        e.setBuffer(X, offset: 0, index: 1)
-        e.setBuffer(out, offset: 0, index: 2)
+        e.setBuffer(X, offset: at.x, index: 1)
+        e.setBuffer(out, offset: at.out, index: 2)
         e.setBytes(&a, length: MemoryLayout<IQArgs>.stride, index: 3)
         e.setBytes(&nn, length: 4, index: 4)
         e.setThreadgroupMemoryLength(
@@ -413,19 +436,22 @@ struct MetalEnc {
     private func gemmTiled(_ name: String, _ w: GGUFTensor, X: MTLBuffer,
                            out: MTLBuffer, off: WeightRef, N: Int,
                            a: inout GemvArgs, nn: inout UInt32,
-                           fullTile: Bool) {
+                           fullTile: Bool, at: GemmAt = GemmAt(),
+                           exact wanted: Bool = false) {
         let m = w.dims[1]
         precondition(ctx.matrixUnits,
                      "MetalEnc.gemm: \(name) needs simdgroup matrix units; "
                      + "this GPU has none, so its caller should have been "
                      + "gated (see Gemma4MetalBackend.supportsSoftTokens)")
-        let tensor = N > 32 ? ctx.tensorTile(w.type) : nil
+        let exact = wanted ? MetalEnc.exactTile(w.type) : nil
+        let tensor = N > 32 && exact == nil ? ctx.tensorTile(w.type) : nil
         let wide = w.type == .ptq1_0 && N > 32
         let cols = tensor != nil ? TensorKernels.columns : (wide ? 64 : 32)
-        let tgmem = tensor != nil ? TensorKernels.threadgroupBytes
+        let tgmem = exact != nil ? MetalEnc.exactTileBytes
+            : tensor != nil ? TensorKernels.threadgroupBytes
             : (wide ? (m % 64 == 0 && N % 64 == 0 ? 8192 : 16384)
                     : (fullTile ? 6144 : 8192))
-        let kname = tensor ?? (wide ? "ptq1_0_gemm_mm64_h" : name)
+        let kname = exact ?? tensor ?? (wide ? "ptq1_0_gemm_mm64_h" : name)
         push(kname)
         let pipe = try! ctx.pipeline(kname)
         let threads = tensor != nil
@@ -434,8 +460,8 @@ struct MetalEnc {
                      "\(kname): \(threads) threads exceed the pipeline max")
         e.setComputePipelineState(pipe)
         e.setBuffer(off.buf, offset: 0, index: 0)
-        e.setBuffer(X, offset: 0, index: 1)
-        e.setBuffer(out, offset: 0, index: 2)
+        e.setBuffer(X, offset: at.x, index: 1)
+        e.setBuffer(out, offset: at.out, index: 2)
         e.setBytes(&a, length: MemoryLayout<GemvArgs>.stride, index: 3)
         e.setBytes(&nn, length: 4, index: 4)
         precondition(tgmem <= ctx.device.maxThreadgroupMemoryLength,

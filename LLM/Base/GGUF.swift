@@ -9,6 +9,7 @@ enum GGUFType: Int32 {
     case iq4_nl = 20, iq3_s = 21, iq2_s = 22, iq4_xs = 23
     case iq1_m = 29
     case bf16 = 30
+    case nvfp4 = 40
     case q1_0 = 41         // PrismML 1-bit, 128/block, 18 bytes
     case q2_0 = 42         // PrismML ternary, 128/block, 34 bytes
     case pq2_0 = 142
@@ -212,6 +213,7 @@ final class GGUF {
         case .iq1_s: return n / 256 * 50
         case .iq1_m: return n / 256 * 56
         case .q1_0: return n / 128 * 18
+        case .nvfp4: return n / NVFP4.qk * NVFP4.blockBytes
         case .q4_0: return n / 32 * 18
         case .q4_1: return n / 32 * 20
         case .q5_0: return n / 32 * 22
@@ -281,12 +283,15 @@ final class GGUF {
 
     // MADV_RANDOM over the table's pages: the default read-ahead clusters are
     // right for a weight walked end to end, wrong for a row-at-a-time gather.
-    func gathered(_ t: GGUFTensor) {
+    func gathered(_ t: GGUFTensor) { advise(t, MADV_RANDOM) }
+
+    func advise(_ t: GGUFTensor, _ advice: Int32) {
         let page = Int(getpagesize())
         let from = (t.base - map) / page * page
-        let upto = (t.base - map + t.byteCount + page - 1) / page * page
+        let upto = min((t.base - map + t.byteCount + page - 1) / page * page,
+                       mapSize)
         _ = madvise(UnsafeMutableRawPointer(mutating: map + from),
-                    upto - from, MADV_RANDOM)
+                    upto - from, advice)
     }
 
     func readByEveryToken(drafting: Bool) -> [GGUFTensor] {

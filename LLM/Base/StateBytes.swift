@@ -80,9 +80,10 @@ enum StateBytes {
 
         mutating func bytes() -> UnsafeRawBufferPointer {
             let n = max(int(), 0)
+            let from = min(at, raw.count)
             let whole = at + n <= raw.count
             let out = UnsafeRawBufferPointer(
-                rebasing: raw[at ..< (whole ? at + n : at)])
+                rebasing: raw[from ..< (whole ? at + n : from)])
             at += n
             return out
         }

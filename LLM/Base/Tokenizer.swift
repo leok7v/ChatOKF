@@ -13,6 +13,7 @@ public struct Tokenizer: Sendable {
     private let specials: SpecialIndex
     public let controlIds: Set<Int32>
     private let splitRegex: RegexBox
+    private let wholeFirst: Bool
     public let eosId: Int32
     public private(set) var eosIds: Set<Int32>
 
@@ -76,6 +77,7 @@ public struct Tokenizer: Sendable {
         self.specials = SpecialIndex(special)
         self.controlIds = Set(special.map { pair in pair.1 })
         self.splitRegex = RegexBox(regex: try Regex(patt))
+        self.wholeFirst = false
         self.eosId = v["<|im_end|>"] ?? 0
         self.eosIds = [self.eosId]
         addStops(Tokenizer.stopIds(besideSet: modelsDir))
@@ -111,6 +113,12 @@ public struct Tokenizer: Sendable {
 
     static let qwenPretokenizer =
         #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+
+    static let gpt4oPretokenizer =
+        #"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
+
+    static let wholeFirstKinds: Set<String> = ["inkling2"]
+    static let gpt4oKinds: Set<String> = ["inkling2", "gpt-4o"]
 
     init(gguf g: GGUF) throws {
         let listed = g.strings("tokenizer.ggml.tokens")
@@ -154,7 +162,11 @@ public struct Tokenizer: Sendable {
         self.byteToUni = b2u
         self.specials = SpecialIndex(special)
         self.controlIds = Set(special.map { pair in pair.1 })
-        self.splitRegex = RegexBox(regex: try Regex(Tokenizer.qwenPretokenizer))
+        let kind = g.string("tokenizer.ggml.pre") ?? ""
+        self.splitRegex = RegexBox(regex: try Regex(
+            Tokenizer.gpt4oKinds.contains(kind)
+                ? Tokenizer.gpt4oPretokenizer : Tokenizer.qwenPretokenizer))
+        self.wholeFirst = Tokenizer.wholeFirstKinds.contains(kind)
         let stops = g.ints("tokenizer.ggml.eos_token_id")
         self.eosId = Int32(stops?.first
             ?? (g.int("tokenizer.ggml.eos_token_id") ?? 0))
@@ -217,8 +229,13 @@ public struct Tokenizer: Sendable {
                 for byte in String(text[match.range]).utf8 {
                     mapped.append(byteToUni[byte]!)
                 }
-                for sym in table.symbols(mapped) where vocab[sym] != nil {
-                    out.append(vocab[sym]!)
+                if wholeFirst, let whole = vocab[mapped] {
+                    out.append(whole)
+                } else {
+                    for sym in table.symbols(mapped)
+                    where vocab[sym] != nil {
+                        out.append(vocab[sym]!)
+                    }
                 }
             }
         }

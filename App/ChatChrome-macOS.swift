@@ -9,7 +9,9 @@ struct ChatChrome<Leading: View, Center: View, Trailing: View>: ViewModifier {
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItem(placement: .navigation) { leading }
-            ToolbarItem(placement: .principal) { center }
+            ToolbarItem(placement: .principal) {
+                center.padding(.horizontal, 16)
+            }
             ToolbarItem(placement: .primaryAction) { trailing }
         }
     }

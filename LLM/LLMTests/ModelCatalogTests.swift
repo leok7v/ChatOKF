@@ -25,15 +25,16 @@ struct ModelCatalogTests {
         return at
     }
 
-    @Test func everyCatalogedFileIsGgxf() throws {
-        for (_, file) in ModelCatalog.ggufFiles {
-            #expect(file.hasSuffix(".ggxf"))
-        }
-        for (_, src) in ModelCatalog.sources {
-            for file in src.files ?? [] {
-                #expect(file.hasSuffix(".ggxf"))
+    @Test func everyFileOfOurOwnIsGgxf() throws {
+        for (name, src) in ModelCatalog.sources {
+            let ours = src.repo.hasPrefix("leok7v/")
+            let want = ours ? ".ggxf" : ".gguf"
+            for file in (src.files ?? [])
+                + [ModelCatalog.ggufFiles[name] ?? ""] {
+                #expect(file.hasSuffix(want), "\(name) holds \(file)")
             }
         }
+        #expect(ModelCatalog.sources.count == ModelCatalog.ggufFiles.count)
     }
 
     @Test func staleRevisionsAreDropped() throws {

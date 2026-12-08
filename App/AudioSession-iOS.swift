@@ -9,6 +9,10 @@ enum AudioSession {
     static let resettleSeconds = 1.0
     private static let lock = NSLock()
 
+    static var muted: Bool {
+        AVAudioSession.sharedInstance().outputVolume == 0
+    }
+
     static func beginConversation() {
         lock.lock()
         conversing = true

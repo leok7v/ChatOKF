@@ -537,6 +537,9 @@ import UniformTypeIdentifiers
 
     init() {
         speech.onEnabledChanged = { [weak self] in self?.voiceChanged() }
+        speech.onMuted = { [weak self] in
+            self?.flashNote(ChatModel.mutedNote, seconds: 6)
+        }
         speech.onDuplexLost = { [weak self] in
             if self?.conversing == true {
                 self?.endConversation()
@@ -2824,6 +2827,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var noisy = 0
 
     static let notCaught = "Sorry, I did not catch that."
+    static let mutedNote = "Sound is muted, so the reply is not read aloud"
 
     private func warmTranscriber() {
         if let path = HearingPack.path {
@@ -3185,8 +3189,12 @@ import UniformTypeIdentifiers
             if messages.indices.contains(idx) {
                 liveAnswer += piece
                 answerStream.append(piece)
+                moveRethought(idx)
                 flushLive(idx)
             }
+        case .rethought(let text):
+            rethought.append(text)
+            moveRethought(idx)
         case .toolStarting:
             consulting = true
             prefilling = true
@@ -3208,6 +3216,7 @@ import UniformTypeIdentifiers
             applyStats(metrics)
         case .finished(let outcome, let metrics):
             speech.endTurn()
+            moveRethought(idx)
             flushLive(idx, force: true)
             finishDocs(idx)
             finishTurn(outcome, metrics, idx)
@@ -3221,6 +3230,39 @@ import UniformTypeIdentifiers
                 transcriptDirty = true
             }
         }
+    }
+
+    nonisolated static func without(_ text: String,
+                                    in answer: String) -> String? {
+        var out: String? = nil
+        if !text.isEmpty,
+           let at = answer.range(of: text, options: .backwards) {
+            var rest = answer[at.upperBound...]
+            while let first = rest.first, first.isWhitespace {
+                rest = rest.dropFirst()
+            }
+            out = String(answer[..<at.lowerBound]) + rest
+        }
+        return out
+    }
+
+    private func moveRethought(_ idx: Int) {
+        var waiting: [String] = []
+        for text in rethought {
+            if let kept = ChatModel.without(text, in: liveAnswer),
+               messages.indices.contains(idx) {
+                let piece = (liveReason.isEmpty ? "" : "\n\n") + text
+                liveAnswer = kept
+                liveReason += piece
+                reasoningStream.append(piece)
+                answerStream.reset()
+                answerStream.append(kept)
+                flushLive(idx, force: true)
+            } else {
+                waiting.append(text)
+            }
+        }
+        rethought = waiting
     }
 
     private func adoptNoted() {
@@ -3398,7 +3440,8 @@ import UniformTypeIdentifiers
                 ctx: t.ctx, think: t.thinkTokens, content: t.contentTokens,
                 split: thinkingActive, pp: lastPP, tg: lastTG,
                 ram: Self.footprintGiB(),
-                thermal: ChatModel.thermalGlyph(GPUGate.shared.thermal))
+                thermal: ChatModel.thermalGlyph(GPUGate.shared.thermal),
+                drafter: Session.headDrafts ? ChatModel.drafterGlyph : "")
         }
     }
 
@@ -3415,15 +3458,18 @@ import UniformTypeIdentifiers
         return out
     }
 
+    nonisolated static let drafterGlyph = "🪄"
+
     nonisolated static func statsText(ctx: Int, think: Int, content: Int,
                                       split: Bool, pp: Double, tg: Double,
-                                      ram: Double?,
-                                      thermal: String = "") -> String {
+                                      ram: Double?, thermal: String = "",
+                                      drafter: String = "") -> String {
         let tokens = split ? "🤔 \(think) 💬 \(content)"
                            : "💬 \(think + content)"
         let memory = ram.map { gb in String(format: "🐏 %.1fGB ", gb) } ?? ""
         return "⇄ \(ctx.formatted(.number))  \(tokens) " + memory
             + "t/s: \(Session.rate(pp))/\(Session.rate(tg))"
+            + (drafter.isEmpty ? "" : " " + drafter)
             + (thermal.isEmpty ? "" : "  " + thermal)
     }
 
@@ -3514,6 +3560,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored var settledTurns = 0
     @ObservationIgnored private var liveAnswer = ""
     @ObservationIgnored private var liveReason = ""
+    @ObservationIgnored private var rethought: [String] = []
     @ObservationIgnored private let answerStream = MarkdownStream()
     @ObservationIgnored private let reasoningStream = MarkdownStream()
     @ObservationIgnored private var lastFlushNs: UInt64 = 0
@@ -3522,6 +3569,7 @@ import UniformTypeIdentifiers
     private func resetLiveBuffers() {
         liveAnswer = ""
         liveReason = ""
+        rethought = []
         answerStream.reset()
         reasoningStream.reset()
         lastFlushNs = 0

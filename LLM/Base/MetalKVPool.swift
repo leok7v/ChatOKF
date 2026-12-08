@@ -245,17 +245,21 @@ final class MetalKVPool {
 
     var livePages: Int { kPages.indices.filter(isLive).count }
 
-    func evict(floor: Int) {
+    func evict(floor: Int) { evict(floors: [floor]) }
+
+    func evict(floors: [Int]) {
         if let window, len > 0 {
-            let lo1 = max(0, floor - window + 1)
-            let hi1 = floor - 1
             let lo2 = max(0, len - window)
             let hi2 = len - 1
             for i in kPages.indices where isLive(i) {
                 let a = i * P
                 let b = a + P - 1
-                let kept = (hi1 >= lo1 && b >= lo1 && a <= hi1)
-                    || (b >= lo2 && a <= hi2)
+                var kept = b >= lo2 && a <= hi2
+                for floor in floors where !kept {
+                    let lo = max(0, floor - window + 1)
+                    let hi = floor - 1
+                    kept = hi >= lo && b >= lo && a <= hi
+                }
                 if !kept {
                     kPages[i] = zeroPage()
                     vPages[i] = zeroPage()

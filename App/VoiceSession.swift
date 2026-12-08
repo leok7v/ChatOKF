@@ -33,6 +33,11 @@ import TTS
     }
 
     @ObservationIgnored var onEnabledChanged: (@MainActor () -> Void)?
+    @ObservationIgnored var onMuted: (@MainActor () -> Void)?
+
+    private var hushed: Bool {
+        mode != .off && demoVoice == nil && AudioSession.muted
+    }
 
     private static func startMode() -> Mode {
         let d = UserDefaults.standard
@@ -224,11 +229,13 @@ import TTS
         answer = SpeakableText()
         reasoning = SpeakableText()
         answerByTag = [:]
-        turnSilenced = false
-        if enabled {
+        let quiet = hushed
+        turnSilenced = quiet
+        if enabled && !quiet {
             engaged = true
             generating = true
         }
+        if quiet { onMuted?() }
         armCue()
     }
 
@@ -337,7 +344,7 @@ import TTS
     }
 
     func announce(_ text: String) {
-        if enabled {
+        if enabled && !hushed {
             turnSilenced = false
             engaged = true
             say(text)

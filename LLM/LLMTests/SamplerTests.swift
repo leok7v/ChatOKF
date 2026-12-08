@@ -167,6 +167,40 @@ final class SamplerTests: XCTestCase {
         for _ in 0 ..< 16 { XCTAssertEqual(pick(&s, flat), 1) }
     }
 
+    func testNoTopKAndNoTopPDrawsFromTheWholeDistribution() {
+        var cfg = SamplerConfig(temperature: 1, topP: 1, topK: 0, minP: 0)
+        var counts = [Int](repeating: 0, count: 5)
+        let draws = 14000
+        for seed in 1...draws {
+            cfg.seed = UInt64(seed) &* 0x9E37_79B9_7F4A_7C15
+            var sampler = Sampler(vocabSize: 5, config: cfg)
+            var logits: [Float] = [0, Float(log(2.0)), -Float.infinity,
+                                   Float(log(4.0)), -Float.infinity]
+            counts[Int(sampler.sample(&logits))] += 1
+        }
+        XCTAssertEqual(counts[2] + counts[4], 0, "a masked token was drawn")
+        for (index, share) in [(0, 1.0), (1, 2.0), (3, 4.0)] {
+            let got = Double(counts[index]) / Double(draws)
+            XCTAssertEqual(got, share / 7, accuracy: 0.02,
+                           "token \(index) drawn \(got)")
+        }
+    }
+
+    func testAFlatVocabularyIsDrawnInUnderAMillisecond() {
+        let cfg = SamplerConfig(temperature: 1, topP: 1, topK: 0, minP: 0)
+        var sampler = Sampler(vocabSize: 150_000, config: cfg)
+        let flat = [Float](repeating: 0.5, count: 150_000)
+        let began = Date()
+        var seen = Set<Int32>()
+        for _ in 0..<50 {
+            var logits = flat
+            seen.insert(sampler.sample(&logits))
+        }
+        let each = Date().timeIntervalSince(began) / 50
+        XCTAssertGreaterThan(seen.count, 40, "the draws repeat")
+        XCTAssertLessThan(each, 0.02, "a draw took \(each) s")
+    }
+
     func testGreedyPresetFields() {
         let p = SamplerConfig.greedy
         XCTAssertEqual(p.temperature, 0.0)

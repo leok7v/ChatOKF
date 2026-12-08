@@ -112,6 +112,8 @@ public final class MetalContext {
         !apple10 || weightBytes >= MetalContext.draftFloorBytes
     }
 
+    var inklingLookup: Bool { apple10 }
+
     private static var bundle: Bundle { Bundle(for: MetalContext.self) }
 
     private static let families: [(MTLGPUFamily, String)] = [

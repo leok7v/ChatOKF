@@ -429,6 +429,10 @@ struct ContentView: View {
 
     private var installed: [String] { model.installedModels }
 
+    private var others: [String] {
+        installed.filter { name in name != model.modelName }
+    }
+
     private var modelPicker: some View {
         Group {
             if installed.count < 2 {
@@ -436,7 +440,7 @@ struct ContentView: View {
                     .buttonStyle(.plain)
             } else {
                 Menu {
-                    ForEach(installed, id: \.self) { name in
+                    ForEach(others, id: \.self) { name in
                         Button(Models.display(name, among: pickable)) {
                             model.switchModel(name)
                         }

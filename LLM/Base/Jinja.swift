@@ -7,6 +7,7 @@ public enum JinjaValue: Sendable {
     case undefined
     case bool(Bool)
     case int(Int)
+    case real(Double)
     case str(String)
     case node(handle: Int, tag: Int)
     case list([JinjaValue])
@@ -41,6 +42,7 @@ private enum TokKind {
     case id
     case str
     case int
+    case real
     case op
 }
 
@@ -250,6 +252,12 @@ private final class JinjaEngine {
         }
         iv = val
         kind = .int
+        if at(e) == 0x2E && isDigit(at(e + 1)) {
+            e += 1
+            while isDigit(at(e)) { e += 1 }
+            text = String(decoding: src[p..<e], as: UTF8.self)
+            kind = .real
+        }
         p = e
     }
 
@@ -330,6 +338,21 @@ private final class JinjaEngine {
         return result
     }
 
+    private func isReal(_ v: JinjaValue) -> Bool {
+        var result = false
+        if case .real = v { result = true }
+        return result
+    }
+
+    private func realOf(_ v: JinjaValue) -> Double {
+        switch v {
+        case .real(let x): return x
+        case .str(let s):
+            return Double(s.trimmingCharacters(in: .whitespaces)) ?? 0
+        default: return Double(intOf(v))
+        }
+    }
+
     private func isDict(_ v: JinjaValue) -> Bool {
         var result = false
         if case .node(_, dictTag) = v { result = true }
@@ -353,6 +376,7 @@ private final class JinjaEngine {
     private func intOf(_ v: JinjaValue) -> Int {
         switch v {
         case .int(let n): return n
+        case .real(let x): return Int(x)
         case .bool(let b): return b ? 1 : 0
         default: return 0
         }
@@ -367,6 +391,7 @@ private final class JinjaEngine {
         switch v {
         case .str(let s): return s
         case .int(let n): return String(n)
+        case .real(let x): return "\(x)"
         case .bool(let b): return b ? "True" : "False"
         case .none: return "None"
         default: return ""
@@ -377,6 +402,7 @@ private final class JinjaEngine {
         switch v {
         case .bool(let b): return b
         case .int(let n): return n != 0
+        case .real(let x): return x != 0
         case .str(let s): return !s.isEmpty
         case .list(let a): return !a.isEmpty
         case .node(let h, let t):
@@ -400,6 +426,8 @@ private final class JinjaEngine {
             result = isStr(a) && isStr(b) && asStr(a) == asStr(b)
         } else if isNone(a) || isUndef(a) || isNone(b) || isUndef(b) {
             result = sameKind(a, b)
+        } else if isReal(a) || isReal(b) {
+            result = realOf(a) == realOf(b)
         } else {
             result = intOf(a) == intOf(b)
         }
@@ -409,6 +437,10 @@ private final class JinjaEngine {
     private func cmpJv(_ a: JinjaValue, _ b: JinjaValue) -> Int {
         var result = 0
         if case .int(let x) = a, case .int(let y) = b {
+            result = x < y ? -1 : (x > y ? 1 : 0)
+        } else if isReal(a) || isReal(b), !isStr(a), !isStr(b) {
+            let x = realOf(a)
+            let y = realOf(b)
             result = x < y ? -1 : (x > y ? 1 : 0)
         } else {
             let sa = toStr(a)
@@ -842,32 +874,111 @@ private final class JinjaEngine {
         emit("\"")
     }
 
-    private func jsonVal(_ v: JinjaValue) {
+    private struct JsonStyle {
+        var sorted = false
+        var item = ", "
+        var key = ": "
+        var plain: Bool { !sorted && item == ", " && key == ": " }
+    }
+
+    private func parsedJson(_ any: Any, _ style: JsonStyle) {
+        if let dict = any as? [String: Any] {
+            emit("{")
+            for (i, key) in dict.keys.sorted().enumerated() {
+                if i > 0 { emit(style.item) }
+                jsonStr(key)
+                emit(style.key)
+                parsedJson(dict[key]!, style)
+            }
+            emit("}")
+        } else if let list = any as? [Any] {
+            emit("[")
+            for (i, item) in list.enumerated() {
+                if i > 0 { emit(style.item) }
+                parsedJson(item, style)
+            }
+            emit("]")
+        } else if let s = any as? String {
+            jsonStr(s)
+        } else if let n = any as? NSNumber {
+            let d = n.doubleValue
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                emit(n.boolValue ? "true" : "false")
+            } else if d == d.rounded() && abs(d) < 1e15 {
+                emit(String(n.int64Value))
+            } else {
+                emit("\(d)")
+            }
+        } else {
+            emit("null")
+        }
+    }
+
+    private func hostJson(_ v: JinjaValue, _ style: JsonStyle) -> String {
+        var text = asStr(host.method(v, "tojson", .none))
+        let compact = style.sorted && style.item == "," && style.key == ":"
+        if compact, let obj = try? JSONSerialization.jsonObject(
+            with: Data(text.utf8), options: [.fragmentsAllowed]) {
+            let mark = out.count
+            parsedJson(obj, style)
+            text = String(decoding: out[mark...], as: UTF8.self)
+            out.removeLast(out.count - mark)
+        }
+        return text
+    }
+
+    private func jsonDict(_ handle: Int, _ style: JsonStyle) {
+        var entries = dicts[handle].entries
+        if style.sorted { entries.sort { a, b in a.0 < b.0 } }
+        emit("{")
+        for (i, entry) in entries.enumerated() {
+            if i > 0 { emit(style.item) }
+            jsonStr(entry.0)
+            emit(style.key)
+            jsonVal(entry.1, style)
+        }
+        emit("}")
+    }
+
+    private func jsonVal(_ v: JinjaValue, _ style: JsonStyle) {
         switch v {
         case .str(let s): jsonStr(s)
         case .int(let n): emit(String(n))
+        case .real(let x): emit("\(x)")
         case .bool(let b): emit(b ? "true" : "false")
         case .none, .undefined: emit("null")
         case .list(let a):
             emit("[")
             var i = 0
             while i < a.count {
-                if i > 0 { emit(", ") }
-                jsonVal(a[i])
+                if i > 0 { emit(style.item) }
+                jsonVal(a[i], style)
                 i += 1
             }
             emit("]")
-        case .node: emit("")
+        case .node(let h, let t):
+            if t == dictTag {
+                jsonDict(h, style)
+            } else if t != builtinTag {
+                emit(hostJson(v, style))
+            }
         }
     }
 
-    private func toJson(_ v: JinjaValue) -> JinjaValue {
+    private func toJson(_ v: JinjaValue, _ ca: CallArgs) -> JinjaValue {
         var result = JinjaValue.str("")
-        if isHostNode(v) {
+        var style = JsonStyle()
+        style.sorted = truthy(kwGet(ca, "sort_keys"))
+        let marks = listItems(kwGet(ca, "separators"))
+        if marks.count == 2 {
+            style.item = asStr(marks[0])
+            style.key = asStr(marks[1])
+        }
+        if isHostNode(v) && style.plain {
             result = host.method(v, "tojson", .none)
         } else {
             let mark = out.count
-            jsonVal(v)
+            jsonVal(v, style)
             result = .str(String(decoding: out[mark...], as: UTF8.self))
             out.removeLast(out.count - mark)
         }
@@ -881,14 +992,15 @@ private final class JinjaEngine {
         switch nm {
         case "trim": result = .str(stripStr(toStr(v), " \t\n\r", true, true))
         case "length", "count": result = .int(seqLen(v))
-        case "tojson": result = toJson(v)
+        case "tojson": result = toJson(v, ca)
         case "safe": result = v
         case "string": result = .str(toStr(v))
         case "upper": result = .str(toStr(v).uppercased())
         case "lower": result = .str(toStr(v).lowercased())
         case "title": result = .str(strTitle(toStr(v)))
         case "capitalize": result = .str(capitalizeStr(toStr(v)))
-        case "int": result = .int(toInt(v))
+        case "int": result = .int(isReal(v) ? intOf(v) : toInt(v))
+        case "float": result = .real(realOf(v))
         case "abs": result = .int(abs(intOf(v)))
         case "default": result = defaultFilter(v, ca)
         case "first": result = seqIndex(v, 0)
@@ -987,7 +1099,9 @@ private final class JinjaEngine {
         case "true": return boolValue(v) == true
         case "false": return boolValue(v) == false
         case "boolean": return boolValue(v) != nil
-        case "number", "integer": return isInt(v)
+        case "number": return isInt(v) || isReal(v)
+        case "integer": return isInt(v)
+        case "float": return isReal(v)
         case "mapping": return isMapping(v)
         case "iterable", "sequence": return isSequence(v)
         case "even": return isInt(v) && intOf(v) % 2 == 0
@@ -1309,6 +1423,9 @@ private final class JinjaEngine {
         } else if kind == .int {
             v = .int(iv)
             lex()
+        } else if kind == .real {
+            v = .real(Double(text) ?? 0)
+            lex()
         } else if isId("true") || isId("True") {
             v = .bool(true)
             lex()
@@ -1459,7 +1576,9 @@ private final class JinjaEngine {
         var v = JinjaValue.undefined
         if isOp("-") {
             lex()
-            v = .int(-intOf(try evalUnary()))
+            let operand = try evalUnary()
+            v = isReal(operand) ? .real(-realOf(operand))
+                                : .int(-intOf(operand))
         } else if isOp("+") {
             lex()
             v = try evalUnary()
@@ -1527,6 +1646,9 @@ private final class JinjaEngine {
             let r = try evalMul()
             if !sub && (isStr(v) || isStr(r) || tilde) {
                 v = .str(toStr(v) + toStr(r))
+            } else if !sub, isSequence(v), isSequence(r) {
+                v = .list(listItems(materialize(v))
+                          + listItems(materialize(r)))
             } else {
                 v = .int(sub ? intOf(v) - intOf(r) : intOf(v) + intOf(r))
             }
@@ -1543,14 +1665,17 @@ private final class JinjaEngine {
         lex()
         let r = try evalConcat()
         var result = false
+        let order = isReal(v) || isReal(r)
+            ? cmpJv(.real(realOf(v)), .real(realOf(r)))
+            : cmpJv(.int(intOf(v)), .int(intOf(r)))
         if lt {
-            result = intOf(v) < intOf(r)
+            result = order < 0
         } else if gt {
-            result = intOf(v) > intOf(r)
+            result = order > 0
         } else if le {
-            result = intOf(v) <= intOf(r)
+            result = order <= 0
         } else if ge {
-            result = intOf(v) >= intOf(r)
+            result = order >= 0
         } else {
             result = jvEq(v, r) != ne
         }

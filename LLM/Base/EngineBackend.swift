@@ -18,6 +18,8 @@ public protocol TextEngine: AnyObject {
     func bookmark() -> Bookmark
     func restore(_ b: Bookmark)
     func retain(from position: Int)
+    func hold(_ marks: [Bookmark])
+    func restorable(_ b: Bookmark) -> Bool
     func shift(keep: Int, count: Int) -> Bool
     func shifted(_ b: Bookmark, keep: Int, count: Int) -> Bookmark?
     func attach(_ dir: URL) throws
@@ -31,6 +33,8 @@ public extension TextEngine {
     var queued: Int { 0 }
     func dropQueued() {}
     func retain(from position: Int) {}
+    func hold(_ marks: [Bookmark]) {}
+    func restorable(_ b: Bookmark) -> Bool { true }
     func shift(keep: Int, count: Int) -> Bool { false }
     func shifted(_ b: Bookmark, keep: Int, count: Int) -> Bookmark? { nil }
     func requestStop() {}
@@ -125,8 +129,13 @@ public class EngineBackend<E: TextEngine, T: Tokenizing>: AgentBackend,
         engine.retain(from: engine.pos)
     }
 
+    private func back(to b: E.Bookmark) throws {
+        if !engine.restorable(b) { throw EngineError.missingModel("mark") }
+        engine.restore(b)
+    }
+
     public func rewind() async throws {
-        if let m = savedMark { engine.restore(m) }
+        if let m = savedMark { try back(to: m) }
     }
 
     public func shift(keep: Int, count: Int) async -> Bool {
@@ -147,11 +156,13 @@ public class EngineBackend<E: TextEngine, T: Tokenizing>: AgentBackend,
     }
 
     public func saveState() async throws -> any BackendState {
-        State(bookmark: engine.bookmark())
+        let b = engine.bookmark()
+        engine.hold([b])
+        return State(bookmark: b)
     }
 
     public func loadState(_ state: any BackendState) async throws {
-        if let s = state as? State { engine.restore(s.bookmark) }
+        if let s = state as? State { try back(to: s.bookmark) }
     }
 
     public private(set) var attachedDir: URL?
@@ -225,12 +236,14 @@ public class EngineBackend<E: TextEngine, T: Tokenizing>: AgentBackend,
     }
 
     public func checkpoint() async throws -> any BackendState {
-        Turn(bookmark: engine.bookmark(), mark: savedMark)
+        let b = engine.bookmark()
+        engine.hold([b] + [savedMark].compactMap { m in m })
+        return Turn(bookmark: b, mark: savedMark)
     }
 
     public func rollback(_ state: any BackendState) async throws {
         if let t = state as? Turn {
-            engine.restore(t.bookmark)
+            try back(to: t.bookmark)
             savedMark = t.mark
         }
     }

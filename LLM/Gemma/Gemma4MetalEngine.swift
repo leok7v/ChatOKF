@@ -326,16 +326,29 @@ public final class Gemma4MetalEngine {
     }
 
     private var floor = 0
+    private var held: [[Int]] = []
 
     public func retain(from position: Int) { floor = position }
 
+    public func hold(_ marks: [Bookmark]) {
+        held.append(marks.map { b in b.pos })
+        if held.count > 2 { held.removeFirst() }
+    }
+
     private func evictAll() {
-        for (_, pool) in kv { pool.evict(floor: floor) }
+        let floors = [floor] + held.flatMap { h in h }
+        for (_, pool) in kv { pool.evict(floors: floors) }
+    }
+
+    private func settle() {
+        held = []
+        evictAll()
     }
 
     public func reset() {
         pos = 0
         floor = 0
+        held = []
         stopSignal.clear()
         specFlush()
         let pages = kv.values.reduce(0) { sum, pool in sum + pool.pageCount }
@@ -1104,6 +1117,7 @@ public final class Gemma4MetalEngine {
         stopSignal.clear()
         pos = at
         floor = at
+        held = []
         if let (il, pool) = kv.min(by: { a, b in a.key < b.key }) {
             Diag.memory?("attach pos \(at) pool.\(il) len \(pool.len) "
                          + pool.probe)
@@ -1113,6 +1127,7 @@ public final class Gemma4MetalEngine {
     public func export(_ dir: URL) throws {
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
+        settle()
         for (il, pool) in kv {
             pool.export(dir.appendingPathComponent("pool.\(il)"))
         }
@@ -1134,6 +1149,7 @@ public final class Gemma4MetalEngine {
     }
 
     public func flush(_ dir: URL) throws {
+        settle()
         for (_, pool) in kv { pool.writeBack() }
         try header().write(to: dir.appendingPathComponent("state"),
                            options: .atomic)
@@ -1147,6 +1163,7 @@ public final class Gemma4MetalEngine {
         for (_, pool) in kv { pool.detach() }
         pos = 0
         floor = 0
+        held = []
     }
 
     public var stateBytes: Int {

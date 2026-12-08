@@ -8,6 +8,12 @@ struct ChatWire: Sendable {
     let turnOpen: String
     let turnClose: String
     let derivedReasoning: Bool
+    var header = ""
+    var answerOpen = ""
+    var answerClose = ""
+    var nameLeads = false
+
+    var segmented: Bool { !header.isEmpty }
 
     static let defaultReasoningOpen = "<think>"
     static let defaultReasoningClose = "</think>"
@@ -27,14 +33,53 @@ struct ChatWire: Sendable {
         let reason = deriveReasoning(template)
         let call = deriveToolCall(template)
         let turn = deriveTurn(template)
-        return ChatWire(
-            reasoningOpen: reason?.open ?? defaultReasoningOpen,
-            reasoningClose: reason?.close ?? defaultReasoningClose,
+        let body = deriveBody(template, turn?.close ?? "")
+        let shared = sharedTags(reason?.open ?? "", body?.open ?? "")
+        let open = reason.map { r in
+            trimWhitespace(String(r.open.dropFirst(shared.count)))
+        }
+        let always = reason == nil ? alwaysReasoning(template) : nil
+        var wire = ChatWire(
+            reasoningOpen: open ?? always?.open ?? defaultReasoningOpen,
+            reasoningClose: reason?.close ?? always?.close
+                ?? defaultReasoningClose,
             toolCallOpen: call?.open ?? defaultToolCallOpen,
             toolCallClose: call?.close ?? defaultToolCallClose,
             turnOpen: turn?.open ?? "",
             turnClose: turn?.close ?? "",
             derivedReasoning: reason != nil)
+        if !shared.isEmpty, let body, open?.isEmpty == false {
+            wire.header = shared
+            wire.answerOpen = String(body.open.dropFirst(shared.count))
+            wire.answerClose = tags(body.close).first ?? ""
+        }
+        wire.nameLeads = call?.leads ?? false
+        return wire
+    }
+
+    private static func sharedTags(_ a: String, _ b: String) -> String {
+        var out = ""
+        for (x, y) in zip(tags(a), tags(b)) where x == y
+            && a.hasPrefix(out + x) && b.hasPrefix(out + x) {
+            out += x
+        }
+        return out
+    }
+
+    private static func deriveBody(
+        _ t: String, _ turnClose: String
+    ) -> (open: String, close: String)? {
+        let user = AgentMessage(role: "user", content: sUser)
+        let bare = AgentMessage(role: "assistant", content: sBody)
+        let b = render(t, [user, bare], think: false)
+        var result: (open: String, close: String)? = nil
+        if !turnClose.isEmpty,
+           let u = b.range(of: sUser + turnClose),
+           let at = b.range(of: sBody, range: u.upperBound ..< b.endIndex) {
+            result = (String(b[u.upperBound ..< at.lowerBound]),
+                      String(b[at.upperBound...]))
+        }
+        return result
     }
 
     private static func deriveReasoning(
@@ -55,9 +100,33 @@ struct ChatWire: Sendable {
             }
     }
 
-    private static func deriveToolCall(
+    private static func alwaysReasoning(
         _ t: String
     ) -> (open: String, close: String)? {
+        let user = AgentMessage(role: "user", content: sUser)
+        let with = AgentMessage(role: "assistant", content: sBody,
+                                reasoning: sReason)
+        let a = render(t, [user, with], think: true)
+        var out: (open: String, close: String)? = nil
+        if let at = a.range(of: sReason) {
+            let before = trimWhitespace(String(a[..<at.lowerBound]))
+            let after = trimWhitespace(String(a[at.upperBound...]))
+            if before.hasSuffix(">"), let lt = before.lastIndex(of: "<"),
+               after.hasPrefix("<"), let gt = after.firstIndex(of: ">") {
+                let pair = (String(before[lt...]), String(after[...gt]))
+                let plain = [pair.0, pair.1].allSatisfy { tag in
+                    tags(tag) == [tag] && !tag.contains(" ")
+                        && !tag.contains("\n")
+                }
+                out = plain ? pair : nil
+            }
+        }
+        return out
+    }
+
+    private static func deriveToolCall(
+        _ t: String
+    ) -> (open: String, close: String, leads: Bool)? {
         let user = AgentMessage(role: "user", content: sUser)
         let bare = AgentMessage(role: "assistant", content: sBody)
         let call = AgentToolCall(name: sTool,
@@ -68,7 +137,11 @@ struct ChatWire: Sendable {
         let a = render(t, [user, with], think: false)
         let b = render(t, [user, bare], think: false)
         return span(a, b, sTool).map { pair in
-            (headTag(pair.open), tailTag(pair.close))
+            let after = trimWhitespace(pair.close)
+            let next = after.hasPrefix("<") ? tags(after).first ?? "" : ""
+            let leads = !next.isEmpty && after.contains(sTool)
+            return (leads ? next : headTag(pair.open), tailTag(pair.close),
+                    leads)
         }
     }
 
@@ -79,8 +152,13 @@ struct ChatWire: Sendable {
                        think: false)
         var result: (open: String, close: String)? = nil
         if let r = a.range(of: sUser) {
-            result = (String(a[..<r.lowerBound]),
-                      String(a[r.upperBound...]))
+            var open = String(a[..<r.lowerBound])
+            let close = String(a[r.upperBound...])
+            if !close.isEmpty,
+               let last = open.range(of: close, options: .backwards) {
+                open = String(open[last.upperBound...])
+            }
+            result = (open, close)
         }
         return result
     }
@@ -106,9 +184,16 @@ struct ChatWire: Sendable {
         // Rotate to the LEFTMOST diff: a byte shared by the prefix end and the
         // insertion start would otherwise decapitate a marker opening with '<'.
         let len = x.count - suf - pre
+        let most = pre
         while pre > 0 && len > 0 && x[pre - 1] == x[pre - 1 + len] {
             pre -= 1
             suf += 1
+        }
+        var at = pre
+        while at <= most && !whole(x[at ..< (at + len)]) { at += 1 }
+        if at <= most && len > 0 {
+            suf -= at - pre
+            pre = at
         }
         let mid = Array(x[pre ..< (x.count - suf)])
         var result: (open: String, close: String)? = nil
@@ -117,6 +202,13 @@ struct ChatWire: Sendable {
                       String(decoding: mid[(at + s.count)...], as: UTF8.self))
         }
         return result
+    }
+
+    private static func whole(_ mid: ArraySlice<UInt8>) -> Bool {
+        let blank: Set<UInt8> = [9, 10, 13, 32]
+        let first = mid.first { c in !blank.contains(c) }
+        let last = mid.last { c in !blank.contains(c) }
+        return first == UInt8(ascii: "<") && last == UInt8(ascii: ">")
     }
 
     private static func index(_ b: [UInt8], _ pat: [UInt8]) -> Int? {

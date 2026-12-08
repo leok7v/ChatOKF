@@ -56,6 +56,19 @@ final class MetalKVPoolTests: XCTestCase {
         XCTAssertEqual(full.residentPages.count, 10)
     }
 
+    func testEvictionKeepsTheWindowOfEachFloor() throws {
+        let p = try pool(window: 4)
+        p.appendBatch(40)
+        p.evict(floors: [10, 22])
+        XCTAssertEqual(p.pages(rows: 7, 9).count, 4)
+        XCTAssertEqual(p.pages(rows: 19, 21).count, 4)
+        XCTAssertEqual(p.pages(rows: 36, 39).count, 2)
+        XCTAssertFalse(p.isLive(0))
+        XCTAssertFalse(p.isLive(3))
+        XCTAssertFalse(p.isLive(7))
+        XCTAssertEqual(p.livePages, 5)
+    }
+
     func testAttachFromARowLeavesZeroPagesBelow() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("kv_\(UUID().uuidString)")

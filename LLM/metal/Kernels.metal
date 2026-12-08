@@ -339,6 +339,57 @@ GEMM_MM_KERNEL(q2_64_gemm_mm_h, block_q2_64, half, 4, 64, dq_q2_64_h)
 GEMM_MM_KERNEL(q4_0_gemm_mm_h, block_q4_0, half,  2,  32, dq_q4_0_h)
 GEMM_MM_KERNEL(q8_0_gemm_mm_h, block_q8_0, half,  2,  32, dq_q8_0_h)
 
+struct block_nvfp4 { uchar d[4]; uchar qs[32]; };
+
+constant half kvalues_nvfp4[16] = {
+    0.0h, 1.0h, 2.0h, 3.0h, 4.0h, 6.0h, 8.0h, 12.0h,
+    0.0h, -1.0h, -2.0h, -3.0h, -4.0h, -6.0h, -8.0h, -12.0h
+};
+
+static inline half nvfp4_scale_h(uchar x) {
+    const int e = (x >> 3) & 15;
+    const float m = (float) (x & 7);
+    const float raw = e == 0 ? ldexp(m, -9) : ldexp(1.0f + m / 8.0f, e - 7);
+    return x == 0 || x == 0x7F ? 0.0h : (half) (raw * 0.5f);
+}
+
+static inline void dq_nvfp4_h(device const block_nvfp4 * xb, short il,
+                              thread half4x4 & reg) {
+    device const uchar * qs = xb->qs + il * 8;
+    const half d = nvfp4_scale_h(xb->d[il]);
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            const uchar byte = qs[(i % 2) * 4 + j];
+            const uchar code = i < 2 ? (byte & 0x0F) : (byte >> 4);
+            reg[i][j] = kvalues_nvfp4[code] * d;
+        }
+    }
+}
+
+GEMM_MM_KERNEL(nvfp4_gemm_mm_h, block_nvfp4, half, 4, 64, dq_nvfp4_h)
+
+static inline void dq_q8_0_f(device const block_q8_0 * xb, short il,
+                             thread float4x4 & reg) {
+    device const char * qs = xb->qs;
+    const float d = (float) xb->d;
+    const int bo = il * 16;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            reg[i][j] = (float) qs[bo + i * 4 + j] * d;
+        }
+    }
+}
+
+static inline void dq_nvfp4_f(device const block_nvfp4 * xb, short il,
+                              thread float4x4 & reg) {
+    half4x4 h;
+    dq_nvfp4_h(xb, il, h);
+    for (int i = 0; i < 4; i++) { reg[i] = float4(h[i]); }
+}
+
+GEMM_MM_KERNEL(q8_0_gemm_mm_f, block_q8_0, float, 2, 32, dq_q8_0_f)
+GEMM_MM_KERNEL(nvfp4_gemm_mm_f, block_nvfp4, float, 4, 64, dq_nvfp4_f)
+
 // A dense row read as 32-wide blocks, the two 16-halves `il` 0 and 1.
 struct block_f16x32 { half v[32]; };
 struct block_bf16x32 { ushort v[32]; };
@@ -373,6 +424,16 @@ static inline void dq_f32_h(device const block_f32x32 * xb, short il,
 GEMM_MM_KERNEL(f16_gemm_mm_h, block_f16x32, half, 2, 32, dq_f16_h)
 GEMM_MM_KERNEL(bf16_gemm_mm_h, block_bf16x32, half, 2, 32, dq_bf16_h)
 GEMM_MM_KERNEL(f32_gemm_mm_h, block_f32x32, half, 2, 32, dq_f32_h)
+
+static inline void dq_f32_f(device const block_f32x32 * xb, short il,
+                            thread float4x4 & reg) {
+    device const float * v = xb->v + il * 16;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) { reg[i][j] = v[i * 4 + j]; }
+    }
+}
+
+GEMM_MM_KERNEL(f32_gemm_mm_f, block_f32x32, float, 2, 32, dq_f32_f)
 
 // Generated from ggml-common.h, hence a header. It sits BELOW simd_mm_slice
 // and store_mm_tile because the IQ tile shares them.

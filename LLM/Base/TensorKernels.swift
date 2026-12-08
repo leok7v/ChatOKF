@@ -5,10 +5,12 @@ enum TensorKernels {
 
     static let rows = 64
     static let columns = 128
+    static let narrow = 32
+    static let narrowed = "_narrow"
     static let depth = 32
     static let simdgroups = 4
 
-    static let types: [GGUFType] = [.ptq1_0, .q4_0, .q2_0]
+    static let types: [GGUFType] = [.ptq1_0, .q4_0, .q2_0, .q8_0, .nvfp4]
 
     static var threadgroupBytes: Int {
         rows * depth * MemoryLayout<Float16>.stride
@@ -48,6 +50,15 @@ enum TensorKernels {
                         out[kernel] =
                             try device.makeComputePipelineState(function: fn)
                     }
+                }
+                options.preprocessorMacros?["TILE_COLUMNS"] =
+                    NSNumber(value: narrow)
+                let small = try device.makeLibrary(source: source,
+                                                   options: options)
+                let kernel = "nvfp4_gemm_tensor"
+                if let fn = small.makeFunction(name: kernel) {
+                    out[kernel + narrowed] =
+                        try device.makeComputePipelineState(function: fn)
                 }
                 Diag.shared.report(.perf, String(
                     format: "[metal] %d tensor kernels in %.2fs", out.count,
@@ -150,6 +161,74 @@ enum TensorKernels {
     }
     """
 
+    static let q8Decoder = """
+    struct block_q8_0 { half d; char qs[32]; };
+
+    static inline void dq_q8_0_h(device const block_q8_0 * xb, short il,
+                                 thread half4x4 & reg) {
+        device const char * qs = xb->qs;
+        const half d = xb->d;
+        const int bo = il * 16;
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) {
+                reg[i][j] = (half) qs[bo + i * 4 + j] * d;
+            }
+        }
+    }
+    """
+
+    static let nvfp4Decoder = """
+    struct block_nvfp4 { uchar d[4]; uchar qs[32]; };
+
+    constant half kvalues_nvfp4[16] = {
+        0.0h, 1.0h, 2.0h, 3.0h, 4.0h, 6.0h, 8.0h, 12.0h,
+        0.0h, -1.0h, -2.0h, -3.0h, -4.0h, -6.0h, -8.0h, -12.0h
+    };
+
+    static inline half nvfp4_scale_h(uchar x) {
+        const int e = (x >> 3) & 15;
+        const float m = (float) (x & 7);
+        const float raw = e == 0 ? ldexp(m, -9) : ldexp(1.0f + m / 8.0f, e - 7);
+        return x == 0 || x == 0x7F ? 0.0h : (half) (raw * 0.5f);
+    }
+
+    static inline void dq_nvfp4_h(device const block_nvfp4 * xb, short il,
+                                  thread half4x4 & reg) {
+        device const uchar * qs = xb->qs + il * 8;
+        const half d = nvfp4_scale_h(xb->d[il]);
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) {
+                const uchar byte = qs[(i % 2) * 4 + j];
+                const uchar code = i < 2 ? (byte & 0x0F) : (byte >> 4);
+                reg[i][j] = kvalues_nvfp4[code] * d;
+            }
+        }
+    }
+    """
+
+    static let denseDecoder = """
+    struct block_f32x16 { float v[16]; };
+    struct block_f16x16 { half v[16]; };
+
+    static inline void dq_f32x16_h(device const block_f32x16 * xb, short il,
+                                   thread half4x4 & reg) {
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) { reg[i][j] = (half) xb->v[i * 4 + j]; }
+        }
+    }
+
+    static inline void dq_f16x16_h(device const block_f16x16 * xb, short il,
+                                   thread half4x4 & reg) {
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) { reg[i][j] = xb->v[i * 4 + j]; }
+        }
+    }
+    """
+
+    static func dense(_ t: GGUFType) -> String? {
+        t == .f32 ? "f32_gemm_tensor" : t == .f16 ? "f16_gemm_tensor" : nil
+    }
+
     static let head = """
     #include <metal_stdlib>
     #include <metal_tensor>
@@ -242,9 +321,14 @@ enum TensorKernels {
     GEMM_TENSOR_KERNEL(ptq1_0_gemm_tensor, block_ptq1_0, 8, 128, dq_ptq1_0_h)
     GEMM_TENSOR_KERNEL(q4_0_gemm_tensor, block_q4_0, 2, 32, dq_q4_0_h)
     GEMM_TENSOR_KERNEL(q2_0_gemm_tensor, block_q2_0, 8, 128, dq_q2_0_h)
+    GEMM_TENSOR_KERNEL(q8_0_gemm_tensor, block_q8_0, 2, 32, dq_q8_0_h)
+    GEMM_TENSOR_KERNEL(nvfp4_gemm_tensor, block_nvfp4, 4, 64, dq_nvfp4_h)
+    GEMM_TENSOR_KERNEL(f32_gemm_tensor, block_f32x16, 1, 16, dq_f32x16_h)
+    GEMM_TENSOR_KERNEL(f16_gemm_tensor, block_f16x16, 1, 16, dq_f16x16_h)
     """
 
     static var source: String {
-        [head, ptq1Decoder, q4Decoder, q2Decoder, tile].joined(separator: "\n\n")
+        [head, ptq1Decoder, q4Decoder, q2Decoder, q8Decoder, nvfp4Decoder,
+         denseDecoder, tile].joined(separator: "\n\n")
     }
 }

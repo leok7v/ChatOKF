@@ -42,6 +42,10 @@ public enum Flags {
             "n-gram lookup drafts from the chat's own tokens beside decode; "
             + "--no-lookup decodes without it", scope: .engine,
             defaultValue: "1"),
+        Knob(name: "inkling-head", takesValue: false, help:
+            "draft Inkling with its draft head when the head file lies "
+            + "beside the model; --no-inkling-head decodes without it",
+            scope: .engine, defaultValue: "1"),
         Knob(name: "mtp-ring-share", takesValue: true, help:
             "max fraction of device RAM the MTP state ring may cost",
             scope: .engine, defaultValue: "0.05"),
@@ -305,6 +309,11 @@ public enum Flags {
             "prefill through the Metal 4 tensor tile on an Apple10 GPU; "
             + "--no-tensor keeps the simdgroup tile", scope: .diagnostic,
             defaultValue: "1"),
+        Knob(name: "exact-tiles", takesValue: false, help:
+            "read a prompt through 32-bit tiles for Q8_0 and NVFP4 weights: "
+            + "the values of the one-token kernels, at the speed of the "
+            + "simdgroup tile; off, an Apple10 GPU takes the tensor tile "
+            + "in reduced precision", scope: .engine, defaultValue: "0"),
         Knob(name: "unsupported-gpu", takesValue: false, help:
             "treat this GPU as below Apple family 6, to see the screen an "
             + "A12 device gets", scope: .diagnostic, defaultValue: "0"),

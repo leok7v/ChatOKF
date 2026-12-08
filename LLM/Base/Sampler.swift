@@ -439,6 +439,8 @@ public struct Sampler: Sendable {
             result = Int32(Vectors.argmax(logits))
         } else if topK > 0 && mirostat != 2 {
             result = sampleTopKFirst(logits)
+        } else if whole {
+            result = sampleWhole(&logits)
         } else {
             softmax(&logits)
             if mirostat == 2 {
@@ -510,6 +512,39 @@ public struct Sampler: Sendable {
                 while i < c.count { c[i].prob /= sum; i += 1 }
             }
         }
+    }
+
+    private var whole: Bool {
+        mirostat != 2 && !(topP > 0 && topP < 1) && minP <= 0
+            && !(typicalP > 0 && typicalP < 1) && xtcProbability <= 0
+    }
+
+    private mutating func sampleWhole(_ logits: inout [Float]) -> Int32 {
+        let n = logits.count
+        var top = -Float.infinity
+        var i = 0
+        while i < n {
+            if logits[i] > top { top = logits[i] }
+            i += 1
+        }
+        let tinv = 1 / temperature
+        var sum: Float = 0
+        i = 0
+        while i < n {
+            logits[i] = expf((logits[i] - top) * tinv)
+            sum += logits[i]
+            i += 1
+        }
+        let r = rng.float() * sum
+        var cdf: Float = 0
+        var k = 0
+        var last = 0
+        while k < n && r >= cdf + logits[k] {
+            if logits[k] > 0 { last = k }
+            cdf += logits[k]
+            k += 1
+        }
+        return Int32(k < n ? k : last)
     }
 
     private mutating func sampleTopKFirst(_ logits: [Float]) -> Int32 {

@@ -59,7 +59,7 @@ public enum Models {
                "Ternary-Bonsai-27B", "Ternary-Bonsai-1.7B",
                "Ternary-Bonsai-2-2B", "Ternary-Bonsai-2-4B",
                "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B",
-               "Ternary-Bonsai-2.5-27B",
+               "Ternary-Bonsai-2.5-27B", inkling,
                "gemma-4-E2B", "gemma-4-E4B", "gemma-4-12B"]
     }
 
@@ -89,6 +89,7 @@ public enum Models {
             band.insert(fallback)
             if gb >= 8 { band.insert(e4b) }
             if gb >= 16 { band.insert("gemma-4-12B") }
+            if gb >= inklingFloor { band.insert(inkling) }
         }
         let keep = band.union(downloaded)
         return every.filter { name in keep.contains(name) }
@@ -122,6 +123,10 @@ public enum Models {
 
     public static var offersNoteTools: Bool { Flags.on("note-tools") }
 
+    public static func alwaysThinks(_ name: String) -> Bool {
+        name == inkling
+    }
+
     public static func isSimple(_ name: String) -> Bool {
         simple.contains(name)
     }
@@ -132,7 +137,7 @@ public enum Models {
 
     public static let shown: [String] = [
         "Ternary-Bonsai-2.5-27B", "Ternary-Bonsai-2-9B",
-        "Ternary-Bonsai-2-4B", "Ternary-Bonsai-2-2B",
+        "Ternary-Bonsai-2-4B", "Ternary-Bonsai-2-2B", inkling,
         "gemma-4-12B", e4b, e2b,
     ]
 
@@ -170,6 +175,8 @@ public enum Models {
             out = "Fast answers and a small download."
         case "Ternary-Bonsai-2-2B":
             out = "Quick everyday answers. The lightest."
+        case inkling:
+            out = "Thinks before every answer. Quick in long conversations."
         case "gemma-4-12B":
             out = "Understands pictures, sound and video. The most thorough."
         case e4b:
@@ -182,6 +189,8 @@ public enum Models {
         return out
     }
 
+    public static let inkling = "Inkling-2-Mini"
+    static let inklingFloor = 32
     private static let e2b = "gemma-4-E2B"
     private static let e4b = "gemma-4-E4B"
 
@@ -223,6 +232,7 @@ public enum Models {
             case "Ternary-Bonsai-2-9B": out = "Bonsai2 9B"
             case "Ternary-Bonsai-2-27B": out = "Bonsai2 27B"
             case "Ternary-Bonsai-2.5-27B": out = "Bonsai2.5 27B"
+            case inkling: out = "Inkling"
             case "gemma-4-E2B", "gemma-4-E2B-MTP": out = "Gemma E2B"
             case "gemma-4-E4B", "gemma-4-E4B-MTP": out = "Gemma E4B"
             case "gemma-4-12B", "gemma-4-12B-MTP": out = "Gemma 12B"

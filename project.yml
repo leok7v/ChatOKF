@@ -33,6 +33,7 @@ targets:
     sources:
       - path: LLM/Base
       - path: LLM/Gemma
+      - path: LLM/Inkling
       - path: LLM/Quantize
       - path: LLM/Qwen
     dependencies:

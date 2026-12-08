@@ -123,6 +123,21 @@ On an M5 drafting helps the 27B only, so the app drafts for the 27B alone
 there. With one token drafted ahead the 4B decoded at 158 tok/s and the 9B at
 116 tok/s, slower than without.
 
+Inkling 2 Mini is a 16.6 GB download that the Mac app offers from 32 GB of
+memory. On the M5 Max on 2026-12-06, with the context already filled to a
+depth, three runs each:
+
+| Context depth | Prefill pp512 | Decode tg128 |
+|--:|--:|--:|
+| 0 | 1561 tok/s | 47.2 tok/s |
+| 8192 | 1266 tok/s | 44.1 tok/s |
+| 32768 | 875 tok/s | 37.7 tok/s |
+
+With the draft head of the model, which the app does not use yet, greedy
+decoding of three chat prompts read 58.0 tok/s against 47.6 without, on
+2026-12-07. At the model's own sampling temperature of 1 the same runs read
+49.0 against 45.8.
+
 <sub>MacBook Air (M3): 10-core GPU; 8-core CPU (4 performance + 4
 efficiency); 100 GB/s unified-memory bandwidth; 24 GB RAM. MacBook Pro (M5
 Max): 40-core GPU; 18-core CPU (6 super + 12 performance); 614 GB/s
@@ -136,13 +151,7 @@ On iPhone, one run each on 2026-12-02, 64 decoded tokens:
 | 16e (A18, 8 GB) | Bonsai 2 4B | 120 tok/s | 24.5 tok/s, drafting |
 | 16e (A18, 8 GB) | Bonsai 2 9B | 65 tok/s | 12.1 tok/s |
 | 12 mini (A14, 4 GB) | Bonsai 2 2B | 146 tok/s | 27.7 tok/s |
-
-Bonsai 1.7B is no longer offered. It stays on a device that already has
-it, in practice the 3 GB iPhone SE. One run on 2026-11-21, on a hot phone:
-
-| iPhone | Model | Prefill pp512 | Decode |
-|---|---|--:|--:|
-| SE 2nd generation (A13, 3 GB) | Bonsai 1.7B | 12 tok/s | 6.3 tok/s |
+| SE 2nd generation (A13, 3 GB) | Bonsai 2 2B | 20 tok/s | 6.1 tok/s |
 
 To measure your own Mac, download the models in the app, build the tool as
 above, and paste this into Terminal. It takes about 8 minutes a model, and
@@ -313,7 +322,7 @@ The weights it downloads are not part of this repo and keep their own terms:
 
 | part | source | licence |
 |---|---|---|
-| chat models | Google DeepMind, Qwen, PrismML, see Settings, About | Apache-2.0 |
+| chat models | Google DeepMind, Qwen, PrismML, Thinking Machines Lab, see Settings, About | Apache-2.0 |
 | the reading voice | [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) by Supertone Inc. | BigScience Open RAIL-M |
 | the memory encoder | [bekko-embedding-v1-a25m](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m) by Yuichi Tateno | MIT |
 | everything in this repo | this repo | MIT |

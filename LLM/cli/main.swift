@@ -110,6 +110,9 @@ if isModelFile(arg1), rawArgs.contains("--kld")
 if args.flag("--puzzle-rescore") { runPuzzleRescore(args) }
 if args.flag("--puzzle-gate") { await runPuzzleGate(args) }
 if args.flag("--recall-bench") { await runRecallBench(args) }
+if isModelFile(arg1), InklingGate.isModel(arg1) {
+    try await runInkling(arg1, args)
+}
 if isModelFile(arg1) { try await runGgufMain() }
 
 err("\(arg1): not a .ggxf -- this build runs GGUF models only\n")

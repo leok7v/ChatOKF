@@ -81,7 +81,7 @@ enum GQ {
              .iq2_xxs, .iq2_xs, .iq3_xxs, .iq1_s, .iq3_s, .iq2_s,
              .iq4_xs, .iq1_m: out = Blocks.superBlock
         case .q2_0, .ptq1_0: out = 128
-        case .q2_64: out = 64
+        case .q2_64, .nvfp4: out = 64
         default: out = 32
         }
         return out
@@ -96,6 +96,10 @@ enum GQ {
         case .ptq1_0:
             rowParallel(w, x: x, out: &out) { p, xp, k in
                 PTQ1_0.blockDot(p, xp, k)
+            }
+        case .nvfp4:
+            rowParallel(w, x: x, out: &out) { p, xp, k in
+                NVFP4.blockDot(p, xp, k)
             }
         case .q4_0:
             rowParallel(w, x: x, out: &out) { p, xp, k in
@@ -356,6 +360,9 @@ enum GQ {
         case .q8_0:
             Q8_0.dequant(base + from / Q8_0.qk * Q8_0.blockBytes,
                          count: count, into: o)
+        case .nvfp4:
+            NVFP4.dequant(base + from / NVFP4.qk * NVFP4.blockBytes,
+                          count: count, into: o)
         default:
             superBlockGather(t, base, from: from, count: count, into: o)
         }

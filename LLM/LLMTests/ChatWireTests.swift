@@ -35,6 +35,129 @@ final class ChatWireTests: XCTestCase {
         + "{% endfor %}"
         + "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
 
+    private func fixture(_ name: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+        return try String(
+            contentsOf: root.appendingPathComponent(
+                "fixtures/\(name)-chat-template.jinja"),
+            encoding: .utf8)
+    }
+
+    func testQwen4TemplateRendersAsItsEncoderDoes() throws {
+        let call = AgentToolCall(name: "clock", arguments: [
+            ToolArg(name: "zone", value: "UTC")])
+        let msgs = [
+            AgentMessage(role: "system", content: "S"),
+            AgentMessage(role: "user", content: "U"),
+            AgentMessage(role: "assistant", content: " A ", reasoning: " R "),
+            AgentMessage(role: "user", content: "V"),
+            AgentMessage(role: "assistant", content: "", toolCalls: [call]),
+            AgentMessage(role: "tool", content: "12:00", name: "clock"),
+            AgentMessage(role: "assistant", content: "B")]
+        let head = "<|im_start|>system\nS<|im_end|>\n"
+            + "<|im_start|>user\nU<|im_end|>\n"
+            + "<|im_start|>assistant\n<think>R</think>A<|im_end|>\n"
+            + "<|im_start|>user\nV<|im_end|>\n"
+            + "<|im_start|>assistant\n<think></think><tool_call>\n"
+            + "<function=clock>\n<parameter=zone>\nUTC\n</parameter>\n"
+            + "</function>\n</tool_call><|im_end|>\n"
+            + "<|im_start|>tool\n12:00\n<|im_end|>\n"
+            + "<|im_start|>assistant\n<think></think>B<|im_end|>\n"
+            + "<|im_start|>assistant\n<think>"
+        let effort = "<|im_start|>system\nReasoning effort is set to "
+        let t = try fixture("qwen4")
+        let low = try renderPrompt(
+            template: t, messages: msgs, tools: [],
+            addGenerationPrompt: true, enableThinking: true,
+            reasoningEffort: "low")
+        XCTAssertEqual(low, effort + "low.<|im_end|>\n" + head)
+        let off = try renderPrompt(
+            template: t, messages: msgs, tools: [],
+            addGenerationPrompt: true, enableThinking: false)
+        XCTAssertEqual(off, effort + "off.<|im_end|>\n" + head + "</think>")
+        XCTAssertThrowsError(try renderPrompt(
+            template: t, messages: msgs, tools: [],
+            addGenerationPrompt: true, enableThinking: true,
+            reasoningEffort: "medium"))
+    }
+
+    func testQwen35WireStaysAsItWas() throws {
+        let w = ChatWire.derive(try fixture("qwen35"))
+        XCTAssertEqual(w.reasoningOpen, "<think>")
+        XCTAssertEqual(w.reasoningClose, "</think>")
+        XCTAssertEqual(w.toolCallOpen, "<tool_call>")
+        XCTAssertEqual(w.toolCallClose, "</tool_call>")
+        XCTAssertEqual(w.turnOpen, "<|im_start|>user\n")
+        XCTAssertEqual(w.turnClose, "<|im_end|>\n")
+        XCTAssertFalse(w.derivedReasoning)
+        XCTAssertFalse(w.segmented)
+        XCTAssertFalse(w.nameLeads)
+    }
+
+    func testGemmaWireStaysAsItWas() throws {
+        let w = ChatWire.derive(try gemmaTemplate())
+        XCTAssertEqual(w.turnOpen, "<|turn>user\n")
+        XCTAssertEqual(w.turnClose, "<turn|>\n")
+        XCTAssertFalse(w.segmented)
+        XCTAssertFalse(w.nameLeads)
+    }
+
+    func testDerivesQwen4Wire() throws {
+        let t = try fixture("qwen4")
+        let w = ChatWire.derive(t)
+        XCTAssertEqual(w.reasoningOpen, "<think>")
+        XCTAssertEqual(w.reasoningClose, "</think>")
+        XCTAssertEqual(w.toolCallOpen, "<tool_call>")
+        XCTAssertEqual(w.toolCallClose, "</tool_call>")
+        XCTAssertEqual(w.turnOpen, "<|im_start|>user\n")
+        XCTAssertEqual(w.turnClose, "<|im_end|>\n")
+        XCTAssertFalse(w.derivedReasoning)
+        XCTAssertFalse(w.segmented)
+        XCTAssertFalse(w.nameLeads)
+        XCTAssertTrue(w.reasons(template: t))
+        XCTAssertTrue(w.startsInReasoning(
+            genPrompt: "<|im_start|>assistant\n<think>", enabled: true))
+        XCTAssertFalse(w.startsInReasoning(
+            genPrompt: "<|im_start|>assistant\n<think></think>",
+            enabled: true))
+        XCTAssertEqual(templateEffortLevels(t), ["low", "high", "xhigh"])
+    }
+
+    func testDerivesInklingWire() throws {
+        let t = try fixture("inkling2")
+        let w = ChatWire.derive(t)
+        XCTAssertEqual(w.header, "<|message_model|>")
+        XCTAssertEqual(w.reasoningOpen, "<|content_thinking|>")
+        XCTAssertEqual(w.reasoningClose, "<|end_message|>")
+        XCTAssertEqual(w.answerOpen, "<|content_text|>")
+        XCTAssertEqual(w.answerClose, "<|end_message|>")
+        XCTAssertEqual(w.toolCallOpen, "<|content_invoke_tool_json|>")
+        XCTAssertEqual(w.toolCallClose, "<|end_message|>")
+        XCTAssertTrue(w.nameLeads)
+        XCTAssertEqual(w.turnOpen, "<|message_user|><|content_text|>")
+        XCTAssertEqual(w.turnClose, "<|end_message|>")
+        XCTAssertTrue(w.derivedReasoning)
+        XCTAssertTrue(w.segmented)
+        XCTAssertTrue(w.reasons(template: t))
+        XCTAssertEqual(templateEffortLevels(t),
+                       ["low", "medium", "high", "xhigh"])
+    }
+
+    func testMarkersThatAreAlwaysWrittenAreFound() {
+        let t = "{% for m in messages %}<|s|>{{ m.role }}\n"
+            + "{% if m.role == 'assistant' %}<muse>"
+            + "{{ m.reasoning_content }}</muse>{% endif %}"
+            + "{{ m.content }}<|e|>\n{% endfor %}"
+            + "{% if add_generation_prompt %}<|s|>assistant\n<muse>"
+            + "{% endif %}"
+        let w = ChatWire.derive(t)
+        XCTAssertEqual(w.reasoningOpen, "<muse>")
+        XCTAssertEqual(w.reasoningClose, "</muse>")
+        XCTAssertFalse(w.derivedReasoning)
+        XCTAssertTrue(w.reasons(template: t))
+    }
+
     func testDerivesQwenWire() {
         let w = ChatWire.derive(qwenish)
         XCTAssertEqual(w.reasoningOpen, "<think>")
@@ -44,6 +167,8 @@ final class ChatWireTests: XCTestCase {
         XCTAssertEqual(w.turnOpen, "<|im_start|>user\n")
         XCTAssertEqual(w.turnClose, "<|im_end|>\n")
         XCTAssertTrue(w.derivedReasoning)
+        XCTAssertFalse(w.segmented)
+        XCTAssertFalse(w.nameLeads)
     }
 
     func testDerivesGemmaWire() throws {

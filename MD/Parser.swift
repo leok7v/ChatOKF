@@ -132,6 +132,8 @@ extension Markdown {
                 out.append((start, consumeIndentedCode(lines, &i)))
             } else if isFence(line) {
                 grow(consumeFenced(lines, &i), at: start)
+            } else if isPageStart(line) {
+                out.append((start, consumePage(lines, &i)))
             } else if isMathFence(line) {
                 for math in consumeMath(&lines, &i) {
                     out.append((start, math))
@@ -863,6 +865,29 @@ extension Markdown {
         return .code(language: nil, text: body.joined(separator: "\n"))
     }
 
+    static func isPageStart(_ s: String) -> Bool {
+        var result = false
+        let t = s.trimmedLeading()
+        if leadingSpaces(s) < 4, t.hasPrefix("<") {
+            let head = t.prefix(14).lowercased()
+            result = head.hasPrefix("<!doctype html") ||
+                     head.hasPrefix("<html>") || head.hasPrefix("<html ")
+        }
+        return result
+    }
+
+    static func consumePage(_ lines: [String], _ i: inout Int) -> Block {
+        let end = lines[i...].firstIndex { line in
+            line.range(of: "</html>", options: .caseInsensitive) != nil
+        } ?? lines.count - 1
+        var body = Array(lines[i...end])
+        i = end + 1
+        while let last = body.last, last.trimmedOuter().isEmpty {
+            body.removeLast()
+        }
+        return .code(language: "html", text: body.joined(separator: "\n"))
+    }
+
     static func isQuoteStart(_ s: String) -> Bool {
         leadingSpaces(s) <= 3 && s.trimmedLeading().hasPrefix(">")
     }
@@ -1317,7 +1342,7 @@ extension Markdown {
                 isMathFence(line) ||
                 isTableStart(lines, i) || isQuoteStart(line) ||
                 listInterrupts(line) || imageBlock(line) != nil ||
-                isCommentStart(line))
+                isCommentStart(line) || isPageStart(line))
     }
 
     static func bracketDisplay(_ lines: [String], _ i: Int)
