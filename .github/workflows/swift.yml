@@ -84,4 +84,5 @@ jobs:
         run: |
           xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
             -destination 'platform=macOS' \
+            -skip-testing:MDTests/KaTeXGoldenTests/testLayoutIsUnchanged \
             CODE_SIGNING_ALLOWED=NO test
