@@ -128,14 +128,15 @@ struct DebugView: View {
             HStack(spacing: 4) {
                 Image(systemName: copied == path
                       ? "checkmark" : "doc.on.doc")
-                Text("\(label): \(DebugView.folder(path)) "
-                     + "(\(sizes[path] ?? ""))")
+                Text(Words.say("%@: %@ (%@)", Words.say(label),
+                               DebugView.folder(path), sizes[path] ?? ""))
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .help("Copy the \(label.lowercased()) log to the clipboard")
+        .help(Words.say("Copy the " + label.lowercased()
+                        + " log to the clipboard"))
     }
 
     private func copyLog(_ path: String) {

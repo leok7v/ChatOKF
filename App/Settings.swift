@@ -22,6 +22,8 @@ struct SettingsView: View {
     @State private var gateRevision = 0
     @State private var searchRevision = 0
     @State private var path: [Category] = []
+    @State private var useEnglish = UserDefaults.standard
+        .stringArray(forKey: "AppleLanguages") == ["en"]
 
     private var notch: Int { draftZoom ?? model.textZoom }
     private var draftScale: CGFloat { 1 + CGFloat(notch) / 10 }
@@ -43,6 +45,7 @@ struct SettingsView: View {
         case diagnostics = "Diagnostics"
         case about = "About"
         var id: String { rawValue }
+        var label: String { Words.say(rawValue) }
         var symbol: String {
             switch self {
             case .system: return "text.bubble"
@@ -72,8 +75,8 @@ struct SettingsView: View {
             Button("Proceed", role: .destructive) { model.factoryReset() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Deletes every model, every conversation and the trash, "
-               + "and all settings, then quits.")
+            Text(Words.say("Deletes every model, every conversation and "
+               + "the trash, and all settings, then quits."))
         }
         .alert("Clear all conversations?", isPresented: $confirmClear) {
             Button("Clear", role: .destructive) {
@@ -98,10 +101,10 @@ struct SettingsView: View {
             }
             Button("Not Now", role: .cancel) { }
         } message: {
-            Text("Keeps each conversation ready to continue, up to a "
-               + "hundred megabytes for a long one.\n\nA preview of a Pro "
-               + "feature: it may change or go away, and what it keeps may "
-               + "not carry over. Your conversations are not affected.")
+            Text(Words.say("Keeps each conversation ready to continue, up "
+               + "to a hundred megabytes for a long one.\n\nA preview of a "
+               + "Pro feature: it may change or go away, and what it keeps "
+               + "may not carry over. Your conversations are not affected."))
         }
         .alert("Empty the trash?", isPresented: $confirmEmpty) {
             Button("Empty", role: .destructive) { model.emptyTrash() }
@@ -120,8 +123,9 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) { deleteKept = nil }
         } message: {
-            Text("Moves the conversation to the trash for 30 days and "
-               + "frees \(SettingsView.bytes(deleteKept?.bytes ?? 0)) now.")
+            Text(Words.say("Moves the conversation to the trash for 30 "
+                           + "days and frees %@ now.",
+                           SettingsView.bytes(deleteKept?.bytes ?? 0)))
         }
     }
 
@@ -130,14 +134,14 @@ struct SettingsView: View {
             List {
                 ForEach(categories) { item in
                     NavigationLink(value: item) {
-                        Label(item.rawValue, systemImage: item.symbol)
+                        Label(item.label, systemImage: item.symbol)
                     }
                 }
             }
             .navigationDestination(for: Category.self) { item in
                 let direct = model.settingsDirect && item == .models
                 paneScroll(item)
-                    .navigationTitle(item.rawValue)
+                    .navigationTitle(item.label)
                     .navigationBarBackButtonHidden(direct)
                     .toolbar { if direct { DoneToolbar(action: dismiss) } }
             }
@@ -207,7 +211,7 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: item.symbol).frame(width: railIcon)
-                Text(item.rawValue)
+                Text(item.label)
                 Spacer()
             }
             .padding(.horizontal, 10)
@@ -265,7 +269,7 @@ struct SettingsView: View {
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text)
+        Text(Words.say(text))
             .appFont(.callout)
             .bold()
             .foregroundStyle(.secondary)
@@ -276,8 +280,9 @@ struct SettingsView: View {
     private func row<Control: View>(
         _ label: String, _ detail: String? = nil,
         @ViewBuilder control: () -> Control) -> some View {
-        rowLayout(label, detail.flatMap { d in d.isEmpty ? nil : Text(d) },
-                  control: control)
+        rowLayout(label, detail.flatMap { d in
+                      d.isEmpty ? nil : Text(Words.say(d))
+                  }, control: control)
     }
 
     private func rowLayout<Control: View>(
@@ -285,7 +290,7 @@ struct SettingsView: View {
         @ViewBuilder control: () -> Control) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 12) {
-                Text(label)
+                Text(Words.say(label))
                 Spacer(minLength: 12)
                 control()
             }
@@ -300,7 +305,7 @@ struct SettingsView: View {
         _ label: String?, _ detail: String? = nil,
         @ViewBuilder control: () -> Control) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let label { Text(label) }
+            if let label { Text(Words.say(label)) }
             control()
             if let detail, !detail.isEmpty { explain(detail) }
         }
@@ -321,13 +326,15 @@ struct SettingsView: View {
     static let paneScheme = "chatokf-settings"
 
     private var webAccessDetail: AttributedString {
-        var link = AttributedString("Privacy")
+        var link = AttributedString(Category.privacy.label)
         link.link = URL(string: SettingsView.paneScheme + ":privacy")
         link.swiftUI.foregroundColor = .accentColor
-        return AttributedString("Search, Wikipedia, pages, headlines and "
-                                + "weather. What is searched for leaves this "
-                                + "device. See ")
-            + link + AttributedString(" for details.")
+        let parts = Words.say("Search, Wikipedia, pages, headlines and "
+                              + "weather. What is searched for leaves this "
+                              + "device. See %@ for details.")
+            .components(separatedBy: "%@")
+        return AttributedString(parts.first ?? "")
+            + link + AttributedString(parts.count > 1 ? parts[1] : "")
     }
 
     private var webAccessRow: some View {
@@ -425,7 +432,7 @@ struct SettingsView: View {
             if let link = item.link {
                 Link(item.source, destination: link).appFont(.caption)
             }
-            explain(item.changed)
+            explained(Text(item.changed))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -515,7 +522,7 @@ struct SettingsView: View {
                     .foregroundStyle(picked ? Color.accentColor : .secondary)
                 Text(v.name)
                     .frame(minWidth: 64, alignment: .leading)
-                Text(v.detail)
+                Text(Words.say(v.detail))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -533,7 +540,7 @@ struct SettingsView: View {
     private func aboutRow(_ label: String, _ hint: String,
                           _ text: Binding<String>) -> some View {
         row(label) {
-            TextField(hint, text: text)
+            TextField(Words.say(hint), text: text)
                 .textFieldStyle(.plain)
                 .multilineTextAlignment(.trailing)
                 .autocorrectionDisabled()
@@ -614,13 +621,14 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) { deleteName = nil }
         } message: {
-            Text((deleteName == model.modelName
-                  ? "Ends this chat and starts a new one with "
-                    + Models.display(model.selectedModel, among: listed)
-                    + ". "
-                  : "")
-                 + "Frees the space it uses; you can download it again "
-                 + "later.")
+            Text(deleteName == model.modelName
+                 ? Words.say("Ends this chat and starts a new one with %@. "
+                             + "Frees the space it uses; you can download "
+                             + "it again later.",
+                             Models.display(model.selectedModel,
+                                            among: listed))
+                 : Words.say("Frees the space it uses; you can download it "
+                             + "again later."))
         }
     }
 
@@ -646,9 +654,9 @@ struct SettingsView: View {
             cardControl(name, running: running)
         }
         .onTapGesture { model.choose(name) }
-        .help(usable ? (name == model.modelName
-                        ? "Click to stay with this model."
-                        : "Click to use. Starts a new chat.") : "")
+        .help(usable ? Words.say(name == model.modelName
+                                 ? "Click to stay with this model."
+                                 : "Click to use. Starts a new chat.") : "")
         .accessibilityAddTraits(usable ? .isButton : [])
     }
 
@@ -691,11 +699,12 @@ struct SettingsView: View {
 
     private var imageRows: some View {
         wideRow("Images",
-                "How closely a picture is looked at"
-                + (model.pictureSeconds.map { s in
-                    ", " + ChatModel.lookCost(s) + " a picture"
-                } ?? "")
-                + ". Larger sees more and takes longer.") {
+                model.pictureSeconds.map { s in
+                    Words.say("How closely a picture is looked at, %@ a "
+                              + "picture. Larger sees more and takes "
+                              + "longer.", ChatModel.lookCost(s))
+                } ?? "How closely a picture is looked at. Larger sees "
+                    + "more and takes longer.") {
             Picker("Image detail", selection: $model.imageBudget) {
                 ForEach(ChatModel.ImageBudget.allCases) { size in
                     Text(size.rawValue).tag(size)
@@ -709,12 +718,13 @@ struct SettingsView: View {
     private var documentRows: some View {
         wideRow("Documents",
                 model.docBudget == .UL
-                ? "As much of an attached document as the model holds, "
-                    + "about \(model.docBudgetPages) pages. The chat shows "
-                    + "the progress, and Stop answers from what was read."
-                : "How much of an attached document is read, about "
-                    + "\(model.docBudgetPages) pages. The rest is left out "
-                    + "and the chat says so.") {
+                ? Words.say("As much of an attached document as the model "
+                    + "holds, about %lld pages. The chat shows the "
+                    + "progress, and Stop answers from what was read.",
+                    model.docBudgetPages)
+                : Words.say("How much of an attached document is read, "
+                    + "about %lld pages. The rest is left out and the chat "
+                    + "says so.", model.docBudgetPages)) {
             Picker("Document size", selection: $model.docBudget) {
                 ForEach(ChatModel.DocBudget.offered) { size in
                     Text(size.rawValue).tag(size)
@@ -844,8 +854,8 @@ struct SettingsView: View {
             ))
             hairline
             wideRow("Budget",
-                    "About \(Int(model.thinkBudget.seconds)) seconds of "
-                    + "thinking.") {
+                    Words.say("About %lld seconds of thinking.",
+                              Int(model.thinkBudget.seconds))) {
                 Picker("Thinking budget", selection: $model.thinkBudget) {
                     ForEach(ChatModel.ThinkBudget.allCases) { size in
                         Text(size.rawValue).tag(size)
@@ -902,11 +912,11 @@ struct SettingsView: View {
                         + "not name a city.",
                     "https://ipinfo.io/privacy-policy")
                 hairline
-                destination("Open-Meteo and weather.gov",
+                destination(Words.say("Open-Meteo and weather.gov"),
                     "The place of the forecast.",
                     "https://open-meteo.com/en/terms")
                 hairline
-                destination("Pages you ask it to read",
+                destination(Words.say("Pages you ask it to read"),
                     "The address of the page.", "")
                 hairline
                 destination("Hugging Face",
@@ -934,7 +944,7 @@ struct SettingsView: View {
             explain(provider.detail)
             HStack(spacing: 14) {
                 policyLink(provider.home, provider.home)
-                policyLink("Privacy policy", provider.privacy)
+                policyLink(Words.say("Privacy policy"), provider.privacy)
             }
         }
         .padding(.horizontal, 14)
@@ -947,7 +957,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name)
             explain(what)
-            policyLink("Privacy policy", policy)
+            policyLink(Words.say("Privacy policy"), policy)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -976,6 +986,10 @@ struct SettingsView: View {
                 if unlocked || model.resumable {
                     hairline
                     resumableRow
+                }
+                if englishOffered {
+                    hairline
+                    englishRow
                 }
             }
             if model.memoriesSupported, !model.memoryList.isEmpty {
@@ -1040,10 +1054,34 @@ struct SettingsView: View {
         ))
     }
 
+    private var englishOffered: Bool {
+        useEnglish
+            || !(Locale.preferredLanguages.first ?? "en").hasPrefix("en")
+    }
+
+    private var englishRow: some View {
+        switchRow("Use English",
+                  "Takes effect the next time the app starts.",
+                  Binding(
+            get: { useEnglish },
+            set: { on in
+                useEnglish = on
+                if on {
+                    UserDefaults.standard.set(["en"],
+                                              forKey: "AppleLanguages")
+                } else {
+                    UserDefaults.standard.removeObject(
+                        forKey: "AppleLanguages")
+                }
+            }
+        ))
+    }
+
     enum StorageSort: String, CaseIterable, Identifiable {
         case size = "Size"
         case age = "Age"
         var id: String { rawValue }
+        var label: String { Words.say(rawValue) }
     }
 
     struct KeptRow: Identifiable {
@@ -1110,7 +1148,7 @@ struct SettingsView: View {
                     Spacer()
                     Picker("Sort", selection: $storageSort) {
                         ForEach(StorageSort.allCases) { sort in
-                            Text(sort.rawValue).tag(sort)
+                            Text(sort.label).tag(sort)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -1201,7 +1239,7 @@ struct SettingsView: View {
                 set: { level in model.setReasoningEffort(level) }
             )) {
                 ForEach(ChatModel.ReasoningEffort.allCases) { level in
-                    Text(level.rawValue).tag(level)
+                    Text(level.label).tag(level)
                 }
             }
             .pickerStyle(.segmented)
@@ -1244,12 +1282,12 @@ struct SettingsView: View {
     @ViewBuilder
     private func title(_ text: String) -> some View {
         if !isOS {
-            Text(text).appFont(.title3).bold()
+            Text(Words.say(text)).appFont(.title3).bold()
         }
     }
 
     private func explain(_ text: String) -> some View {
-        explained(Text(text))
+        explained(Text(Words.say(text)))
     }
 
     private func explained(_ text: Text) -> some View {

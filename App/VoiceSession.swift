@@ -14,9 +14,9 @@ import TTS
 
         var label: String {
             switch self {
-            case .off: return "Off"
-            case .replies: return "Replies"
-            case .everything: return "Everything"
+            case .off: return Words.say("Off")
+            case .replies: return Words.say("Replies")
+            case .everything: return Words.say("Everything")
             }
         }
     }
@@ -153,7 +153,8 @@ import TTS
             pack = landed ? .ready : .missing
             if landed, let wanted { mode = wanted }
             if !landed, !Task.isCancelled {
-                fetchFailure = failure ?? "download failed, try again"
+                fetchFailure = Words.say(
+                    failure ?? "download failed, try again")
             }
             wanted = nil
             fetchTask = nil
@@ -402,7 +403,9 @@ enum SpokenCue {
 
     enum Kind { case thinking, consulting, looking, watching, reading }
 
-    static let preview = "This is how I will read your replies."
+    static var preview: String {
+        Words.say("This is how I will read your replies.")
+    }
 
     private static let thinking = [
         "Let me think about that.",
@@ -445,7 +448,7 @@ enum SpokenCue {
     ]
 
     @MainActor static func forTool(_ name: String) -> String {
-        byTool[name] ?? phrase(.consulting)
+        byTool[name].map { pick in Words.say(pick) } ?? phrase(.consulting)
     }
 
     nonisolated(unsafe) private static var turn = 0
@@ -461,7 +464,7 @@ enum SpokenCue {
         }
         let pick = list[turn % list.count]
         turn += 1
-        return pick
+        return Words.say(pick)
     }
 
 }

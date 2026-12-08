@@ -33,7 +33,7 @@ struct FirstRunView: View {
         case .voice: out = "Text to speech, so it can read replies aloud"
         case .hearing: out = "Speech to text, so you can talk to it"
         }
-        return out
+        return Words.say(out)
     }
 
     private var helpers: some View {
@@ -59,8 +59,8 @@ struct FirstRunView: View {
                     Divider()
                 }
             }
-            Text("Everything runs on this device. What you say or type "
-               + "stays on it.")
+            Text(Words.say("Everything runs on this device. What you say "
+                           + "or type stays on it."))
                 .appFont(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -111,10 +111,11 @@ struct FirstRunView: View {
     private var live: String { model.modelName }
 
     private var progressNote: String {
-        var out = model.packNote ?? "Preparing the download\u{2026}"
+        var out = model.packNote ?? Words.say("Preparing the download\u{2026}")
         if model.downloadTotal > 0 {
-            out = model.downloadCounter
-                + (model.downloadETA.map { eta in ", " + eta } ?? "")
+            out = model.downloadETA.map { eta in
+                Words.say("%@, %@", model.downloadCounter, eta)
+            } ?? model.downloadCounter
         }
         return out
     }
@@ -159,8 +160,9 @@ struct FirstRunView: View {
                 .keyboardShortcut(.cancelAction)
         } else {
             Button(model.downloading
-                   ? "Stopping\u{2026}"
-                   : "Download " + Models.display(picked, among: offered)) {
+                   ? Words.say("Stopping\u{2026}")
+                   : Words.say("Download %@",
+                               Models.display(picked, among: offered))) {
                 model.beginFirst(picked)
             }
             .buttonStyle(.borderedProminent)

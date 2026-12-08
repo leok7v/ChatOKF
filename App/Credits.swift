@@ -8,6 +8,15 @@ struct Credit: Identifiable {
     let changed: String
     var id: String { name }
     var link: URL? { URL(string: source) }
+
+    init(name: String, author: String, terms: String, source: String,
+         changed: String) {
+        self.name = name
+        self.author = Words.say(author)
+        self.terms = Words.say(terms)
+        self.source = source
+        self.changed = Words.say(changed)
+    }
 }
 
 enum Credits {

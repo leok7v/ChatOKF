@@ -34,7 +34,8 @@ extension ChatModel {
                     if case .needsModel(let name) = plan,
                        let kin = ChatModel.onDiskKin(name) {
                         resumeAfterLoad = id
-                        flashNote("Switching to \(Models.display(kin))")
+                        flashNote(shown: Words.say("Switching to %@",
+                                                   Models.display(kin)))
                         switchModel(kin)
                     } else {
                         show(restored, as: id)
@@ -83,7 +84,7 @@ extension ChatModel {
         switch plan {
         case .parked, .replay: live = true
         case .needsModel(let name): offerDownload(name, for: id)
-        case .readOnly(let why): noteReadOnly(why)
+        case .readOnly(let why): noteReadOnly(Words.say(why))
         }
         if leaving != nil || live {
             genSerial += 1
@@ -101,9 +102,9 @@ extension ChatModel {
     }
 
     private func noteReadOnly(_ why: String) {
-        let note = "read only, " + why
+        let note = Words.say("read only, %@", why)
         savedLabel += savedLabel.isEmpty ? note : "  " + note
-        flashNote("Read only, " + why)
+        flashNote(shown: Words.say("Read only, %@", why))
     }
 
     private func offerDownload(_ name: String, for id: UUID) {
@@ -111,7 +112,7 @@ extension ChatModel {
             resumeAfterLoad = id
             resumeAsk = name
         } else {
-            noteReadOnly("it needs " + Models.display(name))
+            noteReadOnly(Words.say("it needs %@", Models.display(name)))
         }
     }
 
@@ -141,7 +142,7 @@ extension ChatModel {
         } else if case .replay(let turns) = plan {
             await replay(id, turns)
         } else {
-            noteReadOnly("could not resume")
+            noteReadOnly(Words.say("could not resume"))
         }
     }
 
@@ -149,7 +150,9 @@ extension ChatModel {
         ConversationStore.shared.list.first { convo in convo.id == id }?.title
     }
 
-    static let resumingNotice = "Resuming the conversation"
+    static var resumingNotice: String {
+        Words.say("Resuming the conversation")
+    }
 
     private func replay(_ id: UUID, _ turns: [PlannedTurn]) async {
         replaying = true
@@ -166,7 +169,7 @@ extension ChatModel {
                 readOnly = false
                 statsLabel = savedLabel
             } else if !Task.isCancelled {
-                noteReadOnly("could not resume")
+                noteReadOnly(Words.say("could not resume"))
             }
         }
     }

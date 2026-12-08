@@ -133,10 +133,11 @@ struct ContentView: View {
                 Button("Download") { model.downloadForResume() }
                 Button("Read Only", role: .cancel) { model.resumeAsk = nil }
             } message: {
-                Text("The pictures or speech in this conversation were kept "
-                   + "for \(Models.display(model.resumeAsk ?? "")), which is "
-                   + "not on this device. Download it to continue the "
-                   + "conversation, or read it as it is.")
+                Text(Words.say("The pictures or speech in this conversation "
+                               + "were kept for %@, which is not on this "
+                               + "device. Download it to continue the "
+                               + "conversation, or read it as it is.",
+                               Models.display(model.resumeAsk ?? "")))
             }
     }
 
@@ -234,7 +235,7 @@ struct ContentView: View {
         Button(action: newChatOrReveal) {
             Image(systemName: "square.and.pencil")
         }
-        .help("New chat")
+        .tip("New chat")
         .disabled(model.locked)
         .simultaneousGesture(revealHidden, including: isOS ? .all : .none)
     }
@@ -255,7 +256,7 @@ struct ContentView: View {
                     Button { actionsExpanded = false } label: {
                         Image(systemName: "chevron.right.2")
                     }
-                    .help("Hide actions")
+                    .tip("Hide actions")
                     TranscriptActions(
                         messages: model.messages,
                         title: model.transcriptTitle,
@@ -268,7 +269,7 @@ struct ContentView: View {
                     Button { actionsExpanded = true } label: {
                         Image(systemName: "chevron.left.2")
                     }
-                    .help("More actions")
+                    .tip("More actions")
                 }
             }
             newChatButton
@@ -546,9 +547,11 @@ struct ContentView: View {
             }
             if let est = model.estimatedMinutes(name) {
                 Text(est.optimize > 0
-                     ? "Estimated ~\(est.download) min download\n"
-                       + "~\(est.optimize) min optimize"
-                     : "Estimated ~\(est.download) min download")
+                     ? Words.say("Estimated ~%lld min download\n"
+                                 + "~%lld min optimize",
+                                 est.download, est.optimize)
+                     : Words.say("Estimated ~%lld min download",
+                                 est.download))
                     .appFont(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -575,8 +578,8 @@ struct ContentView: View {
     private var helpers: some View {
         VStack(spacing: 4) {
             ForEach(model.sidecarsMissing, id: \.self) { pack in
-                detailed(pack.label + ": " + pack.sizeText, .callout,
-                         pack.page)
+                detailed(Words.say("%@: %@", pack.label, pack.sizeText),
+                         .callout, pack.page)
             }
         }
     }
@@ -611,9 +614,11 @@ struct ContentView: View {
                 name: pack.label.prefix(1).uppercased()
                     + pack.label.dropFirst(),
                 fraction: model.packFraction,
-                counter: ByteCountFormatter.string(fromByteCount: done,
-                                                   countStyle: .file)
-                    + " of " + pack.sizeText)
+                counter: Words.say("%@ of %@",
+                                   ByteCountFormatter.string(
+                                       fromByteCount: done,
+                                       countStyle: .file),
+                                   pack.sizeText))
         }
         return out
     }
@@ -705,10 +710,10 @@ struct ContentView: View {
             Text("This device cannot run ChatOKF.")
                 .appFont(.title3)
                 .bold()
-            Text("The models need the SIMD-group operations Apple's graphics "
-               + "chips gained with the A13. ChatOKF runs on an iPhone or "
-               + "iPad with an A13 chip or later, and on any Apple silicon "
-               + "Mac.")
+            Text(Words.say("The models need the SIMD-group operations "
+                           + "Apple's graphics chips gained with the A13. "
+                           + "ChatOKF runs on an iPhone or iPad with an A13 "
+                           + "chip or later, and on any Apple silicon Mac."))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             Text(MetalContext.deviceSummary)
@@ -737,9 +742,10 @@ struct ContentView: View {
 
     private var failureReport: some View {
         VStack(spacing: 10) {
-            Text("It failed again. Copy the details and email them to "
-               + ChatModel.reportMail + ", or open an issue; they name "
-               + "the device, the model and the error, nothing else.")
+            Text(Words.say("It failed again. Copy the details and email "
+                           + "them to %@, or open an issue; they name the "
+                           + "device, the model and the error, nothing "
+                           + "else.", ChatModel.reportMail))
                 .appFont(.callout)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -948,8 +954,8 @@ struct ContentView: View {
                         .foregroundStyle(Color.accentColor)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).appFont(.headline)
-                    Text(subtitle)
+                    Text(Words.say(title)).appFont(.headline)
+                    Text(Words.say(subtitle))
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1440,8 +1446,11 @@ struct ContentView: View {
 
     private func memoryNote(answered: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label((answered ? "Stopped" : "Not answered")
-                  + ": this conversation is using most of the memory.",
+            Label(Words.say(answered
+                            ? "Stopped: this conversation is using most "
+                                + "of the memory."
+                            : "Not answered: this conversation is using "
+                                + "most of the memory."),
                   systemImage: "exclamationmark.triangle.fill")
                 .appFont(.callout)
                 .foregroundStyle(.orange)
@@ -1457,8 +1466,8 @@ struct ContentView: View {
     }
 
     private var loopStopNote: some View {
-        Text("The model began repeating itself and was stopped before it "
-           + "reached an answer. Try rephrasing.")
+        Text(Words.say("The model began repeating itself and was stopped "
+                       + "before it reached an answer. Try rephrasing."))
             .appFont(.caption)
             .italic()
             .foregroundStyle(.secondary)
@@ -1671,7 +1680,7 @@ private struct ReasoningView: View {
                 if marqueeing {
                     ThinkingMarquee(text: text)
                 } else {
-                    Text(expanded ? ReasoningView.title : label)
+                    Text(Words.say(expanded ? ReasoningView.title : label))
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
@@ -1812,7 +1821,7 @@ private struct ToolCallStrip: View {
                 .appFont(.caption2)
                 .foregroundStyle(errored(round) ? Color.orange
                                                 : Color.secondary)
-            Text(round.label)
+            Text(Words.say(round.label))
                 .appFont(.caption)
             if !round.args.isEmpty {
                 Text(round.args)
@@ -1858,7 +1867,7 @@ private struct ToolRoundDetail: View {
                 Image(systemName: round.symbol)
                 Text(round.emitted).bold()
                 if !round.emitted.isEmpty && round.label != round.emitted {
-                    Text("-> \(round.label)")
+                    Text("-> \(Words.say(round.label))")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -1869,7 +1878,7 @@ private struct ToolRoundDetail: View {
                     .textSelection(.enabled)
             }
             ScrollView {
-                Text(round.result ?? "running")
+                Text(round.result ?? Words.say("running"))
                     .font(.system(size: size, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

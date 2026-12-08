@@ -26,7 +26,7 @@ struct ReadingView: View {
 
     private var header: some View {
         HStack {
-            Text(title.isEmpty ? "Transcript" : title)
+            Text(title.isEmpty ? Words.say("Transcript") : title)
                 .appFont(.headline)
                 .lineLimit(1)
             Spacer()

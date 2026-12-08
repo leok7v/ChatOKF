@@ -517,7 +517,8 @@ private final class CopyRunButton: NSButton {
         imagePosition = .imageOnly
         imageScaling = .scaleProportionallyDown
         contentTintColor = .secondaryLabelColor
-        toolTip = "Copy"
+        toolTip = Bundle.main.localizedString(forKey: "Copy", value: "Copy",
+                                             table: nil)
         setSymbol("doc.on.doc")
     }
 
@@ -527,7 +528,7 @@ private final class CopyRunButton: NSButton {
 
     private func setSymbol(_ name: String) {
         image = NSImage(systemSymbolName: name,
-                        accessibilityDescription: "Copy")
+                        accessibilityDescription: toolTip)
     }
 
     func flashDone() {

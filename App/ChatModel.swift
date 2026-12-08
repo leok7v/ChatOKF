@@ -57,7 +57,8 @@ import UniformTypeIdentifiers
     }
 
     func flashZoom(_ notch: Int) {
-        flashHUD("Zoom \(Int(ChatModel.zoomScale(notch) * 100))%")
+        flashHUD(shown: Words.say("Zoom %lld%%",
+                                  Int(ChatModel.zoomScale(notch) * 100)))
     }
 
     var canZoomIn: Bool { textZoom < ChatModel.zoomLimit }
@@ -160,8 +161,8 @@ import UniformTypeIdentifiers
     var speechLevel = 0.0
     var prefilling = false
     var consulting = false
-    var thinkLabel = "Thinking"
-    var footStatus = "Thinking"
+    var thinkLabel = Words.say("Thinking")
+    var footStatus = Words.say("Thinking")
     var eulaAccepted = UserDefaults.standard.bool(forKey: ChatModel.eulaKey)
     var accepted = UserDefaults.standard.bool(forKey: "disclaimerAccepted")
     private static func startModel() -> String {
@@ -212,7 +213,9 @@ import UniformTypeIdentifiers
     enum Sidecar: CaseIterable {
         case encoder, voice, hearing
 
-        var label: String {
+        var label: String { Words.say(english) }
+
+        var english: String {
             let out: String
             switch self {
             case .encoder: out = "memory encoder"
@@ -283,7 +286,8 @@ import UniformTypeIdentifiers
 
     var packNote: String? {
         packFetch.map { pack in
-            "Downloading \(pack.label), \(Int(packFraction * 100))%"
+            Words.say("Downloading %@, %lld%%", pack.label,
+                      Int(packFraction * 100))
         }
     }
 
@@ -338,7 +342,7 @@ import UniformTypeIdentifiers
             }
         }
         packFetch = nil
-        Diag.shared.report(.net, "[sidecar] \(pack.label): "
+        Diag.shared.report(.net, "[sidecar] \(pack.english): "
             + (failure ?? "landed"))
         adoptSidecars()
     }
@@ -395,9 +399,10 @@ import UniformTypeIdentifiers
     }
 
     var downloadCounter: String {
-        String(format: "%.1f of %.1f GB",
-               Double(downloadDone) / 1_000_000_000,
-               Double(downloadTotal) / 1_000_000_000)
+        Words.say("%@ of %@ GB",
+                  String(format: "%.1f", Double(downloadDone) / 1_000_000_000),
+                  String(format: "%.1f",
+                         Double(downloadTotal) / 1_000_000_000))
     }
 
     var canSend: Bool {
@@ -427,11 +432,13 @@ import UniformTypeIdentifiers
     }
 
     static func readCost(_ seconds: Double) -> String {
-        var out = "under a second to read"
+        var out = Words.say("under a second to read")
         if seconds >= 90 {
-            out = "about \(Int((seconds / 60).rounded())) minutes to read"
+            out = Words.say("about %lld minutes to read",
+                            Int((seconds / 60).rounded()))
         } else if seconds >= 1.5 {
-            out = "about \(Int(seconds.rounded())) seconds to read"
+            out = Words.say("about %lld seconds to read",
+                            Int(seconds.rounded()))
         }
         return out
     }
@@ -441,13 +448,14 @@ import UniformTypeIdentifiers
     }
 
     static func lookCost(_ seconds: Double) -> String {
-        var out = "under a second"
+        var out = Words.say("under a second")
         if seconds >= 90 {
-            out = "about \(Int((seconds / 60).rounded())) minutes"
+            out = Words.say("about %lld minutes",
+                            Int((seconds / 60).rounded()))
         } else if seconds >= 1.5 {
-            out = "about \(Int(seconds.rounded())) seconds"
+            out = Words.say("about %lld seconds", Int(seconds.rounded()))
         } else if seconds >= 1 {
-            out = "about a second"
+            out = Words.say("about a second")
         }
         return out
     }
@@ -460,8 +468,8 @@ import UniformTypeIdentifiers
         var result: String? = nil
         if total >= Self.warnTokens {
             let secs = Double(total) / prefillRate
-            result = "Large attachment, " + Self.readCost(secs)
-                + " before the answer starts."
+            result = Words.say("Large attachment, %@ before the answer "
+                               + "starts.", Self.readCost(secs))
         }
         return result
     }
@@ -522,7 +530,7 @@ import UniformTypeIdentifiers
         } else if canAttachImages {
             out = "Attach an image or document"
         }
-        return out
+        return Words.say(out)
     }
 
     var modelSupportsThinking: Bool { session.modelSupportsThinking }
@@ -656,6 +664,12 @@ import UniformTypeIdentifiers
 
     func flashHUD(_ text: String, prominent: Bool = false,
                   seconds: Double = 3) {
+        flashHUD(shown: Words.say(text), prominent: prominent,
+                 seconds: seconds)
+    }
+
+    func flashHUD(shown text: String, prominent: Bool = false,
+                  seconds: Double = 3) {
         hudTask?.cancel()
         hud = Flash(text: text, prominent: prominent)
         hudTask = Task { @MainActor in
@@ -675,6 +689,10 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     func flashNote(_ text: String, seconds: Double = 4) {
+        flashNote(shown: Words.say(text), seconds: seconds)
+    }
+
+    func flashNote(shown text: String, seconds: Double = 4) {
         noticeTask?.cancel()
         notice = text
         noticeTask = Task { @MainActor in
@@ -696,17 +714,22 @@ import UniformTypeIdentifiers
     var priming: Bool { session.priming }
 
     var primingNote: String {
-        let mode: String
+        let out: String
         if voiceMode {
-            mode = "voice mode"
+            out = Words.say("Reading the instructions once for voice mode"
+                            + "\u{2026}")
         } else if !thinkingActive {
-            mode = "quick answer mode"
+            out = Words.say("Reading the instructions once for quick answer "
+                            + "mode\u{2026}")
         } else if modelSupportsReasoningEffort {
-            mode = "reasoning effort " + reasoningEffort.rawValue.lowercased()
+            out = Words.say("Reading the instructions once for reasoning "
+                            + "effort %@\u{2026}",
+                            reasoningEffort.label.lowercased())
         } else {
-            mode = "thinking mode"
+            out = Words.say("Reading the instructions once for thinking mode"
+                            + "\u{2026}")
         }
-        return "Reading the instructions once for " + mode + "\u{2026}"
+        return out
     }
     @ObservationIgnored private var pendingAsk: UUID?
 
@@ -874,6 +897,7 @@ import UniformTypeIdentifiers
     enum ReasoningEffort: String, CaseIterable, Identifiable {
         case low = "Low", medium = "Medium", high = "High"
         var id: String { rawValue }
+        var label: String { Words.say(rawValue) }
         func wire(_ levels: [String]) -> String {
             effortSpelling(rawValue.lowercased(),
                            slot: Self.allCases.firstIndex(of: self) ?? 0,
@@ -904,9 +928,10 @@ import UniformTypeIdentifiers
                                       forKey: Self.effortKey(modelName))
             Session.wipePrecook()
             session.pushReasoningEffort(level.wire(session.effortLevels))
-            flashHUD(messages.isEmpty
-                     ? "Reasoning: \(level.rawValue)"
-                     : "Reasoning: \(level.rawValue), from the next chat")
+            flashHUD(shown: messages.isEmpty
+                     ? Words.say("Reasoning: %@", level.label)
+                     : Words.say("Reasoning: %@, from the next chat",
+                                 level.label))
         }
     }
 
@@ -1110,13 +1135,13 @@ import UniformTypeIdentifiers
                         await self.loadReady(name: name, path: path)
                     }
                 } else {
-                    loadError = Session.prepFailed
+                    loadError = Words.say(Session.prepFailed)
                 }
             } else if ModelCatalog.source(name) != nil {
                 downloadName = name
                 status = "download required"
             } else {
-                loadError = "Model \(name) is not available."
+                loadError = Words.say("Model %@ is not available.", name)
             }
         }
     }
@@ -1137,7 +1162,7 @@ import UniformTypeIdentifiers
         let error = await session.buildGguf(name: name, path: path)
         if let error {
             compiling = false
-            loadError = error
+            loadError = Words.say(error)
         } else {
             if let demo, !demo.system.isEmpty {
                 session.systemPrompt = demo.system
@@ -1342,7 +1367,7 @@ import UniformTypeIdentifiers
                 Double(samples.count) / Double(Transcriber.sampleRate),
                 said.count))
             if said.isEmpty {
-                flashNote("Nothing was heard in \(file)")
+                flashNote(shown: Words.say("Nothing was heard in %@", file))
             } else if canAttachAudio {
                 sendSpoken(said)
             } else {
@@ -1503,12 +1528,13 @@ import UniformTypeIdentifiers
                         name, in: Bundle.modelStore()) {
                         await self.loadReady(name: name, path: path)
                     } else {
-                        self.downloadFailure = "\(Models.display(name)): "
-                            + "download failed, check your connection"
+                        self.downloadFailure = Words.say(
+                            "%@: download failed, check your connection",
+                            Models.display(name))
                     }
                 } else if let failure, !Task.isCancelled {
-                    self.downloadFailure = "\(Models.display(name)): "
-                        + failure
+                    self.downloadFailure = Words.say(
+                        "%@: %@", Models.display(name), Words.say(failure))
                 }
             }
         }
@@ -1738,9 +1764,12 @@ import UniformTypeIdentifiers
                          _ cancelled: Bool) {
         if failure == nil, !cancelled {
             diskRevision += 1
-            flashNote(Models.display(name) + " is ready", seconds: 6)
+            flashNote(shown: Words.say("%@ is ready", Models.display(name)),
+                      seconds: 6)
         } else if let failure, !cancelled {
-            flashNote(Models.display(name) + ": " + failure, seconds: 8)
+            flashNote(shown: Words.say("%@: %@", Models.display(name),
+                                       Words.say(failure)),
+                      seconds: 8)
         } else if cancelled {
             Task { @MainActor in
                 await HubFetch.discard(
@@ -2082,7 +2111,9 @@ import UniformTypeIdentifiers
         if room {
             let name = uniqueName(serialName("Text"))
             let kept = ChatModel.keepText(text, name + ".txt")
-            if kept == nil { flashNote("Could not keep \(name)") }
+            if kept == nil {
+                flashNote(shown: Words.say("Could not keep %@", name))
+            }
             attachDoc(name, text, at: offset, from: kept)
         }
         return room
@@ -2120,7 +2151,7 @@ import UniformTypeIdentifiers
                 attachDoc(name, text, at: caret, from: kept)
             } else {
                 try? FileManager.default.removeItem(at: kept)
-                flashNote("Cannot read \(name)")
+                flashNote(shown: Words.say("Cannot read %@", name))
             }
         }
     }
@@ -2325,14 +2356,14 @@ import UniformTypeIdentifiers
                 attachClip(url, isVideo: isVideo, at: caret)
             }
             if reading.count == queued, attachedClips.count == clips {
-                refused.append(ext.isEmpty ? "file" : ext)
+                refused.append(ext.isEmpty ? Words.say("file") : ext)
             }
         }
         converting += reading.count
         if !reading.isEmpty {
             Task { @MainActor in await attachDropped(reading) }
         }
-        if !refused.isEmpty { flashNote(refusedText(refused)) }
+        if !refused.isEmpty { flashNote(shown: refusedText(refused)) }
     }
 
     private func attachDropped(_ urls: [URL]) async {
@@ -2348,10 +2379,12 @@ import UniformTypeIdentifiers
             } else if let kept = read.kept, Self.convertExts.contains(ext) {
                 convertDoc(kept, name)
             } else if let text = read.text {
-                if read.kept == nil { flashNote("Could not keep \(name)") }
+                if read.kept == nil {
+                    flashNote(shown: Words.say("Could not keep %@", name))
+                }
                 attachDoc(name, text, at: caret, from: read.kept)
             } else {
-                flashNote("Cannot read \(name)")
+                flashNote(shown: Words.say("Cannot read %@", name))
             }
             if scoped { url.stopAccessingSecurityScopedResource() }
         }
@@ -2379,16 +2412,17 @@ import UniformTypeIdentifiers
     private func refusedText(_ kinds: [String]) -> String {
         let what = Set(kinds).sorted()
             .map { k in "." + k }.joined(separator: " ")
-        var out = "Cannot read \(what)"
+        var out = Words.say("Cannot read %@", what)
         if kinds.contains(where: { k in Self.imageExts.contains(k) }) {
             out = canAttachImages
-                ? "Already at \(Self.maxImages) images"
-                : "\(Models.display(modelName)) cannot see images"
+                ? Words.say("Already at %lld images", Self.maxImages)
+                : Words.say("%@ cannot see images", Models.display(modelName))
         } else if kinds.contains(where: { k in Self.clipKind(
             URL(fileURLWithPath: "x." + k)) != nil }) {
             out = canAttachAudio
-                ? "Already at \(Self.maxClips) clips"
-                : "\(Models.display(modelName)) cannot hear or watch"
+                ? Words.say("Already at %lld clips", Self.maxClips)
+                : Words.say("%@ cannot hear or watch",
+                            Models.display(modelName))
         }
         return out
     }
@@ -2653,8 +2687,8 @@ import UniformTypeIdentifiers
             Diag.shared.report(.voice, String(
                 format: "[mic] turn: %d utterance(s), %.1fs of speech",
                 heard.utteranceCount, heard.seconds))
-            flashHUD(Whimsical.current(.heard, hold: 0), prominent: true,
-                     seconds: 2)
+            flashHUD(shown: Whimsical.current(.heard, hold: 0),
+                     prominent: true, seconds: 2)
             if canAttachAudio {
                 misses = 0
                 sendSpoken(heard.take())
@@ -2796,8 +2830,8 @@ import UniformTypeIdentifiers
             flashNote(secs < 0.5 ? "No audio from the microphone"
                                  : "Nothing was said")
         } else {
-            flashHUD(Whimsical.current(.heard, hold: 0), prominent: true,
-                     seconds: 2)
+            flashHUD(shown: Whimsical.current(.heard, hold: 0),
+                     prominent: true, seconds: 2)
             if canAttachAudio {
                 sendSpoken(heard.take())
             } else {
@@ -2910,7 +2944,7 @@ import UniformTypeIdentifiers
             flashNote("Microphone off")
         } else if conversing {
             apologizing = true
-            speech.announce(ChatModel.notCaught)
+            speech.announce(Words.say(ChatModel.notCaught))
         }
     }
 
@@ -3541,7 +3575,8 @@ import UniformTypeIdentifiers
         savedStats(events).map { s in
             statsText(ctx: s.ctx, think: s.think, content: s.content,
                       split: s.think > 0, pp: s.pp, tg: s.tg, ram: nil)
-                + (s.turns > 1 ? "  \(s.turns) turns" : "")
+                + (s.turns > 1 ? "  " + Words.say("%lld turns", s.turns)
+                               : "")
         } ?? ""
     }
 
@@ -3661,9 +3696,9 @@ import UniformTypeIdentifiers
     static func formatETA(_ seconds: Double) -> String {
         let s = max(1, Int(seconds.rounded()))
         let m = Int((Double(s) / 60).rounded())
-        let body = s < 60 ? "~\(s) seconds"
-            : "~\(m) minute" + (m == 1 ? "" : "s")
-        return "ETA: " + body
+        return s < 60 ? Words.say("ETA: ~%lld seconds", s)
+            : m == 1 ? Words.say("ETA: ~1 minute")
+            : Words.say("ETA: ~%lld minutes", m)
     }
 
     func estimatedMinutes(_ name: String) -> (download: Int, optimize: Int)? {
@@ -3727,20 +3762,23 @@ import UniformTypeIdentifiers
     nonisolated static let pictureSamples: [PictureSample] = [
         PictureSample(id: "picture", file: "dogs-beach",
                       prompt: Texts.text("sample-story"),
-                      title: "Picture Understanding",
-                      subtitle: "It writes a story about this photo"),
+                      title: Words.say("Picture Understanding"),
+                      subtitle: Words.say(
+                          "It writes a story about this photo")),
         PictureSample(id: "earth", file: "IMG_4127",
                       prompt: Texts.text("sample-earth"),
-                      title: "Where on Earth?",
-                      subtitle: "A view from orbit"),
+                      title: Words.say("Where on Earth?"),
+                      subtitle: Words.say("A view from orbit")),
         PictureSample(id: "roses", file: "roses-ab",
                       prompt: Texts.text("sample-roses"),
-                      title: "Real or AI?",
-                      subtitle: "One rose grew, one was generated"),
+                      title: Words.say("Real or AI?"),
+                      subtitle: Words.say(
+                          "One rose grew, one was generated")),
         PictureSample(id: "room", file: "living-room",
                       prompt: Texts.text("sample-room"),
-                      title: "Count What's There",
-                      subtitle: "Glasses, plants, and where they stand"),
+                      title: Words.say("Count What's There"),
+                      subtitle: Words.say(
+                          "Glasses, plants, and where they stand")),
     ]
 
     nonisolated static let pictureThumbs: [String: CGImage] = {

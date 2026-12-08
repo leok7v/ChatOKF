@@ -213,8 +213,8 @@ struct Composer: View {
                 }
         }
         .buttonStyle(.plain)
-        .help(label)
-        .accessibilityLabel(label)
+        .help(Words.say(label))
+        .accessibilityLabel(Words.say(label))
     }
 
     private var controlGaps: [CGFloat] {
@@ -266,7 +266,7 @@ struct Composer: View {
             .frame(width: slotSize, height: slotSize)
         }
         .buttonStyle(.plain)
-        .help(tip)
+        .help(Words.say(tip))
     }
 
     private func fetchRing(_ fraction: Double) -> some View {
@@ -315,10 +315,10 @@ struct Composer: View {
         let on = model.thinkingActive
         let tip: String
         if model.modelSupportsThinking {
-            tip = on ? "Thinking on" : "Thinking off"
+            tip = Words.say(on ? "Thinking on" : "Thinking off")
         } else {
-            tip = Models.display(model.modelName)
-                + " answers directly; it does not think step by step"
+            tip = Words.say("%@ answers directly; it does not think step "
+                                + "by step", Models.display(model.modelName))
         }
         return Button(action: model.toggleThinking) {
             Image(systemName: on ? "lightbulb.fill" : "lightbulb")
@@ -407,8 +407,8 @@ struct Composer: View {
     private var rememberedNotes: some View {
         HStack(spacing: 6) {
             Image(systemName: "brain").frame(width: 24, height: 24)
-            Text("Remembered: " + model.remembered.map { note in note.title }
-                .joined(separator: ", "))
+            Text(Words.say("Remembered: %@", model.remembered
+                .map { note in note.title }.joined(separator: ", ")))
                 .lineLimit(2)
                 .truncationMode(.tail)
             Spacer()
@@ -466,7 +466,7 @@ struct Composer: View {
     }
 
     private var primaryHelp: String {
-        model.showsStop ? "Stop" : "Send"
+        Words.say(model.showsStop ? "Stop" : "Send")
     }
 
     private func fire() {
@@ -503,29 +503,30 @@ struct Composer: View {
         if let notice = model.notice {
             text = notice
         } else if model.stopAsked && model.prefilling {
-            text = "Answering from what I've read so far\u{2026}"
+            text = Words.say("Answering from what I've read so far\u{2026}")
         } else if model.replaying {
-            text = ChatModel.resumingNotice + "\u{2026}"
+            text = Words.say(ChatModel.resumingNotice + "\u{2026}")
         } else if model.priming,
                   model.turnLive || model.recalling || model.prefilling {
             text = model.primingNote
         } else if model.recalling {
-            text = "Recalling what I already know\u{2026}"
+            text = Words.say("Recalling what I already know\u{2026}")
         } else if model.waiting, !model.listening, !model.speech.engaged {
             text = model.footStatus
         } else if let progress = model.prefillProgress {
-            text = "Reading \(progress.done.formatted(.number)) of "
-                + "\(progress.total.formatted(.number)) tokens, "
-                + Composer.timeLeft(progress.secondsLeft)
+            text = Words.say("Reading %@ of %@ tokens, %@",
+                             progress.done.formatted(.number),
+                             progress.total.formatted(.number),
+                             Composer.timeLeft(progress.secondsLeft))
         } else if model.listening {
             text = listeningNote
         } else if model.speech.paused {
-            text = "Paused"
+            text = Words.say("Paused")
         } else if model.speech.speaking {
-            text = "Speaking…"
+            text = Words.say("Speaking…")
         } else if model.speech.pack == .fetching {
-            text = "Downloading the voice, "
-                + "\(Int(model.speech.fetchFraction * 100))%"
+            text = Words.say("Downloading the voice, %lld%%",
+                             Int(model.speech.fetchFraction * 100))
         } else if let note = model.packNote {
             text = note
         } else {
@@ -535,29 +536,31 @@ struct Composer: View {
     }
 
     private static func timeLeft(_ seconds: Double) -> String {
-        var out = "almost done"
+        var out = Words.say("almost done")
         if seconds >= 90 {
-            out = "about \(Int((seconds / 60).rounded())) minutes left"
+            out = Words.say("about %lld minutes left",
+                            Int((seconds / 60).rounded()))
         } else if seconds >= 5 {
-            out = "about \(Int(seconds.rounded())) seconds left"
+            out = Words.say("about %lld seconds left", Int(seconds.rounded()))
         }
         return out
     }
 
     private var listeningNote: String {
         model.heardSeconds > 0.05
-            ? String(format: "%@  heard %.1fs", model.footStatus,
-                     model.heardSeconds)
+            ? Words.say("%@  heard %.1fs", model.footStatus,
+                        model.heardSeconds)
             : model.footStatus
     }
 
     private var plainFootnote: String {
         var text = model.typing || isOS
-            ? Composer.caveat
-            : "Shift+Return for a new line.  " + Composer.caveat
+            ? Words.say(Composer.caveat)
+            : Words.say("Shift+Return for a new line.  %@",
+                        Words.say(Composer.caveat))
         if hinting {
-            text = isOS ? "Swipe right to ask this question"
-                        : "Tab or \u{2192} to ask this question"
+            text = Words.say(isOS ? "Swipe right to ask this question"
+                                  : "Tab or \u{2192} to ask this question")
         }
         return text
     }

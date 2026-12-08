@@ -37,9 +37,11 @@ import LLM
 
     func counter(_ name: String) -> String {
         items[name].map { item in
-            String(format: "%.1f of %.1f GB",
-                   Double(item.done) / 1_000_000_000,
-                   Double(item.total) / 1_000_000_000)
+            Words.say("%@ of %@ GB",
+                      String(format: "%.1f",
+                             Double(item.done) / 1_000_000_000),
+                      String(format: "%.1f",
+                             Double(item.total) / 1_000_000_000))
         } ?? ""
     }
 
@@ -61,8 +63,9 @@ import LLM
     static func left(_ seconds: Double) -> String {
         let s = max(1, Int(seconds.rounded()))
         let m = Int((Double(s) / 60).rounded())
-        return s < 60 ? "about \(s) seconds left"
-            : "about \(m) minute" + (m == 1 ? "" : "s") + " left"
+        return s < 60 ? Words.say("about %lld seconds left", s)
+            : m == 1 ? Words.say("about 1 minute left")
+            : Words.say("about %lld minutes left", m)
     }
 
     func start(_ name: String, with session: Session,
@@ -80,7 +83,9 @@ import LLM
                 let cancelled = Task.isCancelled
                 self.items[name] = nil
                 self.tasks[name] = nil
-                if !cancelled { self.failures[name] = failure }
+                if !cancelled {
+                    self.failures[name] = failure.map { f in Words.say(f) }
+                }
                 onEnd(name, failure, cancelled)
             }
         }

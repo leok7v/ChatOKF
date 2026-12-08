@@ -36,11 +36,12 @@ struct GemmaTermsView: View {
                 .appFont(.largeTitle)
                 .foregroundStyle(.secondary)
             Text("Gemma Terms of Use").appFont(.title2).bold()
-            Text("\(Models.display(model)) is provided by "
-               + "Google under the Gemma Terms of Use, not the open-source "
-               + "licence the other models use. By continuing you agree to "
-               + "those terms and to the Prohibited Use Policy, which "
-               + "restrict what the model may be used for.")
+            Text(Words.say("%@ is provided by Google under the Gemma Terms "
+                           + "of Use, not the open-source licence the other "
+                           + "models use. By continuing you agree to those "
+                           + "terms and to the Prohibited Use Policy, which "
+                           + "restrict what the model may be used for.",
+                           Models.display(model)))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -49,8 +50,8 @@ struct GemmaTermsView: View {
                 Link("Prohibited Use Policy", destination: GemmaTerms.policyURL)
             }
             .appFont(.callout)
-            Text("Gemma is a Google model. This app is not affiliated with "
-               + "or endorsed by Google.")
+            Text(Words.say("Gemma is a Google model. This app is not "
+                           + "affiliated with or endorsed by Google."))
                 .appFont(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)

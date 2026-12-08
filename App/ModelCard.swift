@@ -32,7 +32,7 @@ struct ModelCard<Trailing: View>: View {
             if let fraction {
                 ProgressView(value: fraction)
             }
-            Text(note ?? Models.blurb(name))
+            Text(note ?? Words.say(Models.blurb(name)))
                 .appFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

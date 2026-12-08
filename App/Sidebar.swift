@@ -167,7 +167,7 @@ struct Sidebar: View {
         if model.memoriesOn {
             Picker("Show", selection: $chosen) {
                 ForEach(SidebarTab.allCases) { option in
-                    Text(option.rawValue).tag(option)
+                    Text(Words.say(option.rawValue)).tag(option)
                 }
             }
             .pickerStyle(.segmented)
@@ -291,7 +291,7 @@ struct Sidebar: View {
     private func capsuleLabel(_ text: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "trash")
-            Text(text)
+            Text(Words.say(text))
         }
         .appFont(.caption)
         .fontWeight(.semibold)
@@ -668,15 +668,22 @@ struct Sidebar: View {
     }
 
     private func trashHelp(_ row: SidebarRow) -> String {
-        let noun = tab == .chats ? "conversation" : "memory"
-        let what = showingTrash ? "Delete this \(noun) forever"
-                                : "Delete \(noun)"
-        return blocked(row) ? "Available once this turn has finished" : what
+        let what: String
+        if tab == .chats {
+            what = showingTrash ? "Delete this conversation forever"
+                                : "Delete conversation"
+        } else {
+            what = showingTrash ? "Delete this memory forever"
+                                : "Delete memory"
+        }
+        let busy = "Available once this turn has finished"
+        return Words.say(blocked(row) ? busy : what)
     }
 
     private var rowHelp: String {
         let what = tab == .chats ? "Open this conversation" : "Read this note"
-        return model.locked ? "Available once this turn has finished" : what
+        let busy = "Available once this turn has finished"
+        return Words.say(model.locked ? busy : what)
     }
 
     private func requestDelete(_ row: SidebarRow) {
@@ -733,7 +740,7 @@ struct Sidebar: View {
     struct Group: Identifiable {
         let id: String
         let items: [ConversationStore.Convo]
-        var title: String { id }
+        var title: String { Words.say(id) }
     }
 
     private static func dated(_ list: [ConversationStore.Convo]) -> [Group] {
@@ -772,8 +779,9 @@ struct Sidebar: View {
     }
 
     static func areaTitle(_ area: String) -> String {
-        area == "." ? "Loose" : area.replacingOccurrences(of: "-", with: " ")
-            .capitalized
+        area == "." ? Words.say("Loose")
+                    : area.replacingOccurrences(of: "-", with: " ")
+                        .capitalized
     }
 
     private func delete(_ offsets: IndexSet, in rows: [SidebarRow]) {

@@ -1,0 +1,3 @@
+"CFBundleName" = "ChatᵒᵏF";
+"CFBundleDisplayName" = "ChatᵒᵏF";
+"NSMicrophoneUsageDescription" = "ChatOKF слушает только после того, как вы нажмёте кнопку микрофона, и до паузы; ваша речь обрабатывается на этом устройстве.";

@@ -23,7 +23,8 @@ struct DocChip: View {
                         .appFont(.callout)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(present ? size : "no longer on this device")
+                    Text(present ? size
+                                 : Words.say("no longer on this device"))
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -46,22 +47,23 @@ struct DocChip: View {
     }
 
     private var size: String {
-        var out = DocChip.kb(doc.bytes) + " of text"
+        var out = Words.say("%@ of text", DocChip.kb(doc.bytes))
         if doc.read < doc.bytes {
-            out = DocChip.kb(doc.read) + " of " + DocChip.kb(doc.total)
-                + (doc.cut == "memory" ? " of text read before memory ran out"
-                                       : " of text read before Stop")
+            out = Words.say(doc.cut == "memory"
+                            ? "%@ of %@ of text read before memory ran out"
+                            : "%@ of %@ of text read before Stop",
+                            DocChip.kb(doc.read), DocChip.kb(doc.total))
         } else if doc.short {
-            out = DocChip.kb(doc.bytes) + " of " + DocChip.kb(doc.total)
-                + " of text, the rest left out"
+            out = Words.say("%@ of %@ of text, the rest left out",
+                            DocChip.kb(doc.bytes), DocChip.kb(doc.total))
         }
         return out
     }
 
     private static func kb(_ bytes: Int) -> String {
         let kb = Double(bytes) / 1024
-        return kb < 1 ? String(format: "%.0f bytes", Double(bytes))
-                      : String(format: "%.1f KB", kb)
+        return kb < 1 ? Words.say("%.0f bytes", Double(bytes))
+                      : Words.say("%.1f KB", kb)
     }
 
     @ViewBuilder

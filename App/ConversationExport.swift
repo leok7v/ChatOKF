@@ -23,7 +23,7 @@ struct ExportFile: FileDocument {
 enum ConversationExport {
 
     static func filename(_ s: String) -> String {
-        let base = s.isEmpty ? "Conversation" : s
+        let base = s.isEmpty ? Words.say("Conversation") : s
         return base.replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
     }
@@ -31,7 +31,7 @@ enum ConversationExport {
     static let reasoningKey = "exportReasoning"
 
     static let credit = Markdown.Credit(
-        text: "Built with Chat\u{1D52}\u{1D4F}F",
+        text: Words.say("Built with Chat\u{1D52}\u{1D4F}F"),
         url: URL(string: "https://leok7v.github.io/ChatOKF/")!)
 
     static var includesReasoning: Bool {
@@ -40,9 +40,10 @@ enum ConversationExport {
 
     static func block(fromUser: Bool, text: String, reasoning: String,
                       cut: String = "") -> String {
-        var out = fromUser ? "**You**\n\n" : "**Chat\u{1D52}\u{1D4F}F**\n\n"
+        var out = fromUser ? "**" + Words.say("You") + "**\n\n"
+                           : "**Chat\u{1D52}\u{1D4F}F**\n\n"
         if !fromUser, includesReasoning, !reasoning.isEmpty {
-            out += "_Thoughts_\n\n"
+            out += "_" + Words.say("Thoughts") + "_\n\n"
             for line in reasoning.split(separator: "\n",
                                         omittingEmptySubsequences: false) {
                 out += "> " + line + "\n"
@@ -50,7 +51,7 @@ enum ConversationExport {
             out += "\n"
         }
         let ended = cut == ChatSession.memoryEnd
-            ? "_Stopped: out of memory_\n\n" : ""
+            ? "_" + Words.say("Stopped: out of memory") + "_\n\n" : ""
         return out + text + "\n\n" + ended
     }
 
@@ -83,11 +84,13 @@ enum ConversationExport {
                                  _ i: Int) -> String {
         var out = ""
         for j in m.images.indices {
-            out += "![Picture \(j + 1)](\(attachURL(i, "image", j)))\n\n"
+            out += "![" + Words.say("Picture %lld", j + 1)
+                + "](\(attachURL(i, "image", j)))\n\n"
         }
         for j in (m.posters ?? []).indices {
-            out += "![Video \(j + 1)](\(attachURL(i, "video", j)))\n\n"
-            out += "_Video_\n\n"
+            out += "![" + Words.say("Video %lld", j + 1)
+                + "](\(attachURL(i, "video", j)))\n\n"
+            out += "_" + Words.say("Video") + "_\n\n"
         }
         for doc in m.docs ?? [] {
             out += "_" + trace(doc) + "_\n\n"
@@ -99,14 +102,14 @@ enum ConversationExport {
         let name = doc.path.split(separator: "/").last.map(String.init)
             ?? doc.path
         let total = doc.total ?? doc.bytes
-        var out = name + " \u{2014} " + size(total)
+        var out = Words.say("%@ \u{2014} %@", name, size(total))
         if let read = doc.read, read < total {
-            out = name + " \u{2014} read " + size(read) + " of "
-                + size(total)
+            out = Words.say("%@ \u{2014} read %@ of %@", name, size(read),
+                            size(total))
         }
         if let cut = doc.cut, !cut.isEmpty {
-            out += cut == "memory" ? ", stopped: out of memory"
-                                   : ", stopped by the user"
+            out += cut == "memory" ? Words.say(", stopped: out of memory")
+                                   : Words.say(", stopped by the user")
         }
         return out
     }

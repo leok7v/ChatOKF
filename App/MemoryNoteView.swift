@@ -81,9 +81,9 @@ struct MemoryNoteView: View {
                     .foregroundStyle(.tertiary)
             }
             if row.isPrivate {
-                Text("Marked private: it holds a medical, financial or "
-                    + "address detail. It stays on this device, and the "
-                    + "assistant still reads it.")
+                Text(Words.say("Marked private: it holds a medical, "
+                    + "financial or address detail. It stays on this "
+                    + "device, and the assistant still reads it."))
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -94,8 +94,8 @@ struct MemoryNoteView: View {
     @ViewBuilder
     private func detail(_ note: MemoryNote) -> some View {
         if note.retired {
-            Text("Retired: the assistant no longer finds this note, and "
-                + "the notes that mention it still resolve.")
+            Text(Words.say("Retired: the assistant no longer finds this "
+                + "note, and the notes that mention it still resolve."))
                 .appFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +113,7 @@ struct MemoryNoteView: View {
     private func linked(_ title: String, _ ids: [String]) -> some View {
         if !ids.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
+                Text(Words.say(title))
                     .appFont(.caption)
                     .bold()
                     .foregroundStyle(.secondary)
@@ -126,8 +126,9 @@ struct MemoryNoteView: View {
     }
 
     private var trashed: some View {
-        Text("In the trash, where it stays for 30 days. The assistant "
-            + "cannot read it from here. Restore it to read it again.")
+        Text(Words.say("In the trash, where it stays for 30 days. The "
+            + "assistant cannot read it from here. Restore it to read it "
+            + "again."))
             .appFont(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

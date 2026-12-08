@@ -10,21 +10,24 @@ struct DisclaimerView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Before you begin")
                         .appFont(.title2).bold()
-                    Text("ChatOKF runs a small language model entirely on this "
-                        + "device, on its GPU. Your conversations "
-                        + "stay local and are never sent to any server. "
-                        + "Optional lookups (web search, headlines, weather; "
-                        + "see Settings) download public data from the web.")
+                    Text(Words.say("ChatOKF runs a small language model "
+                        + "entirely on this device, on its GPU. Your "
+                        + "conversations stay local and are never sent to "
+                        + "any server. Optional lookups (web search, "
+                        + "headlines, weather; see Settings) download "
+                        + "public data from the web."))
                     Text("Treat every response critically.").appFont(.headline)
-                    Text("A language model predicts plausible text; it does not "
-                        + "verify facts and has no understanding of truth. Output "
-                        + "may be confident and still be wrong, incomplete, or "
-                        + "biased. Check it against reliable sources, and do not "
-                        + "use it as the basis for legal, medical, financial, or "
-                        + "safety decisions.")
+                    Text(Words.say("A language model predicts plausible "
+                        + "text; it does not verify facts and has no "
+                        + "understanding of truth. Output may be confident "
+                        + "and still be wrong, incomplete, or biased. Check "
+                        + "it against reliable sources, and do not use it "
+                        + "as the basis for legal, medical, financial, or "
+                        + "safety decisions."))
                     Text("No warranty.").appFont(.headline)
-                    Text("This software is provided \"as is\", without warranty of "
-                        + "any kind, and is used at your own risk.")
+                    Text(Words.say("This software is provided \"as is\", "
+                        + "without warranty of any kind, and is used at "
+                        + "your own risk."))
                     Text("By continuing you acknowledge these terms.")
                         .foregroundStyle(.secondary)
                 }

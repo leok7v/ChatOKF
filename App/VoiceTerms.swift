@@ -58,14 +58,20 @@ struct VoiceTermsView: View {
     }
 
     private var preface: String {
-        let presence = landed
-            ? "It is already on this device, \(size), and speaks "
-            : "It downloads once, \(size), and then speaks "
-        return "Replies are read aloud by Supertonic 3, a speech model by "
-            + "Supertone Inc. " + presence + "with no network. Supertone "
-            + "provides it under the BigScience Open RAIL-M License, which "
-            + "restricts what the voice may be used for. By continuing you "
-            + "agree to that license and to the restrictions below."
+        landed
+            ? Words.say("Replies are read aloud by Supertonic 3, a speech "
+                + "model by Supertone Inc. It is already on this device, "
+                + "%@, and speaks with no network. Supertone provides it "
+                + "under the BigScience Open RAIL-M License, which "
+                + "restricts what the voice may be used for. By "
+                + "continuing you agree to that license and to the "
+                + "restrictions below.", size)
+            : Words.say("Replies are read aloud by Supertonic 3, a speech "
+                + "model by Supertone Inc. It downloads once, %@, and then "
+                + "speaks with no network. Supertone provides it under the "
+                + "BigScience Open RAIL-M License, which restricts what the "
+                + "voice may be used for. By continuing you agree to that "
+                + "license and to the restrictions below.", size)
     }
 
     private var terms: some View {
@@ -89,8 +95,8 @@ struct VoiceTermsView: View {
             Link("BigScience Open RAIL-M License, the full text",
                  destination: VoiceTerms.licenceURL)
                 .appFont(.callout)
-            Text("Supertonic is a Supertone model. This app is not "
-               + "affiliated with or endorsed by Supertone.")
+            Text(Words.say("Supertonic is a Supertone model. This app is "
+                           + "not affiliated with or endorsed by Supertone."))
                 .appFont(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)

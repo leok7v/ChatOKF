@@ -366,7 +366,8 @@ private final class CopyRunButton: UIButton {
     init() {
         super.init(frame: .zero)
         tintColor = .secondaryLabel
-        accessibilityLabel = "Copy"
+        accessibilityLabel = Bundle.main.localizedString(
+            forKey: "Copy", value: "Copy", table: nil)
         setSymbol("doc.on.doc")
     }
 

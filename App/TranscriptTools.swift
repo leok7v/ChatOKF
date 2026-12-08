@@ -25,15 +25,15 @@ struct TranscriptActions: View {
                 Image(systemName: renderMarkdown ? "doc.plaintext"
                                                  : "doc.richtext")
             }
-            .help(renderMarkdown ? "Show as plain text" : "Show as Markdown")
+            .tip(renderMarkdown ? "Show as plain text" : "Show as Markdown")
             Button(action: onFind) {
                 Image(systemName: "magnifyingglass")
             }
-            .help("Find in chat")
+            .tip("Find in chat")
             Button(action: copy) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
             }
-            .help("Copy transcript")
+            .tip("Copy transcript")
             Menu {
                 Button("Share as PDF") { beginShare(.pdf) }
                 Button("Share as HTML") { beginShare(.html) }
@@ -43,7 +43,7 @@ struct TranscriptActions: View {
             }
             .menuIndicator(.hidden)
             .disabled(rendering)
-            .help("Share as PDF or HTML")
+            .tip("Share as PDF or HTML")
             if !isOS {
                 Menu {
                     Button("Save as PDF") { beginSave(.pdf) }
@@ -54,13 +54,13 @@ struct TranscriptActions: View {
                 }
                 .menuIndicator(.hidden)
                 .disabled(rendering)
-                .help("Save as PDF or HTML")
+                .tip("Save as PDF or HTML")
             }
             if let onDebug {
                 Button(action: onDebug) {
                     Image(systemName: "ladybug")
                 }
-                .help("For Nerds")
+                .tip("For Nerds")
             }
         }
         .fileExporter(isPresented: $exporting, document: exportFile,
