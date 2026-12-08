@@ -861,8 +861,9 @@ public actor ChatSession {
         return max(onDisk, meta?.bytes ?? 0)
     }
 
-    public func allocatedLive() -> Int {
-        liveDir.map { dir in ChatSession.allocated(dir) } ?? 0
+    public func allocatedLive() async -> Int {
+        let onDisk = liveDir.map { dir in ChatSession.allocated(dir) } ?? 0
+        return max(onDisk, await backend.stateBytes)
     }
 
     public func park(to dir: URL, stamp: String) async throws {

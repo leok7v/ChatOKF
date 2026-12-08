@@ -59,6 +59,39 @@ func runDrafter(_ args: CommandArgs) {
     exit(status)
 }
 
+func runHead(_ args: CommandArgs) {
+    let v = args.values("--head-in", 3)
+    let text = v.count > 0 ? v[0] : ""
+    let donor = v.count > 1 ? v[1] : ""
+    let out = v.count > 2 ? v[2] : ""
+    var status: Int32 = 0
+    if text.isEmpty || donor.isEmpty || out.isEmpty {
+        err("usage: chatokf-cli x --head-in <text.gguf> <head.gguf> "
+            + "<out.gguf>\n")
+        status = 2
+    } else {
+        let t0 = Date()
+        do {
+            let report = try GGUFGraft.graft(
+                text: text, donor: donor, to: out, tensors: [""],
+                keys: ["dflash."], prefix: "dflash.")
+            err(String(format: "[head] %d text + %d head tensors, "
+                       + "%d keys, %.1f GB in %.1fs\n", report.text,
+                       report.tower, report.keys,
+                       Double(report.bytes) / 1e9,
+                       Date().timeIntervalSince(t0)))
+            if report.tower == 0 {
+                err("[head] FAIL -- the donor adds no head\n")
+                status = 1
+            }
+        } catch {
+            err("[head] \(error)\n")
+            status = 1
+        }
+    }
+    exit(status)
+}
+
 func runAssist(_ args: CommandArgs) {
     let v = args.values("--assist", 3)
     let text = v.count > 0 ? v[0] : ""

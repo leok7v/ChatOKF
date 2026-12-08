@@ -114,22 +114,26 @@ final class InklingDraft {
     init(path: String, trunk: InklingModel) throws {
         let g = try GGUF(path: path)
         let c = try InklingDraft.config(g, trunk)
+        let lead = InklingDraft.lead(g) ?? ""
         gguf = g
         cfg = c
         self.trunk = trunk
-        layers = (0..<c.nLayer).map { i in InklingDraft.layer(g, c, i) }
-        let own = g.maybe("token_embd_norm.weight")
+        layers = (0..<c.nLayer).map { i in
+            InklingDraft.layer(g, c, i, lead)
+        }
+        let own = g.maybe(lead + "token_embd_norm.weight")
         embedNorm = own.map { t in InklingModel.floats(t) }
             ?? trunk.embedNorm
-        outputNorm = InklingModel.floats(g.tensor("output_norm.weight"))
-        mask = InklingModel.floats(g.tensor("mask_embd.weight"))
-        markMix = InklingModel.floats(g.tensor("markov_ctx_mix.weight"))
-        markNorm = InklingModel.floats(g.tensor("markov_ctx_norm.weight"))
-        previous = g.tensor("markov_w1.weight")
-        joint = Dense(g.tensor("joint_proj.weight"))
-        jointBias = InklingModel.floats(g.tensor("joint_proj.bias"))
-        fold = Dense(g.tensor("markov_w2.weight"))
-        foldBias = InklingModel.floats(g.tensor("markov_w2.bias"))
+        outputNorm = InklingModel.floats(g.tensor(lead + "output_norm.weight"))
+        mask = InklingModel.floats(g.tensor(lead + "mask_embd.weight"))
+        markMix = InklingModel.floats(g.tensor(lead + "markov_ctx_mix.weight"))
+        markNorm = InklingModel.floats(
+            g.tensor(lead + "markov_ctx_norm.weight"))
+        previous = g.tensor(lead + "markov_w1.weight")
+        joint = Dense(g.tensor(lead + "joint_proj.weight"))
+        jointBias = InklingModel.floats(g.tensor(lead + "joint_proj.bias"))
+        fold = Dense(g.tensor(lead + "markov_w2.weight"))
+        foldBias = InklingModel.floats(g.tensor(lead + "markov_w2.bias"))
         keys = [[Float]](repeating: [], count: c.nLayer)
         values = [[Float]](repeating: [], count: c.nLayer)
         precondition(mask.count == (c.block - 1) * c.nEmbd,
@@ -153,11 +157,28 @@ final class InklingDraft {
         return out
     }
 
+    static let inside = architecture + "."
+
+    static func lead(_ g: GGUF) -> String? {
+        var out: String? = nil
+        if g.maybe(inside + "markov_w1.weight") != nil {
+            out = inside
+        } else if g.string("general.architecture") == architecture {
+            out = ""
+        }
+        return out
+    }
+
+    static func holdsHead(path: String) -> Bool {
+        (try? GGUF(path: path)).map { g in lead(g) == inside } ?? false
+    }
+
     static func config(_ g: GGUF, _ trunk: InklingModel) throws
         -> InklingDraftConfig {
         let a = architecture + "."
-        if g.string("general.architecture") != architecture {
-            throw GGUFErr.parse("the head is not a \(architecture) file")
+        let lead = InklingDraft.lead(g)
+        if lead == nil {
+            throw GGUFErr.parse("the file holds no \(architecture) head")
         }
         func need(_ key: String) throws -> Int {
             let v = g.int(a + key)
@@ -172,7 +193,7 @@ final class InklingDraft {
         let n = try need("block_count")
         let pattern = g.ints(a + "attention.sliding_window_pattern") ?? []
         let targets = g.ints(a + "target_layers") ?? []
-        let table = g.tensor("markov_w1.weight")
+        let table = g.tensor(lead! + "markov_w1.weight")
         let c = InklingDraftConfig(
             nLayer: n,
             nEmbd: try need("embedding_length"),
@@ -217,9 +238,9 @@ final class InklingDraft {
     }
 
     private static func layer(_ g: GGUF, _ c: InklingDraftConfig,
-                              _ i: Int) -> Layer {
+                              _ i: Int, _ lead: String) -> Layer {
         func t(_ name: String) -> GGUFTensor {
-            g.tensor("blk.\(i).\(name).weight")
+            g.tensor(lead + "blk.\(i).\(name).weight")
         }
         func f(_ name: String) -> [Float] { InklingModel.floats(t(name)) }
         func m(_ name: String, _ rows: Int, _ cols: Int) -> Dense {

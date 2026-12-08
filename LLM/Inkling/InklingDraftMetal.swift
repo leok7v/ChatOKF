@@ -12,6 +12,7 @@ final class InklingDraftMetal {
     let taps: MTLBuffer
     private unowned let trunk: InklingMetal
     private let gguf: GGUF
+    private let lead: String
     private let weights: MetalContext
     private let embedNorm: [Float]
     private let mixes: [[Float]]
@@ -71,8 +72,10 @@ final class InklingDraftMetal {
                          && c.block * (c.nHead / c.nHeadKV) <= 24,
                      "the attention kernels of the head hold a key of 256 "
                          + "values and 24 sums")
+        let lead = InklingDraft.lead(g) ?? ""
         gguf = g
         cfg = c
+        self.lead = lead
         self.trunk = trunk
         self.slack = slack
         most = drafts
@@ -80,20 +83,20 @@ final class InklingDraftMetal {
         sources = c.targets.map { target in
             InklingDraftGate.source(trunk.cfg, target)
         }
-        let own = g.maybe("token_embd_norm.weight")
+        let own = g.maybe(lead + "token_embd_norm.weight")
         embedNorm = own.map { t in InklingModel.floats(t) }
             ?? trunk.model.embedNorm
         mixes = (0..<c.nLayer).map { i in
-            InklingModel.floats(g.tensor("blk.\(i).ctx_mix.weight"))
+            InklingModel.floats(g.tensor(lead + "blk.\(i).ctx_mix.weight"))
         }
-        markMix = InklingModel.floats(g.tensor("markov_ctx_mix.weight"))
-        masks = InklingModel.floats(g.tensor("mask_embd.weight"))
+        markMix = InklingModel.floats(g.tensor(lead + "markov_ctx_mix.weight"))
+        masks = InklingModel.floats(g.tensor(lead + "mask_embd.weight"))
         wide = trunk.model.output.dims[1]
         let ctx = trunk.ctx
         let n = c.nEmbd
         let rows = drafts + 1
         let b = trunk.batch
-        let ff = g.tensor("blk.0.ffn_gate.weight").dims[1]
+        let ff = g.tensor(lead + "blk.0.ffn_gate.weight").dims[1]
         taps = ctx.makeF32(c.targets.count * b * n)
         let room = trunk.capacity
         let sizes = c.local.map { windowed in
@@ -176,7 +179,7 @@ final class InklingDraftMetal {
     }
 
     private func tensor(_ layer: Int, _ name: String) -> GGUFTensor {
-        gguf.tensor("blk.\(layer).\(name).weight")
+        gguf.tensor(lead + "blk.\(layer).\(name).weight")
     }
 
     private func file(_ t: GGUFTensor) -> Span {
@@ -296,7 +299,7 @@ final class InklingDraftMetal {
                     A(a: UInt32(kv), c: UInt32(rings[i]),
                       f: UInt32(position)), kv, rows)
             }
-            fuse(markMix, gguf.tensor("markov_ctx_norm.weight"),
+            fuse(markMix, gguf.tensor(lead + "markov_ctx_norm.weight"),
                  from: rows - 1, rows: 1, mark)
             laid = position + rows
             reached = max(reached, laid)
@@ -375,22 +378,22 @@ final class InklingDraftMetal {
 
     private func step(_ r: Int) {
         let c = cfg
-        let table = gguf.tensor("markov_w1.weight")
+        let table = gguf.tensor(lead + "markov_w1.weight")
         let ref = weights.window(UInt64(table.base - gguf.map))
-        let fold = gguf.tensor("markov_w2.weight")
+        let fold = gguf.tensor(lead + "markov_w2.weight")
         run("ink_mjoin",
             [(state, 0), (ref.buf, 0), (tokens, 0), (x, 0), (mark, 0),
              (joined, 0)],
             A(a: UInt32(c.rank), b: UInt32(c.nEmbd), c: UInt32(r),
               d: UInt32(GGUF.rowByteCount(table.type, c.rank)),
               off: ref.local), 2 * c.rank + 2 * c.nEmbd)
-        gemv(gguf.tensor("joint_proj.weight"), joined, raw)
+        gemv(gguf.tensor(lead + "joint_proj.weight"), joined, raw)
         run("ink_mstate",
-            [(raw, 0), file(gguf.tensor("joint_proj.bias")), (state, 0),
+            [(raw, 0), file(gguf.tensor(lead + "joint_proj.bias")), (state, 0),
              (latent, 0)], A(a: UInt32(c.rank)), c.rank)
         gemv(fold, latent, bias)
         run("ink_mlogits",
-            [(base, 0), (bias, 0), file(gguf.tensor("markov_w2.bias")),
+            [(base, 0), (bias, 0), file(gguf.tensor(lead + "markov_w2.bias")),
              (logits, 0)],
             A(a: UInt32(c.nVocab), m: UInt32((r - 1) * wide)), c.nVocab)
         enc().argmaxRows(x: logits, out: tokens, n: c.nVocab, rows: 1,
@@ -548,11 +551,12 @@ final class InklingDraftMetal {
         let n = c.nEmbd
         seed(anchor, rows: rows)
         for i in 0..<c.nLayer { layer(i, rows: rows) }
-        norm((x, 0), (x, 0), gguf.tensor("output_norm.weight"), width: n,
-             rows: rows)
+        norm((x, 0), (x, 0), gguf.tensor(lead + "output_norm.weight"),
+             width: n, rows: rows)
         let out = trunk.model.output
-        precondition(GGUF.rowByteCount(gguf.tensor("markov_w1.weight").type,
-                                       c.rank) > 0 && out.dims[0] == n,
+        let table = gguf.tensor(lead + "markov_w1.weight")
+        precondition(GGUF.rowByteCount(table.type, c.rank) > 0
+                         && out.dims[0] == n,
                      "the head does not fit the trunk")
         gemm(out, (x, n * 4), (base, 0), rows: count, from: trunk.ctx,
              map: trunk.model.gguf)

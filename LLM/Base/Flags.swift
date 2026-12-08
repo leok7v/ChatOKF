@@ -43,8 +43,9 @@ public enum Flags {
             + "--no-lookup decodes without it", scope: .engine,
             defaultValue: "1"),
         Knob(name: "inkling-head", takesValue: false, help:
-            "draft Inkling with its draft head when the head file lies "
-            + "beside the model; --no-inkling-head decodes without it",
+            "draft Inkling with its draft head when the head lies in the "
+            + "model file or beside it; --no-inkling-head decodes "
+            + "without it",
             scope: .engine, defaultValue: "1"),
         Knob(name: "mtp-ring-share", takesValue: true, help:
             "max fraction of device RAM the MTP state ring may cost",
@@ -269,7 +270,9 @@ public enum Flags {
         Knob(name: "reasoning-note", takesValue: true, help:
             "text injected before the </think> the reasoning budget forces, "
             + "so the cut reads as a decision rather than a truncation",
-            scope: .experiment, defaultValue: ""),
+            scope: .experiment, defaultValue: "\n\nOkay, I am out of time "
+                + "to think. Let me give the final answer based on what I "
+                + "have worked out so far.\n"),
         Knob(name: "dry-multiplier", takesValue: true, help:
             "DRY repetition penalty a turn samples under when the model's "
             + "card sets none; 0 turns it off", scope: .experiment,
@@ -284,7 +287,19 @@ public enum Flags {
             scope: .diagnostic, defaultValue: "1"),
         Knob(name: "model", takesValue: true, help:
             "the catalog name the app selects at launch, in place of the "
-            + "one it remembers", scope: .diagnostic, defaultValue: ""),
+            + "one it remembers; a model that the memory of the device "
+            + "does not offer is taken too", scope: .diagnostic,
+            defaultValue: ""),
+        Knob(name: "gather-hint", takesValue: true, help:
+            "random | normal | sequential | willneed: the madvise a table "
+            + "that a token reads one row of gets, as the per-layer "
+            + "embedding of gemma", scope: .experiment,
+            defaultValue: "random"),
+        Knob(name: "download", takesValue: false, help:
+            "start the download of the launch model with no tap on the "
+            + "Download button, for a scripted run; terms that a model "
+            + "asks for still wait for a person", scope: .diagnostic,
+            defaultValue: "0"),
         Knob(name: "thermal", takesValue: true, help:
             "nominal | fair | serious | critical: the thermal state the GPU "
             + "gate paces by, in place of the device's",

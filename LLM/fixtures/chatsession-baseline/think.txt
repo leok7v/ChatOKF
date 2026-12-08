@@ -42,25 +42,25 @@ extend <|im_start|>assistant\nThe answer is 4.<|im_end|>\n<|im_start|>user\nwhy 
 mark 410
 extend <|im_start|>assistant\n<think>\n -> {2004}
 decode {2004} -> {2005}
-extend </think>\n\n -> {1004}
+extend \n\nOkay, I am out of time to think. Let me give the final answer based on what I have worked out so far.\n</think>\n\n -> {1004}
 sampler banned=0 dry=5 verbatim=false mask=false overthink=0.0
 decode {1004} -> {-1}
-kv: <|im_start|>system\nYou are a bot.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\nHello there.<|im_end|>\n<|im_start|>user\nwhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<tool_call><function=calculator></function></tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n4\n</tool_response><|im_end|>\n<|im_start|>assistant\nThe answer is 4.<|im_end|>\n<|im_start|>user\nwhy is the sky blue<|im_end|>\n<|im_start|>assistant\n<think>\n{2004}</think>\n\n{1004}
-metrics: ctx=452 think=2 content=1 end=eos overrun=0 outcome=answered
+kv: <|im_start|>system\nYou are a bot.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\nHello there.<|im_end|>\n<|im_start|>user\nwhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<tool_call><function=calculator></function></tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n4\n</tool_response><|im_end|>\n<|im_start|>assistant\nThe answer is 4.<|im_end|>\n<|im_start|>user\nwhy is the sky blue<|im_end|>\n<|im_start|>assistant\n<think>\n{2004}\n\nOkay, I am out of time to think. Let me give the final answer based on what I have worked out so far.\n</think>\n\n{1004}
+metrics: ctx=556 think=2 content=1 end=eos overrun=0 outcome=answered
 committed: 410 replay: 260
 == title
 answer: "Sky Color Question"
-save 452
+save 556
 sampler banned=0 dry=5 verbatim=false mask=false overthink=0.0
 extend <|im_end|>\n<|im_start|>user\nGive this conversation a title of two to four words that names the subject it is about. Plain words on one line. Reply with the title only.<|im_end|>\n<|im_start|>assistant\n```text\n -> {1005}
 decode {1005} -> {-1}
-load 452
-kv: <|im_start|>system\nYou are a bot.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\nHello there.<|im_end|>\n<|im_start|>user\nwhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<tool_call><function=calculator></function></tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n4\n</tool_response><|im_end|>\n<|im_start|>assistant\nThe answer is 4.<|im_end|>\n<|im_start|>user\nwhy is the sky blue<|im_end|>\n<|im_start|>assistant\n<think>\n{2004}</think>\n\n{1004}
-metrics: ctx=452 think=2 content=1 end=eos overrun=0 outcome=answered
+load 556
+kv: <|im_start|>system\nYou are a bot.<|im_end|>\n<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\nHello there.<|im_end|>\n<|im_start|>user\nwhat is 2 + 2?<|im_end|>\n<|im_start|>assistant\n<tool_call><function=calculator></function></tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n4\n</tool_response><|im_end|>\n<|im_start|>assistant\nThe answer is 4.<|im_end|>\n<|im_start|>user\nwhy is the sky blue<|im_end|>\n<|im_start|>assistant\n<think>\n{2004}\n\nOkay, I am out of time to think. Let me give the final answer based on what I have worked out so far.\n</think>\n\n{1004}
+metrics: ctx=556 think=2 content=1 end=eos overrun=0 outcome=answered
 committed: 410 replay: 260
 == turn 4
 answer: "Red light wins."
-save 452
+save 556
 sampler banned=0 dry=5 verbatim=false mask=false overthink=0.0
 rewind 410
 extend <|im_start|>assistant\nRayleigh scattering.<|im_end|>\n<|im_start|>user\nand at sunset?<|im_end|>\n -> {2001}

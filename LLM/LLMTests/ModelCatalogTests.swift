@@ -27,11 +27,10 @@ struct ModelCatalogTests {
 
     @Test func everyFileOfOurOwnIsGgxf() throws {
         for (name, src) in ModelCatalog.sources {
-            let ours = src.repo.hasPrefix("leok7v/")
-            let want = ours ? ".ggxf" : ".gguf"
+            #expect(src.repo.hasPrefix("leok7v/"), "\(name) is not ours")
             for file in (src.files ?? [])
                 + [ModelCatalog.ggufFiles[name] ?? ""] {
-                #expect(file.hasSuffix(want), "\(name) holds \(file)")
+                #expect(file.hasSuffix(".ggxf"), "\(name) holds \(file)")
             }
         }
         #expect(ModelCatalog.sources.count == ModelCatalog.ggufFiles.count)

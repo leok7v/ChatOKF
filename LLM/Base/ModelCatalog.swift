@@ -93,10 +93,10 @@ public enum ModelCatalog {
             bytes: 6_870_335_488,
             files: ["Ternary-Bonsai-2.5-27B-PTQ1_0-MTP.ggxf"]),
         "Inkling-2-Mini": Source(
-            repo: "unsloth/Inkling-2-Mini-GGUF",
-            revision: "8078d149286eec7193795413b9e0643da6d11fa1",
-            bytes: 16_610_544_608,
-            files: ["Inkling-2-Mini-UD-Q4_K_M.gguf"]),
+            repo: "leok7v/Inkling-2-Mini",
+            revision: "21409272353b247877f295e5f0ae8c114a168a41",
+            bytes: 17_651_384_320,
+            files: ["Inkling-2-Mini-UD-Q4_K_M-MTP.ggxf"]),
         "gemma-4-E2B": Source(
             repo: "leok7v/gemma-4-e2b-it-qat",
             revision: "a98d8daed9141ec98f68f54fafa7a08efa8ca580",
@@ -144,6 +144,9 @@ public enum ModelCatalog {
         "Ternary-Bonsai-2-9B": [Earlier(
             revision: "f04260b62dc4ec34cd79504aae7b2f46cdacea29",
             file: "Ternary-Bonsai-2-9B-Q2_0.ggxf")],
+        "Inkling-2-Mini": [Earlier(
+            revision: "8078d149286eec7193795413b9e0643da6d11fa1",
+            file: "Inkling-2-Mini-UD-Q4_K_M.gguf")],
     ]
 
     public static func source(_ name: String) -> Source? {
@@ -166,7 +169,7 @@ public enum ModelCatalog {
         "Ternary-Bonsai-2-9B": "Ternary-Bonsai-2-9B-PTQ1_0-MTP.ggxf",
         "Ternary-Bonsai-2-27B": "Ternary-Bonsai-2-27B-Q2_0.ggxf",
         "Ternary-Bonsai-2.5-27B": "Ternary-Bonsai-2.5-27B-PTQ1_0-MTP.ggxf",
-        "Inkling-2-Mini": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+        "Inkling-2-Mini": "Inkling-2-Mini-UD-Q4_K_M-MTP.ggxf",
         "gemma-4-E2B": "gemma-4-e2b-it-qat.ggxf",
         "gemma-4-E4B": "gemma-4-e4b-it-qat.ggxf",
         "gemma-4-12B": "gemma-4-12b-it-qat.ggxf",

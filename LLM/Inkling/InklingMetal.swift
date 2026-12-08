@@ -1176,11 +1176,20 @@ public final class InklingMetal {
         }
     }
 
-    func forward(tokens: ArraySlice<Int32>) {
-        autoreleasepool { pass(tokens: tokens) }
+    func forward(tokens: ArraySlice<Int32>,
+                 softAt: (Int32) -> [Float]? = { _ in nil }) {
+        autoreleasepool { pass(tokens: tokens, softAt: softAt) }
     }
 
-    private func pass(tokens: ArraySlice<Int32>) {
+    private func embedded(_ token: Int32) -> [Float] {
+        var row = [Float](repeating: 0, count: cfg.nEmbd)
+        GQ.dequantSpan(model.embed, row: Int(token), from: 0,
+                       count: cfg.nEmbd, into: &row)
+        return GK.rmsnorm(row, model.embedNorm, cfg.eps)
+    }
+
+    private func pass(tokens: ArraySlice<Int32>,
+                      softAt: (Int32) -> [Float]?) {
         let c = cfg
         count = tokens.count
         precondition(count > 0 && count <= batch,
@@ -1191,12 +1200,11 @@ public final class InklingMetal {
         secure(count)
         let all = count * c.nEmbd
         let n = A(a: UInt32(all))
-        var row = [Float](repeating: 0, count: c.nEmbd)
         for (t, token) in tokens.enumerated() {
-            GQ.dequantSpan(model.embed, row: Int(token), from: 0,
-                           count: c.nEmbd, into: &row)
-            let normed = GK.rmsnorm(row, model.embedNorm, c.eps)
-            normed.withUnsafeBytes { src in
+            let row = softAt(token) ?? embedded(token)
+            precondition(row.count == c.nEmbd,
+                         "a row of \(row.count) floats for \(c.nEmbd)")
+            row.withUnsafeBytes { src in
                 (staged.contents() + t * src.count)
                     .copyMemory(from: src.baseAddress!, byteCount: src.count)
             }
@@ -1277,14 +1285,20 @@ public final class InklingMetal {
     }
 
     public func extend(_ ids: [Int32]) -> Int32 {
+        extend(ids, softAt: { _ in nil })
+    }
+
+    public func extend(_ ids: [Int32],
+                       softAt: (Int32) -> [Float]?) -> Int32 {
         stopSignal.clear()
+        flush()
         let step = max(1, min(width, batch,
                               ctx.matrixUnits ? width : MetalEnc.narrowMax))
         var i = 0
         while i < ids.count && !stopSignal.raisedNow {
             let end = min(ids.count, i + step)
             noteFed(ids[i..<end], at: pos)
-            forward(tokens: ids[i..<end])
+            forward(tokens: ids[i..<end], softAt: softAt)
             flush()
             i = end
         }

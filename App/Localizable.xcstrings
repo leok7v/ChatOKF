@@ -4166,13 +4166,13 @@
         }
       }
     },
-    "Runs from the Unsloth GGUF quantization, the file unchanged, on our own engine in Swift." : {
+    "Runs from the Unsloth GGUF quantization, re-hosted as one file with the draft head and the vision encoder inside, on our own engine in Swift. The text model's weights are unchanged; the draft head's projections are rounded to 8 bits." : {
       "extractionState" : "manual",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Работает на квантовании GGUF от Unsloth (файл без изменений) на нашем собственном движке на Swift."
+            "value" : "Работает на квантовании GGUF от Unsloth, перевыложенном одним файлом с головой черновика и визуальным кодировщиком внутри, на нашем собственном движке на Swift. Веса текстовой модели не изменены; проекции головы черновика округлены до 8 бит."
           }
         }
       }

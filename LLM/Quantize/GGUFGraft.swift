@@ -11,7 +11,8 @@ public enum GGUFGraft {
     public static func graft(text: String, donor: String,
                              to out: String,
                              tensors: [String] = ["v.", "mm."],
-                             keys: [String] = ["clip."]) throws -> Report {
+                             keys: [String] = ["clip."],
+                             prefix: String = "") throws -> Report {
         let lhs = try GGUF(path: text)
         let rhs = try GGUF(path: donor)
         let lhsHead = try Header(path: text)
@@ -19,7 +20,7 @@ public enum GGUFGraft {
         let present = Set(lhsHead.order)
         let tower = rhsHead.order.filter { name in
             tensors.contains { p in name.hasPrefix(p) }
-                && !present.contains(name)
+                && !present.contains(prefix + name)
         }
         let known = Set(lhsHead.kv.map { pair in pair.0 })
         let wanted = rhsHead.kv.filter { pair in
@@ -46,7 +47,7 @@ public enum GGUFGraft {
         }
         for name in tower {
             let t = rhs.tensor(name)
-            writer.declare(name, dims: t.dims, type: t.type)
+            writer.declare(prefix + name, dims: t.dims, type: t.type)
         }
         writer.finishHeader()
         for name in lhsHead.order {
@@ -59,7 +60,7 @@ public enum GGUFGraft {
             let t = rhs.tensor(name)
             try writer.append(UnsafeRawBufferPointer(start: t.base,
                                                      count: t.byteCount),
-                              expecting: name)
+                              expecting: prefix + name)
         }
         try writer.close()
         var report = Report()

@@ -283,7 +283,16 @@ final class GGUF {
 
     // MADV_RANDOM over the table's pages: the default read-ahead clusters are
     // right for a weight walked end to end, wrong for a row-at-a-time gather.
-    func gathered(_ t: GGUFTensor) { advise(t, MADV_RANDOM) }
+    func gathered(_ t: GGUFTensor) { advise(t, GGUF.gatherAdvice) }
+
+    static let gatherAdvice: Int32 = {
+        let asked = Flags.value("gather-hint") ?? ""
+        let named: [String: Int32] = [
+            "random": MADV_RANDOM, "normal": MADV_NORMAL,
+            "sequential": MADV_SEQUENTIAL, "willneed": MADV_WILLNEED,
+        ]
+        return named[asked] ?? MADV_RANDOM
+    }()
 
     func advise(_ t: GGUFTensor, _ advice: Int32) {
         let page = Int(getpagesize())

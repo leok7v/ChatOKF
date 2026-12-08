@@ -541,13 +541,20 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     _ session: ChatSession, _ media: (any MediaEncoder)?, _ path: String,
     _ text: String, _ onReasoning: @escaping @Sendable (String) -> Void
 ) -> AsyncStream<String>? {
-    let data = try? Data(contentsOf: URL(fileURLWithPath: path))
+    let all = path.split(separator: ",").map { p in String(p) }
+    let got = all.compactMap { p in
+        (try? Data(contentsOf: URL(fileURLWithPath: p))).flatMap { data in
+            try? media?.image(data, budget: imageBudget)
+        }
+    }
     var out: AsyncStream<String>? = nil
-    if let media, let data,
-       let got = try? media.image(data, budget: imageBudget) {
-        err("[vl] \(path): \(got.rows) soft tokens\n")
-        out = session.replySoft(text, parts: got.parts + [.text(text)],
-                                spans: got.spans, onReasoning: onReasoning)
+    if !got.isEmpty, got.count == all.count {
+        for (p, g) in zip(all, got) {
+            err("[vl] \(p): \(g.rows) soft tokens\n")
+        }
+        out = session.replySoft(
+            text, parts: got.flatMap { g in g.parts } + [.text(text)],
+            spans: got.flatMap { g in g.spans }, onReasoning: onReasoning)
     } else {
         err("no vision: mmproj missing or this backend has no tower\n")
     }

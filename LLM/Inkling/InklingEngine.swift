@@ -288,10 +288,10 @@ public final class InklingEngine {
     func experts(_ L: InklingModel.Layer, _ x: [Float]) -> [Float] {
         let logits = InklingEngine.linear(L.router, x)
         let probs = logits.map { v in 1 / (1 + expf(-v)) }
-        let ranked = (0..<probs.count).sorted { a, b in
-            probs[a] + (L.routerBias?[a] ?? 0)
-                > probs[b] + (L.routerBias?[b] ?? 0)
-        }
+        let bias: [Float] = L.routerBias
+            ?? [Float](repeating: 0, count: probs.count)
+        let score: [Float] = zip(probs, bias).map { p, b in p + b }
+        let ranked = (0..<probs.count).sorted { a, b in score[a] > score[b] }
         let chosen = Array(ranked.prefix(cfg.nExpertUsed))
         let sum = chosen.reduce(Float(0)) { s, e in s + probs[e] }
         let beta = cfg.situBeta

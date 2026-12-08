@@ -79,6 +79,7 @@ if args.flag("--emit-iq-tables") {
 try probeTTS()
 try probeASR()
 try probeVit()
+try probeInklingVit()
 
 let arg1 = args.rest.first ?? ""
 var turnArgs: [String] { args.turns }
@@ -88,6 +89,7 @@ await probeNet()
 if args.flag("--meta") { runMeta(args) }
 if args.flag("--graft") { runGraft(args) }
 if args.flag("--drafter") { runDrafter(args) }
+if args.flag("--head-in") { runHead(args) }
 if args.flag("--assist") { runAssist(args) }
 if isModelFile(arg1), args.flag("--assist-probe") {
     try runAssistProbe(arg1, args)

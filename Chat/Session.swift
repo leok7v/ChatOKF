@@ -277,6 +277,7 @@ public enum TurnEvent: Sendable {
                     c.backend(), template: c.chatTemplate,
                     vocab: c.vocabCount, presets: c.samplingPresets,
                     shape: c.shape, warm: c.weightWarm(drafting: false))
+                loadedMedia = c.media()
             } else {
                 let c = try QwenMetalChat(ggufPath: path)
                 c.loadDrafters()

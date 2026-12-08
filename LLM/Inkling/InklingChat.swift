@@ -1,6 +1,20 @@
 import Foundation
 
-public typealias InklingBackend = EngineBackend<InklingMetal, Tokenizer>
+public final class InklingBackend: EngineBackend<InklingMetal, Tokenizer>,
+    @unchecked Sendable {
+
+    public override func supportsSoftTokens() async -> Bool {
+        engine.ctx.matrixUnits
+    }
+
+    public override func extendSoft(_ ids: [Int32],
+                                    spans: [SoftSpan]) async throws -> Int32 {
+        let feed = SoftFeed(spans)
+        let out = engine.extend(ids, softAt: { id in feed.row(id) })
+        if engine.shouldStop() { throw EngineError.stopped }
+        return out
+    }
+}
 
 public struct InklingChat {
     public let engine: InklingMetal
@@ -45,7 +59,7 @@ public struct InklingChat {
         return ModelShape(
             towers: base.towers,
             trainedContext: engine.capacity - InklingChat.margin,
-            embedding: engine.cfg.nEmbd, eye: nil,
+            embedding: engine.cfg.nEmbd, eye: base.eye,
             textWeights: base.textWeights)
     }
 
@@ -72,7 +86,7 @@ public struct InklingChat {
                               stops: tokenizer.eosIds)
         }
         let head = Flags.on("inkling-head") && engine.ctx.inklingLookup
-            ? InklingChat.head(beside: ggufPath) : nil
+            ? InklingChat.head(of: ggufPath) : nil
         if let head {
             try engine.loadHead(path: head, drafts: InklingChat.headDrafts)
             engine.head?.floor = InklingChat.headFloor
@@ -80,6 +94,10 @@ public struct InklingChat {
         }
         drafting = looks || head != nil
         headed = head != nil
+    }
+
+    public static func head(of path: String) -> String? {
+        InklingDraft.holdsHead(path: path) ? path : head(beside: path)
     }
 
     public static func head(beside path: String) -> String? {
@@ -98,5 +116,18 @@ public struct InklingChat {
 
     public func backend() -> InklingBackend {
         InklingBackend(engine: engine, tokenizer: tokenizer)
+    }
+
+    public func media() -> InklingMedia? {
+        let g = engine.model.gguf
+        let pads = tokenizer.encode(InklingMedia.pad, addSpecial: true)
+        var out: InklingMedia? = nil
+        if g.string("clip.vision.projector_type") == InklingMedia.projector,
+           engine.ctx.matrixUnits, pads.count == 1 {
+            precondition(g.tensor("mm.2.weight").dims[1] == engine.cfg.nEmbd,
+                         "the projector does not end at the text width")
+            out = InklingMedia(engine: engine, pad: pads[0])
+        }
+        return out
     }
 }

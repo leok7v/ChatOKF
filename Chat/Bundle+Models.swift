@@ -190,7 +190,7 @@ public enum Models {
     }
 
     public static let inkling = "Inkling-2-Mini"
-    static let inklingFloor = 32
+    static let inklingFloor = 24
     private static let e2b = "gemma-4-E2B"
     private static let e4b = "gemma-4-E4B"
 

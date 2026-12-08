@@ -170,7 +170,8 @@ import UniformTypeIdentifiers
         let saved = asked.isEmpty
             ? UserDefaults.standard.string(forKey: "modelName") ?? Models.start
             : asked
-        return Models.all.contains(saved) ? saved : Models.start
+        let known = asked.isEmpty ? Models.all : Models.every
+        return known.contains(saved) ? saved : Models.start
     }
     var modelName: String = ChatModel.startModel()
     var downloadName: String? = nil
@@ -1140,6 +1141,7 @@ import UniformTypeIdentifiers
             } else if ModelCatalog.source(name) != nil {
                 downloadName = name
                 status = "download required"
+                if Flags.on("download") { beginFirst(name) }
             } else {
                 loadError = Words.say("Model %@ is not available.", name)
             }
@@ -1447,18 +1449,28 @@ import UniformTypeIdentifiers
             benchMetrics = nil
             input = text
             caret = input.utf16.count
+            let faulted = ChatModel.majorFaults()
             send()
             await sendTask?.value
             await genTask?.value
             if let m = benchMetrics {
                 Diag.shared.report(String(
-                    format: "[bench] %@ %@ pp %.1f tg %.1f tokens %d end=%@",
+                    format: "[bench] %@ %@ pp %.1f tg %.1f tokens %d end=%@ "
+                        + "faults %d hint %@",
                     arm, modelName, m.pp, m.tg,
-                    m.thinkTokens + m.contentTokens, m.endReason))
+                    m.thinkTokens + m.contentTokens, m.endReason,
+                    ChatModel.majorFaults() - faulted,
+                    Flags.value("gather-hint") ?? ""))
             }
         }
         Diag.shared.report("[bench] done")
         benchTask = nil
+    }
+
+    private static func majorFaults() -> Int {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return usage.ru_majflt
     }
 
     private func benchPiece() {

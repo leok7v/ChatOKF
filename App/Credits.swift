@@ -69,8 +69,11 @@ enum Credits {
                terms: "Apache-2.0",
                source: "https://huggingface.co/thinkingmachines/"
                    + "Inkling-2-Mini",
-               changed: "Runs from the Unsloth GGUF quantization, the file "
-                   + "unchanged, on our own engine in Swift."),
+               changed: "Runs from the Unsloth GGUF quantization, re-hosted "
+                   + "as one file with the draft head and the vision encoder "
+                   + "inside, on our own engine in Swift. The text model's "
+                   + "weights are unchanged; the draft head's projections "
+                   + "are rounded to 8 bits."),
         Credit(name: "Supertonic 3",
                author: "Supertone Inc.",
                terms: "Open RAIL-M",

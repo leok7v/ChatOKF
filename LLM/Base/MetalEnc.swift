@@ -1510,6 +1510,46 @@ struct MetalEnc {
         pop()
     }
 
+    func geluErf(x: MTLBuffer, n: Int) {
+        var nn = UInt32(n)
+        grid1D("gelu_erf", n) { e in
+            e.setBuffer(x, offset: 0, index: 0)
+            e.setBytes(&nn, length: 4, index: 1)
+        }
+    }
+
+    func addScaledRows(x: MTLBuffer, y: MTLBuffer, bias: MTLBuffer,
+                       scale: MTLBuffer, m: Int, rows: Int) {
+        var a = VResArgs(m: UInt32(m), total: UInt32(rows * m))
+        grid1D("vit_add_scaled_rows", rows * m) { e in
+            e.setBuffer(x, offset: 0, index: 0)
+            e.setBuffer(y, offset: 0, index: 1)
+            e.setBuffer(bias, offset: 0, index: 2)
+            e.setBuffer(scale, offset: 0, index: 3)
+            e.setBytes(&a, length: MemoryLayout<VResArgs>.stride, index: 4)
+        }
+    }
+
+    func adjacentRope(q: MTLBuffer, k: MTLBuffer, v: MTLBuffer,
+                      qBias: MTLBuffer, kBias: MTLBuffer, vBias: MTLBuffer,
+                      cos: MTLBuffer, sin: MTLBuffer, qkv: MTLBuffer,
+                      embd: Int, headDim: Int, nHead: Int, N: Int) {
+        var a = VQkvArgs(e: UInt32(embd), headDim: UInt32(headDim),
+                         nHead: UInt32(nHead), N: UInt32(N))
+        grid1D("vit_rope_adjacent_qkv", N * nHead * (headDim / 2)) { e in
+            e.setBuffer(q, offset: 0, index: 0)
+            e.setBuffer(k, offset: 0, index: 1)
+            e.setBuffer(v, offset: 0, index: 2)
+            e.setBuffer(qBias, offset: 0, index: 3)
+            e.setBuffer(kBias, offset: 0, index: 4)
+            e.setBuffer(vBias, offset: 0, index: 5)
+            e.setBuffer(cos, offset: 0, index: 6)
+            e.setBuffer(sin, offset: 0, index: 7)
+            e.setBuffer(qkv, offset: 0, index: 8)
+            e.setBytes(&a, length: MemoryLayout<VQkvArgs>.stride, index: 9)
+        }
+    }
+
     // The matrix kernel reads a whole FA_Q=8 tile of rows whatever N is, so
     // `blocks` has to answer 8 rows past the batch.
     func attnBatch(qN: MTLBuffer, kAddr: MTLBuffer, vAddr: MTLBuffer,
@@ -1700,4 +1740,8 @@ struct VRopeArgs {
 struct VAttnArgs {
     var n: UInt32; var e: UInt32; var hd: UInt32; var nHead: UInt32
     var scale: Float
+}
+struct VResArgs { var m: UInt32; var total: UInt32 }
+struct VQkvArgs {
+    var e: UInt32; var headDim: UInt32; var nHead: UInt32; var N: UInt32
 }

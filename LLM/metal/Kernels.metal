@@ -5001,6 +5001,77 @@ kernel void vit_attn(
     }
 }
 
+inline float vit_erf(float x) {
+    const float a = fabs(x);
+    const float t = 1.0f / (1.0f + 0.3275911f * a);
+    const float p = ((((1.061405429f * t - 1.453152027f) * t
+                       + 1.421413741f) * t - 0.284496736f) * t
+                     + 0.254829592f) * t;
+    return copysign(1.0f - p * precise::exp(-a * a), x);
+}
+
+kernel void gelu_erf(device float * x [[buffer(0)]],
+                     constant uint & n [[buffer(1)]],
+                     uint gid [[thread_position_in_grid]]) {
+    if (gid < n) {
+        const float v = x[gid];
+        x[gid] = 0.5f * v * (1.0f + vit_erf(v * 0.70710678118654752f));
+    }
+}
+
+struct VResArgs { uint m; uint total; };
+
+kernel void vit_add_scaled_rows(
+        device       float * x    [[buffer(0)]],
+        device const float * y    [[buffer(1)]],
+        device const float * bias [[buffer(2)]],
+        device const float * s    [[buffer(3)]],
+        constant VResArgs  & a    [[buffer(4)]],
+        uint gid [[thread_position_in_grid]]) {
+    if (gid < a.total) {
+        const uint c = gid % a.m;
+        x[gid] += (y[gid] + bias[c]) * s[c];
+    }
+}
+
+struct VQkvArgs { uint e; uint headDim; uint nHead; uint N; };
+
+kernel void vit_rope_adjacent_qkv(
+        device const float * q    [[buffer(0)]],
+        device const float * k    [[buffer(1)]],
+        device const float * v    [[buffer(2)]],
+        device const float * qb   [[buffer(3)]],
+        device const float * kb   [[buffer(4)]],
+        device const float * vb   [[buffer(5)]],
+        device const float * cosT [[buffer(6)]],
+        device const float * sinT [[buffer(7)]],
+        device       float * qkv  [[buffer(8)]],
+        constant VQkvArgs  & a    [[buffer(9)]],
+        uint gid [[thread_position_in_grid]]) {
+    const uint hf = a.headDim / 2;
+    const uint per = a.nHead * hf;
+    if (gid < a.N * per) {
+        const uint s = gid / per;
+        const uint r = gid % per;
+        const uint j = r % hf;
+        const uint i = (r / hf) * a.headDim + 2 * j;
+        const ulong src = (ulong) s * a.e + i;
+        const ulong dst = (ulong) s * 3 * a.e + i;
+        const float c = cosT[s * hf + j];
+        const float n = sinT[s * hf + j];
+        const float q0 = q[src] + qb[i];
+        const float q1 = q[src + 1] + qb[i + 1];
+        const float k0 = k[src] + kb[i];
+        const float k1 = k[src + 1] + kb[i + 1];
+        qkv[dst] = q0 * c - q1 * n;
+        qkv[dst + 1] = q0 * n + q1 * c;
+        qkv[dst + a.e] = k0 * c - k1 * n;
+        qkv[dst + a.e + 1] = k0 * n + k1 * c;
+        qkv[dst + 2 * a.e] = v[src] + vb[i];
+        qkv[dst + 2 * a.e + 1] = v[src + 1] + vb[i + 1];
+    }
+}
+
 kernel void silu_inplace(device float * x [[buffer(0)]],
                          constant uint & n [[buffer(1)]],
                          uint gid [[thread_position_in_grid]]) {

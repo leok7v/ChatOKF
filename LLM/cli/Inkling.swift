@@ -96,7 +96,8 @@ import LLM
                                 template: chat.chatTemplate,
                                 vocabCount: chat.tokenizer.vocabCount,
                                 presets: chat.samplingPresets,
-                                attachments: Attachments())
+                                attachments: Attachments(),
+                                media: chat.media())
         err("ready (Metal/GPU; vocab \(loaded.vocabCount)).\n")
         if args.flag("--template") {
             do {
