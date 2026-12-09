@@ -191,10 +191,12 @@ private final class Served: @unchecked Sendable {
     private var failAt: Int64? = nil
     private var slowEvery = 0
     private var delay: TimeInterval = 0
+    private var round = 0
 
     func reset(_ blob: Data, failAt: Int64? = nil, slowEvery: Int = 0,
                delay: TimeInterval = 0) {
         lock.lock()
+        round += 1
         self.blob = blob
         self.count = 0
         self.bytes = 0
@@ -204,21 +206,28 @@ private final class Served: @unchecked Sendable {
         lock.unlock()
     }
 
-    func plan(_ from: Int64) -> (fail: Bool, sleep: TimeInterval) {
+    struct Plan {
+        let fail: Bool
+        let sleep: TimeInterval
+        let round: Int
+    }
+
+    func plan(_ from: Int64) -> Plan {
         lock.lock()
         count += 1
         let fail = failAt == from
         if fail { failAt = nil }
         let slow = slowEvery > 0 && count % slowEvery == 0
+        let out = Plan(fail: fail, sleep: slow ? delay : 0, round: round)
         lock.unlock()
-        return (fail, slow ? delay : 0)
+        return out
     }
 
-    func body(_ from: Int64, _ to: Int64) -> Data {
+    func body(_ from: Int64, _ to: Int64, round asked: Int) -> Data {
         lock.lock()
         let hi = min(Int(to) + 1, blob.count)
         let out = blob.subdata(in: Int(from)..<hi)
-        bytes += Int64(out.count)
+        if asked == round { bytes += Int64(out.count) }
         lock.unlock()
         return out
     }
@@ -262,14 +271,13 @@ private final class RangeServer: URLProtocol {
         }
     }
 
-    private func serve(_ from: Int64, _ to: Int64,
-                       _ plan: (fail: Bool, sleep: TimeInterval)) {
+    private func serve(_ from: Int64, _ to: Int64, _ plan: Served.Plan) {
         if plan.sleep > 0 { Thread.sleep(forTimeInterval: plan.sleep) }
         if plan.fail {
             client?.urlProtocol(self, didFailWithError:
                                 URLError(.networkConnectionLost))
         } else if let url = request.url {
-            let body = RangeServer.store.body(from, to)
+            let body = RangeServer.store.body(from, to, round: plan.round)
             let last = from + Int64(body.count) - 1
             let head = [
                 "Content-Length": "\(body.count)",
@@ -474,15 +482,13 @@ struct HubFetchTests {
         let span: Int64 = 256 << 10
         let (blob, e) = fixture(24, span)
         let part = scratch()
-        RangeServer.store.reset(blob, slowEvery: 1, delay: 0.02)
+        RangeServer.store.reset(blob, slowEvery: 1, delay: 0.05)
         let p = pump()
         let u = try url()
         let job = Task {
             try await HubFetch.fill(u, e, part, p, { _ in }, span: span)
         }
-        while RangeServer.store.requests < 6 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await committedReaches(part, span)
         job.cancel()
         let outcome = await job.result
         #expect(throws: (any Error).self) { try outcome.get() }
