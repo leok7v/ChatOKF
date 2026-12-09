@@ -23,6 +23,15 @@ on:
       - 'README.md'
       - 'LICENSE'
   pull_request:
+  # By hand, from the Actions page or `gh workflow run swift.yml -f
+  # only=MDTests/KaTeXGoldenTests`. `only` names one test bundle, class
+  # or test, and an empty `only` runs the whole suite.
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'A test to run alone, as Bundle/Class/test'
+        required: false
+        default: ''
 
 # A newer push to the same ref makes the older run pointless.
 concurrency:
@@ -81,8 +90,10 @@ jobs:
           get supertonic c8b0e4ee7181c403f4c01ed2f76e9c725128eaf6 \
             supertonic-q4.safetensors 79154016
       - name: Test
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
             -destination 'platform=macOS' \
-            -skip-testing:MDTests/KaTeXGoldenTests/testLayoutIsUnchanged \
+            ${ONLY:+-only-testing:$ONLY} \
             CODE_SIGNING_ALLOWED=NO test

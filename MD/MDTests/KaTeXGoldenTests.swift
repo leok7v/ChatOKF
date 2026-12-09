@@ -1,9 +1,7 @@
-import CryptoKit
+import CoreText
 import XCTest
 @testable import MD
 
-// The equivalence gate for KaTeX.swift: metrics plus a pixel hash per
-// formula. Re-baseline with KATEX_GOLDEN_UPDATE=1 after a deliberate change.
 @MainActor
 final class KaTeXGoldenTests: XCTestCase {
 
@@ -69,6 +67,7 @@ final class KaTeXGoldenTests: XCTestCase {
         ("long-brace",
          "\\overbrace{a+b+c+d+e+f+g+h+i+j+k+l+m}^{n}"),
         ("long-arrow", "A \\xrightarrow[\\text{a long label}]{f} B"),
+        ("cjk-text", "\\text{\u{4E2D}\u{6587}} = x"),
     ]
 
     static var goldenURL: URL {
@@ -77,61 +76,154 @@ final class KaTeXGoldenTests: XCTestCase {
             .appendingPathComponent("katex-golden.txt")
     }
 
-    // Metrics to four decimals plus a hash of the rendered pixels.
-    static func fingerprint(_ tex: String) -> String {
-        var result = "REFUSED"
-        if let layout = TeX.layout(tex, size: 20) {
-            let metrics = String(format: "%.4f %.4f %.4f %.4f",
-                                 snapped(layout.width),
-                                 snapped(layout.ascent),
-                                 snapped(layout.descent),
-                                 snapped(layout.bodyOrigin))
-            var pixels = "no-image"
-            if let cg = layout.cgImage(scale: 2, padding: 8,
-                                       background: nil, color: nil),
-               let data = cg.dataProvider?.data as Data? {
-                let digest = SHA256.hash(data: data)
-                pixels = digest.map { b in String(format: "%02x", b) }
-                    .joined().prefix(16).description
-            }
-            result = metrics + " " + pixels
-        }
-        return result
+    static let tolerance = 0.01
+    static let textTolerance = 0.05
+    static let inkTolerance = 0.10
+
+    static func f(_ v: CGFloat) -> String {
+        String(format: "%.4f", abs(v) < 0.00005 ? 0 : v)
     }
 
-    private static func snapped(_ v: CGFloat) -> CGFloat {
-        abs(v) < 0.00005 ? 0 : v
+    static func hex(_ color: CGColor?) -> String {
+        let c = color?.components ?? []
+        return c.count < 3 ? "-" : c.prefix(3).map { v in
+            String(format: "%02x", Int((v * 255).rounded()))
+        }.joined()
+    }
+
+    static func drawn(_ box: Box, x: CGFloat, y: CGFloat, ink: CGColor?,
+                      font: MathFontFile, into out: inout [String]) {
+        let color = box.color ?? ink
+        let at = f(x) + " " + f(y)
+        switch box.kind {
+        case .glyph(let g, let size):
+            let name = CTFontCopyNameForGlyph(font.ctFont(size), g)
+                as String? ?? "gid\(g)"
+            out.append("  g \(name) \(hex(color)) \(f(size)) \(at)")
+        case .line(let line):
+            let w = CTLineGetTypographicBounds(line, nil, nil, nil)
+            out.append("  t \(CTLineGetGlyphCount(line)) \(hex(color)) "
+                       + at + " " + f(CGFloat(w)))
+        case .rule:
+            out.append("  r \(hex(color)) \(f(x)) \(f(y - box.depth)) "
+                       + f(box.width) + " " + f(box.height + box.depth))
+        case .diagonal:
+            out.append("  d \(hex(color)) \(f(x)) \(f(y - box.depth)) "
+                       + f(box.width) + " " + f(box.height + box.depth)
+                       + " " + f(box.stroke))
+        case .list:
+            break
+        }
+        for (child, dx, dy) in box.children {
+            drawn(child, x: x + dx, y: y + dy, ink: color, font: font,
+                  into: &out)
+        }
+    }
+
+    static func inked(_ image: CGImage) -> String {
+        var marked = 0
+        if let data = image.dataProvider?.data as Data? {
+            let row = image.bytesPerRow
+            for y in 0..<image.height {
+                for x in 0..<image.width where data[y * row + x * 4 + 3] > 0 {
+                    marked += 1
+                }
+            }
+        }
+        return "  ink \(image.width) \(image.height) "
+            + f(CGFloat(marked) / CGFloat(max(1, image.width * image.height)))
+    }
+
+    static func record(_ name: String, _ tex: String) -> [String] {
+        var out = [name + " REFUSED"]
+        if let layout = TeX.layout(tex, size: 20) {
+            out = ["\(name) \(f(layout.width)) \(f(layout.ascent)) "
+                   + "\(f(layout.descent)) \(f(layout.bodyOrigin))"]
+            MathFontFile.lock.lock()
+            drawn(layout.box, x: 0, y: 0, ink: nil, font: layout.font,
+                  into: &out)
+            MathFontFile.lock.unlock()
+            let image = layout.cgImage(scale: 2, padding: 8,
+                                       background: nil, color: nil)
+            out.append(image.map { cg in inked(cg) } ?? "  ink none")
+        }
+        return out
     }
 
     static func current() -> String {
-        var lines: [String] = []
-        for entry in corpus {
-            lines.append(entry.name + "  " + fingerprint(entry.tex))
+        corpus.flatMap { entry in record(entry.name, entry.tex) }
+            .joined(separator: "\n") + "\n"
+    }
+
+    static func allowed(_ kind: Substring, _ field: Int,
+                        _ pinned: Double) -> Double {
+        var out = tolerance
+        if kind == "t" { out = textTolerance }
+        if kind == "ink" {
+            out = field == 3 ? max(0.002, pinned * inkTolerance) : 1
         }
-        return lines.joined(separator: "\n") + "\n"
+        return out
+    }
+
+    static func differs(_ pinned: Substring, _ ran: Substring) -> String? {
+        let was = pinned.split(separator: " ")
+        let now = ran.split(separator: " ")
+        var out: String? = was.count == now.count ? nil : "another shape"
+        for (i, pair) in zip(was, now).enumerated() where out == nil {
+            if let a = Double(pair.0), let b = Double(pair.1) {
+                if abs(a - b) > allowed(was[0], i, a) {
+                    out = String(format: "field %d moved by %.4f", i, b - a)
+                }
+            } else if pair.0 != pair.1 {
+                out = "\(pair.0) became \(pair.1)"
+            }
+        }
+        return out
+    }
+
+    static func drift(_ golden: String, _ now: String) -> [String] {
+        let was = golden.split(separator: "\n")
+        let ran = now.split(separator: "\n")
+        var out: [String] = was.count == ran.count ? []
+            : ["\(was.count) lines pinned, \(ran.count) ran"]
+        var formula = Substring("")
+        for (a, b) in zip(was, ran) {
+            if !a.hasPrefix(" ") { formula = a.split(separator: " ")[0] }
+            if let why = differs(a, b) {
+                out.append("\(formula): \(why)\n  pin: \(a)\n  run: \(b)")
+            }
+        }
+        return out
     }
 
     func testLayoutIsUnchanged() throws {
         let now = Self.current()
+        let golden = try? String(contentsOf: Self.goldenURL, encoding: .utf8)
         let updating = ProcessInfo.processInfo
             .environment["KATEX_GOLDEN_UPDATE"] != nil
-        if updating {
+        if updating || golden == nil {
             try now.write(to: Self.goldenURL, atomically: true,
                           encoding: .utf8)
+            XCTAssertTrue(updating, "WROTE a missing baseline, run again")
+        } else {
+            let moved = Self.drift(golden!, now)
+            XCTAssertTrue(moved.isEmpty, "KaTeX draws \(moved.count) "
+                          + "item(s) another way:\n"
+                          + moved.prefix(40).joined(separator: "\n"))
         }
-        let golden = try String(contentsOf: Self.goldenURL, encoding: .utf8)
-        if golden != now {
-            let was = golden.split(separator: "\n", omittingEmptySubsequences: false)
-            let is0 = now.split(separator: "\n", omittingEmptySubsequences: false)
-            var drift: [String] = []
-            for (i, line) in is0.enumerated() where i < was.count {
-                if line != was[i] {
-                    drift.append("  golden: \(was[i])\n  now:    \(line)")
-                }
-            }
-            XCTFail("KaTeX layout changed on \(drift.count) formula(s):\n"
-                    + drift.joined(separator: "\n"))
-        }
+    }
+
+    func testAMovedGlyphIsNamedAndASmallDriftPasses() {
+        let pin = "frac 17.7667 22.3800 13.0400 0.0000\n"
+            + "  g a - 14.0000 4.6100 12.3000\n  ink 68 103 0.0400\n"
+        let near = pin.replacingOccurrences(of: "12.3000", with: "12.3050")
+            .replacingOccurrences(of: "0.0400", with: "0.0430")
+        let far = pin.replacingOccurrences(of: "12.3000", with: "12.7200")
+        let other = pin.replacingOccurrences(of: "g a ", with: "g b ")
+        XCTAssertEqual(Self.drift(pin, near), [])
+        XCTAssertEqual(Self.drift(pin, far).count, 1)
+        XCTAssertTrue(Self.drift(pin, far)[0].contains("moved by 0.4200"))
+        XCTAssertTrue(Self.drift(pin, other)[0].contains("a became b"))
     }
 
     private func measured(_ tex: String,
