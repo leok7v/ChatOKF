@@ -114,7 +114,7 @@ private func puzzleRuns(_ model: String, _ cap: Int,
                                          onReasoning: { r in
             if reasoning.add(r) == thinkCap {
                 err("  [quick] Quick Answer pressed\n")
-                Task { await session.requestQuickAnswer() }
+                session.requestQuickAnswer()
             }
         }) {
             content += piece
@@ -378,7 +378,7 @@ private func spaced(_ thing: String) -> String {
             let why = "In one short sentence of twenty words or less, "
                 + "explain why \(turn.asked.key)'s thing is the \(pick)."
             for await piece in session.reply(why) { said += piece }
-            let end = await session.lastMetrics.endReason
+            let end = session.lastMetrics.endReason
             try await session.resume(saved)
             print("explain \(i + 1) [\(end)] \(said)")
         }
@@ -391,7 +391,7 @@ private func spaced(_ thing: String) -> String {
         mentioned[turn.asked.key] = 4 * i + 4
         let vh = held[kept] ?? (0, 0, 0)
         held[kept] = (vh.0 + (ok ? 1 : 0), vh.1 + 1, vh.2 + p)
-        let ctx = await session.lastMetrics.ctx
+        let ctx = session.lastMetrics.ctx
         peak = max(peak, ctx)
         right += ok ? 1 : 0
         mass += p

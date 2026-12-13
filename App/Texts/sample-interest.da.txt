@@ -1,0 +1,1 @@
+En opsparingskonto starter med 1.000 dollars og giver 5% i rente hvert år, så saldoen hvert år ganges med 1,05. Brug lommeregneren til at finde saldoen efter 22 år.

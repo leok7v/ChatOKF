@@ -25,129 +25,106 @@ func runMeta(_ args: CommandArgs) {
     exit(status)
 }
 
-func runDrafter(_ args: CommandArgs) {
-    let v = args.values("--drafter", 3)
+private struct GraftMode {
+    let flag: String
+    let tag: String
+    let usage: String
+    let part: String
+    let lacks: String?
+    let run: (String, String, String) throws -> GGUFGraft.Report
+}
+
+private func graftStatus(_ args: CommandArgs, _ m: GraftMode) -> Int32 {
+    let v = args.values(m.flag, 3)
     let text = v.count > 0 ? v[0] : ""
     let donor = v.count > 1 ? v[1] : ""
     let out = v.count > 2 ? v[2] : ""
     var status: Int32 = 0
     if text.isEmpty || donor.isEmpty || out.isEmpty {
-        err("usage: chatokf-cli x --drafter <text.gguf> <donor.gguf> "
-            + "<out.gguf>\n")
+        err("usage: chatokf-cli x \(m.flag) \(m.usage)\n")
         status = 2
     } else {
         let t0 = Date()
         do {
-            let report = try GGUFGraft.graft(
-                text: text, donor: donor, to: out, tensors: ["blk."],
-                keys: ["qwen35.block_count",
-                       "qwen35.nextn_predict_layers"])
-            err(String(format: "[drafter] %d text + %d drafter tensors, "
+            let report = try m.run(text, donor, out)
+            err(String(format: "[\(m.tag)] %d text + %d \(m.part) tensors, "
                        + "%d keys, %.1f GB in %.1fs\n", report.text,
                        report.tower, report.keys,
                        Double(report.bytes) / 1e9,
                        Date().timeIntervalSince(t0)))
-            if report.tower == 0 {
-                err("[drafter] FAIL -- the donor adds no block\n")
+            if let lacks = m.lacks, report.tower == 0 {
+                err("[\(m.tag)] FAIL -- the donor adds no \(lacks)\n")
                 status = 1
             }
         } catch {
-            err("[drafter] \(error)\n")
+            err("[\(m.tag)] \(error)\n")
             status = 1
         }
     }
-    exit(status)
+    return status
+}
+
+func runDrafter(_ args: CommandArgs) {
+    exit(graftStatus(args, GraftMode(
+        flag: "--drafter", tag: "drafter",
+        usage: "<text.gguf> <donor.gguf> <out.gguf>", part: "drafter",
+        lacks: "block") { text, donor, out in
+        try GGUFGraft.graft(
+            text: text, donor: donor, to: out, tensors: ["blk."],
+            keys: ["qwen35.block_count", "qwen35.nextn_predict_layers"])
+    }))
 }
 
 func runHead(_ args: CommandArgs) {
-    let v = args.values("--head-in", 3)
-    let text = v.count > 0 ? v[0] : ""
-    let donor = v.count > 1 ? v[1] : ""
-    let out = v.count > 2 ? v[2] : ""
-    var status: Int32 = 0
-    if text.isEmpty || donor.isEmpty || out.isEmpty {
-        err("usage: chatokf-cli x --head-in <text.gguf> <head.gguf> "
-            + "<out.gguf>\n")
-        status = 2
-    } else {
-        let t0 = Date()
-        do {
-            let report = try GGUFGraft.graft(
-                text: text, donor: donor, to: out, tensors: [""],
-                keys: ["dflash."], prefix: "dflash.")
-            err(String(format: "[head] %d text + %d head tensors, "
-                       + "%d keys, %.1f GB in %.1fs\n", report.text,
-                       report.tower, report.keys,
-                       Double(report.bytes) / 1e9,
-                       Date().timeIntervalSince(t0)))
-            if report.tower == 0 {
-                err("[head] FAIL -- the donor adds no head\n")
-                status = 1
-            }
-        } catch {
-            err("[head] \(error)\n")
-            status = 1
-        }
-    }
-    exit(status)
+    exit(graftStatus(args, GraftMode(
+        flag: "--head-in", tag: "head",
+        usage: "<text.gguf> <head.gguf> <out.gguf>", part: "head",
+        lacks: "head") { text, donor, out in
+        try GGUFGraft.graft(
+            text: text, donor: donor, to: out, tensors: [""],
+            keys: ["dflash."], prefix: "dflash.")
+    }))
 }
 
 func runAssist(_ args: CommandArgs) {
-    let v = args.values("--assist", 3)
-    let text = v.count > 0 ? v[0] : ""
-    let donor = v.count > 1 ? v[1] : ""
-    let out = v.count > 2 ? v[2] : ""
-    var status: Int32 = 0
-    if text.isEmpty || donor.isEmpty || out.isEmpty {
-        err("usage: chatokf-cli x --assist <text.gguf> <donor.gguf> "
-            + "<out.gguf>\n")
-        status = 2
-    } else {
-        let t0 = Date()
-        do {
-            let report = try GGUFGraft.graft(
-                text: text, donor: donor, to: out,
-                tensors: ["assist."], keys: ["gemma4.assist."])
-            err(String(format: "[assist] %d text + %d head tensors, "
-                       + "%d keys, %.1f GB in %.1fs\n", report.text,
-                       report.tower, report.keys,
-                       Double(report.bytes) / 1e9,
-                       Date().timeIntervalSince(t0)))
-            if report.tower == 0 {
-                err("[assist] FAIL -- the donor adds no head\n")
-                status = 1
-            }
-        } catch {
-            err("[assist] \(error)\n")
-            status = 1
-        }
-    }
-    exit(status)
+    exit(graftStatus(args, GraftMode(
+        flag: "--assist", tag: "assist",
+        usage: "<text.gguf> <donor.gguf> <out.gguf>", part: "head",
+        lacks: "head") { text, donor, out in
+        try GGUFGraft.graft(
+            text: text, donor: donor, to: out,
+            tensors: ["assist."], keys: ["gemma4.assist."])
+    }))
+}
+
+func runDraftHead(_ args: CommandArgs) {
+    exit(graftStatus(args, GraftMode(
+        flag: "--draft-head", tag: "draft-head",
+        usage: "<model.ggxf> <dflash.gguf> <out.ggxf>", part: "head",
+        lacks: "head") { text, donor, out in
+        try GGUFGraft.graft(
+            text: text, donor: donor, to: out, tensors: [""],
+            keys: ["dflash.", "tokenizer.ggml.mask_token_id"],
+            prefix: "dflash.")
+    }))
+}
+
+func runTable(_ args: CommandArgs) {
+    exit(graftStatus(args, GraftMode(
+        flag: "--table", tag: "table",
+        usage: "<first.gguf> <table.gguf> <out.ggxf>", part: "table",
+        lacks: "table") { text, donor, out in
+        try GGUFGraft.graft(
+            text: text, donor: donor, to: out,
+            tensors: ["per_layer_token_embd."], keys: [], drop: ["split."])
+    }))
 }
 
 func runGraft(_ args: CommandArgs) {
-    let v = args.values("--graft", 3)
-    let text = v.count > 0 ? v[0] : ""
-    let donor = v.count > 1 ? v[1] : ""
-    let out = v.count > 2 ? v[2] : ""
-    var status: Int32 = 0
-    if text.isEmpty || donor.isEmpty || out.isEmpty {
-        err("usage: chatokf-cli x --graft <text.gguf> <donor.gguf> "
-            + "<out.gguf>\n")
-        status = 2
-    } else {
-        let t0 = Date()
-        do {
-            let report = try GGUFGraft.graft(text: text, donor: donor,
-                                             to: out)
-            err(String(format: "[graft] %d text + %d tower tensors, %d keys, "
-                       + "%.1f GB in %.1fs\n", report.text, report.tower,
-                       report.keys, Double(report.bytes) / 1e9,
-                       Date().timeIntervalSince(t0)))
-        } catch {
-            err("[graft] \(error)\n")
-            status = 1
-        }
-    }
-    exit(status)
+    exit(graftStatus(args, GraftMode(
+        flag: "--graft", tag: "graft",
+        usage: "<text.gguf> <donor.gguf> <out.gguf>", part: "tower",
+        lacks: nil) { text, donor, out in
+        try GGUFGraft.graft(text: text, donor: donor, to: out)
+    }))
 }

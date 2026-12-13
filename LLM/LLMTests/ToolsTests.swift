@@ -480,6 +480,19 @@ final class ToolsTests: XCTestCase {
         XCTAssertEqual(Tools.parse(newlined)?.functionName, "calculator")
     }
 
+    func testACarriageReturnLineFeedKeepsTheCall() {
+        let json: Substring = "\r\n{\"name\":\"web_search\","
+            + "\"arguments\":{\"query\":\"dark matter\"}}\r\n"
+        let tc = Tools.parse(json)
+        XCTAssertEqual(tc?.functionName, "web_search")
+        XCTAssertEqual(tc?.params.first?.value, "dark matter")
+        let xml: Substring = "<\r\nfunction=web_search>"
+            + "<parameter=query>\r\ndark matter\r\n</parameter></function>"
+        let call = Tools.parse(xml)
+        XCTAssertEqual(call?.functionName, "web_search")
+        XCTAssertEqual(call?.params.first?.value, "dark matter")
+    }
+
     func testFindToolCall() {
         let stream = "reasoning... <tool_call><function=x></function>"
             + "</tool_call> trailing"

@@ -94,4 +94,32 @@ final class StateBytesTests: XCTestCase {
             XCTAssertEqual(r.bytes().count, 0)
         }
     }
+
+    func testARunLongerThanAnIntCanAddIsEmpty() {
+        var out = Data()
+        StateBytes.putInt(&out, Int.max)
+        StateBytes.putInt(&out, Int.max)
+        out.withUnsafeBytes { raw in
+            var r = StateBytes.Reader(raw)
+            XCTAssertEqual(r.bytes().count, 0)
+            XCTAssertEqual(r.bytes().count, 0)
+            XCTAssertEqual(r.int(), 0)
+        }
+    }
+
+    func testACountThatTheFileCannotHoldIsCut() {
+        for count in [-1, 1 << 40] {
+            var out = Data()
+            StateBytes.putInt(&out, count)
+            StateBytes.putInt(&out, 3)
+            StateBytes.putInt(&out, 4)
+            out.withUnsafeBytes { raw in
+                var r = StateBytes.Reader(raw)
+                let read = StateBytes.keyed(&r) { r in r.int() }
+                XCTAssertEqual(read[3], count < 0 ? nil : 4)
+                XCTAssertLessThanOrEqual(read.count, 2,
+                                         "a count of \(count)")
+            }
+        }
+    }
 }

@@ -1,0 +1,1 @@
+Verken met de formule van Euler e^(ix) = cos(x) + i*sin(x) en je rekenmachine: e^i (één radiaal langs de eenheidscirkel), de identiteit van Euler e^(i*pi) + 1 = 0, i^i, sqrt(i) en ln(-1). Bereken ze allemaal en leg kort uit wat ze meetkundig betekenen.

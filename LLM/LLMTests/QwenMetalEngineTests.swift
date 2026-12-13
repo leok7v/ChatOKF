@@ -50,7 +50,7 @@ struct QwenMetalEngineTests {
         e.loadLookup(NgramLookup(longest: 31, shortest: 16))
         let drafted = QwenMetalEngineTests.turns(e, chat.tokenizer,
                                                  lengths: nil)
-        let cycles = e.specCycles + e.lookCycles
+        let cycles = e.specTurn.cycles + e.lookTurn.cycles
         e.setSpeculation(false)
         let plain = QwenMetalEngineTests.turns(
             e, chat.tokenizer, lengths: drafted.map { t in t.count })
@@ -115,21 +115,56 @@ struct QwenMetalEngineTests {
         let ahead = e.pos
         e.dropQueued()
         let dropped = e.pos
-        let tail = QwenMetalEngineTests.turn(e, next, length: 8)
+        let given = drafted[drafted.count - 1]
+        let tail = QwenMetalEngineTests.turn(e, [given] + next, length: 8)
         e.setSpeculation(false)
         e.reset()
         let plain = QwenMetalEngineTests.turn(e, prompt,
                                               length: drafted.count)
         let plainPos = e.pos
         let plainTail = QwenMetalEngineTests.turn(e, next, length: 8)
-        #expect(e.lookCycles > 0)
+        #expect(e.lookTurn.cycles > 0)
         #expect(queued > 0, "the turn never stopped with a queue")
-        #expect(dropped == ahead - queued)
+        #expect(dropped == ahead - queued - 1)
         #expect(drafted == plain)
-        #expect(dropped == plainPos)
+        #expect(dropped == plainPos - 1)
         #expect(QwenMetalEngineTests.same(tail, plainTail)
                 >= QwenMetalEngineTests.laidSame,
                 Comment(rawValue: "\(tail) against \(plainTail)"))
+    }
+
+    @Test func aMaskOnAQueuedLookupDraftLaysEachTokenOnce() throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let e = chat.engine
+        e.loadLookup(NgramLookup(longest: 31, shortest: 16))
+        DraftQueue.check(e, QwenMetalEngineTests.copyPrompt(chat),
+                         vocab: e.cfg.nVocab, queue: 2)
+    }
+
+    @Test func aMaskOnAQueuedDraftOfTheHeadAppliesToTheNextToken() throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let e = chat.engine
+        e.loadMTP(drafts: 2)
+        let prompt = chat.tokenizer.encode(QwenMetalEngineTests.prompts[0],
+                                           addSpecial: true)
+        DraftQueue.check(e, prompt, vocab: e.cfg.nVocab, queue: 1)
+    }
+
+    @Test func aFaultedFeedIsTakenBack() async throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let prompt = QwenMetalEngineTests.copyPrompt(chat)
+        let e = chat.engine
+        await EngineFaults.feed(e, prompt, cut: 64) {
+            let b = e.bookmark()
+            return EngineFaults.sums([b.rec, b.conv])
+        }
+    }
+
+    @Test func aFaultedDecodeKeepsTheLaneAndThePosition() async throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        let prompt = chat.tokenizer.encode(QwenMetalEngineTests.prompts[0],
+                                           addSpecial: true)
+        try await EngineFaults.decode(chat.backend(), prompt, again: false)
     }
 
     @Test func aPartialAcceptKeepsTheLookupDrafting() throws {
@@ -139,8 +174,9 @@ struct QwenMetalEngineTests {
         e.reset()
         _ = QwenMetalEngineTests.turn(
             e, QwenMetalEngineTests.mixedPrompt(chat), length: 384)
-        #expect(e.lookAccepted < e.lookDrafted, "every draft was whole")
-        #expect(e.lookCycles >= 5, "\(e.lookCycles) cycles in 384 tokens")
+        let turn = e.lookTurn
+        #expect(turn.accepted < turn.drafted, "every draft was whole")
+        #expect(turn.cycles >= 5, "\(turn.cycles) cycles in 384 tokens")
     }
 
     private static func parked(_ e: QwenMetalEngine) throws -> URL {

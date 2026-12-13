@@ -64,4 +64,70 @@ struct NgramLookupTests {
         l.learn(seen)
         #expect(l.draft(seen, next: other[90]) == Array(other[91 ..< 107]))
     }
+
+    private static func state() -> LookupState {
+        LookupState(lookup: NgramLookup(match: 8, longest: 16, shortest: 4,
+                                        slots: 4096))
+    }
+
+    @Test func aSeededHistoryDraftsWhatTheEngineNeverFed() {
+        let text = NgramLookupTests.verse(3)
+        var s = NgramLookupTests.state()
+        Lookup.clear(&s, at: 90)
+        #expect(Lookup.draft(&s, next: text[90], at: 90).isEmpty)
+        Lookup.seed(&s, Array(text.prefix(90)), at: 90)
+        #expect(s.base == 0 && s.end == 90)
+        #expect(Lookup.draft(&s, next: text[90], at: 90)
+                == Array(text[91 ..< 107]))
+    }
+
+    @Test func aSeedLeavesAWholeHistoryAlone() {
+        let text = NgramLookupTests.verse(3)
+        var s = NgramLookupTests.state()
+        Lookup.fed(&s, text.prefix(90), at: 0)
+        _ = Lookup.draft(&s, next: text[90], at: 90)
+        s.lookup?.accepted(4, of: 16)
+        Lookup.seed(&s, Array(text.prefix(90)), at: 90)
+        #expect(s.lookup?.current == 8, "the seed cleared a whole table")
+        #expect(s.end == 90)
+    }
+
+    @Test func aRewindOutsideTheHistoryClearsTheTable() {
+        let text = NgramLookupTests.verse(3)
+        var s = NgramLookupTests.state()
+        Lookup.fed(&s, text.prefix(40), at: 50)
+        #expect(s.base == 50 && s.end == 90)
+        Lookup.rewind(&s, to: 70)
+        #expect(s.end == 70 && s.history.count == 20)
+        Lookup.rewind(&s, to: 10)
+        #expect(s.base == 10 && s.history.isEmpty)
+        Lookup.fed(&s, text.prefix(5), at: 30)
+        #expect(s.base == 30 && s.history.count == 5,
+                "tokens fed past a gap start a new history")
+    }
+
+    @Test func aStopTokenCutsADraft() {
+        let text = NgramLookupTests.verse(3)
+        var s = NgramLookupTests.state()
+        s.stops = [text[95]]
+        Lookup.fed(&s, text.prefix(90), at: 0)
+        #expect(Lookup.draft(&s, next: text[90], at: 90)
+                == Array(text[91 ..< 95]))
+        #expect(Lookup.draft(&s, next: text[90], at: 91).isEmpty,
+                "a history that does not end at the position drafted")
+    }
+
+    @Test func aLookupOfFourHalvesItsDraftOnAPartialAccept() {
+        let l = NgramLookup(match: 8, longest: 4, slots: 4096)
+        let text = NgramLookupTests.verse(3)
+        let seen = Array(text.prefix(90))
+        l.learn(seen)
+        #expect(l.draft(seen, next: text[90]) == Array(text[91 ..< 95]))
+        l.accepted(1, of: 4)
+        #expect(l.draft(seen, next: text[90]) == Array(text[91 ..< 93]))
+        l.accepted(1, of: 2)
+        #expect(l.draft(seen, next: text[90]) == Array(text[91 ..< 93]))
+        l.accepted(2, of: 2)
+        #expect(l.draft(seen, next: text[90]) == Array(text[91 ..< 95]))
+    }
 }

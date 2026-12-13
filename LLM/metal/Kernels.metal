@@ -254,8 +254,8 @@ inline void gemm_mm_impl(
         device const uchar * weights,
         device const float * X,
         device       float * dst,
-        constant GemvArgs  & a,
-        constant uint      & N,
+        GemvArgs             a,
+        uint                 N,
         threadgroup uchar  * shmem,
         uint3  tgpig,
         ushort tiitg,
@@ -319,19 +319,39 @@ inline void gemm_mm_impl(
 }
 
 // A kernel cannot be a template in MSL, so each is a named entry point.
-#define GEMM_MM_KERNEL(NAME, BLOCK, REG, NSUB, QK, DQ)                      \
-kernel void NAME(                                                           \
+#define MM_TILE_HEAD                                                        \
         device const uchar * weights [[buffer(0)]],                         \
         device const float * X       [[buffer(1)]],                         \
         device       float * dst     [[buffer(2)]],                         \
-        constant GemvArgs  & a       [[buffer(3)]],                         \
-        constant uint      & N       [[buffer(4)]],                         \
+        constant GemvArgs  & a       [[buffer(3)]]
+
+#define MM_TILE_TAIL                                                        \
         threadgroup uchar  * shmem   [[threadgroup(0)]],                    \
         uint3  tgpig [[threadgroup_position_in_grid]],                      \
         ushort tiitg [[thread_index_in_threadgroup]],                       \
-        ushort sgitg [[simdgroup_index_in_threadgroup]]) {                  \
+        ushort sgitg [[simdgroup_index_in_threadgroup]]
+
+#define GEMM_MM_KERNEL(NAME, BLOCK, REG, NSUB, QK, DQ)                      \
+kernel void NAME(MM_TILE_HEAD,                                              \
+                 constant uint & N [[buffer(4)]],                           \
+                 MM_TILE_TAIL) {                                            \
     gemm_mm_impl<BLOCK, REG, NSUB, QK, DQ>(                                 \
         weights, X, dst, a, N, shmem, tgpig, tiitg, sgitg);                 \
+}
+
+struct MoeTile { uint expert; uint col; uint count; };
+
+#define GEMM_MM_ID_KERNEL(NAME, BLOCK, REG, NSUB, QK, DQ)                   \
+kernel void NAME(MM_TILE_HEAD,                                              \
+                 device const MoeTile * tiles  [[buffer(4)]],               \
+                 constant ulong       & stride [[buffer(5)]],               \
+                 MM_TILE_TAIL) {                                            \
+    const MoeTile t = tiles[tgpig.x];                                       \
+    GemvArgs at = a;                                                        \
+    at.woff += stride * t.expert;                                           \
+    gemm_mm_impl<BLOCK, REG, NSUB, QK, DQ>(                                 \
+        weights, X + (ulong) t.col * a.K, dst + (ulong) t.col * a.M, at,    \
+        t.count, shmem, uint3(0, tgpig.y, 0), tiitg, sgitg);                \
 }
 
 GEMM_MM_KERNEL(q2_0_gemm_mm_h, block_q2_0, half,  8, 128, dq_q2_0_h)
@@ -435,9 +455,22 @@ static inline void dq_f32_f(device const block_f32x32 * xb, short il,
 
 GEMM_MM_KERNEL(f32_gemm_mm_f, block_f32x32, float, 2, 32, dq_f32_f)
 
+static inline void dq_bf16_f(device const block_bf16x32 * xb, short il,
+                             thread float4x4 & reg) {
+    device const ushort * v = xb->v + il * 16;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            reg[i][j] = as_type<float>((uint) v[i * 4 + j] << 16);
+        }
+    }
+}
+
+GEMM_MM_KERNEL(bf16_gemm_mm_f, block_bf16x32, float, 2, 32, dq_bf16_f)
+
 // Generated from ggml-common.h, hence a header. It sits BELOW simd_mm_slice
 // and store_mm_tile because the IQ tile shares them.
 #include "IQTables.h"
+#include "KQuants.h"
 
 
 // Ported from LLM/Quantize, which is gated bit-for-bit against ggml. dq_sub
@@ -458,17 +491,9 @@ GEMM_MM_KERNEL(f32_gemm_mm_f, block_f32x32, float, 2, 32, dq_f32_f)
 
 // A super-block is 50..144 bytes, so nothing inside one is reliably aligned
 // for a ushort/uint cast. Every multi-byte field is assembled from bytes.
-inline ushort iq_u16(device const uchar *p) {
-    return (ushort) p[0] | ((ushort) p[1] << 8);
-}
-
 inline uint iq_u32(device const uchar *p) {
     return (uint) p[0] | ((uint) p[1] << 8)
          | ((uint) p[2] << 16) | ((uint) p[3] << 24);
-}
-
-inline float iq_f16(device const uchar *p) {
-    return (float) as_type<half>(iq_u16(p));
 }
 
 inline float iq_sgn(uchar signs, uint j, float v) {
@@ -610,13 +635,6 @@ inline void dq_sub_iq3s(device const uchar *b, uint ib, thread float *w) {
     }
 }
 
-// Byte 0 first (little endian), so element 4i of a sub-block is word i's low
-// byte.
-__attribute__((always_inline))
-inline float4 nib4(uint word) {
-    return float4(as_type<uchar4>(word));
-}
-
 inline void put4(thread float *w, uint at, float4 v) {
     w[at] = v.x;
     w[at + 1] = v.y;
@@ -627,12 +645,7 @@ inline void put4(thread float *w, uint at, float4 v) {
 // A 136-byte block is 8-byte aligned, so the 16 codes of a sub-block are two
 // uint2 loads; the low nibble of byte j is element j and the high one j+16.
 inline void dq_sub_iq4xs(device const uchar *b, uint ib, thread float *w) {
-    const float d = iq_f16(b);
-    const ushort sh = iq_u16(b + 2);
-    const uchar sl = b[4 + ib / 2];
-    const int ls = (int) ((sl >> (4 * (ib % 2))) & 0xF)
-                 | (int) (((sh >> (2 * ib)) & 3) << 4);
-    const float dl = d * (float) (ls - 32);
+    const float dl = iq4xs_scale(b, ib);
     device const uint2 * q2 = (device const uint2 *) (b + 8 + ib * 16);
     #pragma clang loop unroll(full)
     for (uint k = 0; k < 2; ++k) {
@@ -797,26 +810,6 @@ inline void dq_sub(uint ty, device const uchar *b, uint ib, thread float *w) {
 __attribute__((always_inline))
 inline float hsum(float4 v) { return v.x + v.y + v.z + v.w; }
 
-inline uint kq_byte(uint u, uint i) { return (u >> (8u * i)) & 0xFFu; }
-
-// Both sides three ops, so the select is free of a branch.
-__attribute__((always_inline))
-inline float2 kq_sm(uint4 h, uint j) {
-    const uint k = j & 3u;
-    const uint u = kq_byte(h.y, k), v = kq_byte(h.z, k), t = kq_byte(h.w, k);
-    const uint sc = (j < 4u) ? (u & 63u) : ((t & 15u) | ((u >> 6) << 4));
-    const uint mn = (j < 4u) ? (v & 63u) : ((t >> 4) | ((v >> 6) << 4));
-    return float2((float) sc, (float) mn);
-}
-
-inline float kq_f16lo(uint u) {
-    return (float) as_type<half>((ushort) (u & 0xFFFFu));
-}
-
-inline float kq_f16hi(uint u) {
-    return (float) as_type<half>((ushort) (u >> 16));
-}
-
 // One decoded sub-block as eight float4 with the per-16 scale folded out:
 // a column costs eight FMAs and four scalars.
 struct KqSub {
@@ -897,10 +890,8 @@ __attribute__((always_inline))
 inline void kq_dq_q6k(device const uchar *b, uint ib, thread KqSub &w) {
     const float d = iq_f16(b + 208);
     const uint n = ib / 4, r = ib % 4;
-    device const packed_ushort4 * ql = (device const packed_ushort4 *)
-        (b + n * 64 + (r % 2) * 32);
-    device const packed_ushort4 * qh = (device const packed_ushort4 *)
-        (b + 128 + n * 32);
+    device const packed_ushort4 * ql = q6_ql(b, ib);
+    device const packed_ushort4 * qh = q6_qh(b, ib);
     const ushort ss = *(device const ushort *) (b + 192 + n * 8 + 2 * r);
     const float s0 = d * (float) (char) (ss & 0xFFu);
     const float s1 = d * (float) (char) (ss >> 8);
@@ -1663,7 +1654,10 @@ void kq_gemv_impl(
         device       float * out,
         constant IQArgs    & a,
         uint3  tgpig,
-        ushort tiisg) {
+        ushort tiisg,
+        ushort sg,
+        ushort nsg,
+        threadgroup float * part) {
     const ushort SPAN = D::span;
     const ushort L = 8 / SPAN;
     const ushort LANES = L * 2;
@@ -1678,7 +1672,7 @@ void kq_gemv_impl(
     device const uchar * W = weights + a.woff;
     const uint r0 = tgpig.x * 8 + rg * RPG;
     float acc[4] = { 0, 0, 0, 0 };
-    for (uint ib = bg; ib < nblk; ib += 2) {
+    for (uint ib = bg + 2 * sg; ib < nblk; ib += 2 * nsg) {
         const bool live = !kq_tail<D>::value || ib * 256 + sub * 32 < a.K;
         device const float4 * y = (device const float4 *)
             (x + (ulong) ib * 256 + sub * 32);
@@ -1710,7 +1704,14 @@ void kq_gemv_impl(
         for (ushort sh = 1; sh < LANES; sh <<= 1) {
             v += simd_shuffle_xor(v, sh);
         }
-        if (tiisg % LANES == 0 && r0 + rr < a.M) { out[r0 + rr] = v; }
+        if (tiisg % LANES == 0) { part[sg * 8 + rg * RPG + rr] = v; }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint row = tgpig.x * 8 + tiisg;
+    if (sg == 0 && tiisg < 8 && row < a.M) {
+        float v = 0.0f;
+        for (ushort k = 0; k < nsg; ++k) { v += part[k * 8 + tiisg]; }
+        out[row] = v;
     }
 }
 
@@ -1722,8 +1723,11 @@ kernel void NAME(                                                  \
         device       float * out     [[buffer(2)]],                \
         constant IQArgs    & a       [[buffer(3)]],                \
         uint3  tgpig [[threadgroup_position_in_grid]],             \
-        ushort tiisg [[thread_index_in_simdgroup]]) {              \
-    kq_gemv_impl<D>(weights, x, out, a, tgpig, tiisg);             \
+        ushort tiisg [[thread_index_in_simdgroup]],                \
+        ushort sg    [[simdgroup_index_in_threadgroup]],           \
+        ushort nsg   [[simdgroups_per_threadgroup]]) {             \
+    threadgroup float part[64];                                    \
+    kq_gemv_impl<D>(weights, x, out, a, tgpig, tiisg, sg, nsg, part); \
 }
 
 
@@ -2085,100 +2089,15 @@ kernel void iq1_m_gemv(
     }
 }
 
-struct block_q4_K { uchar b[144]; };
-struct block_q5_K { uchar b[176]; };
-struct block_q6_K { uchar b[210]; };
-struct block_iq4_XS { uchar b[136]; };
-
-// Slice `il` (0..15) of a super-block is sub-block il/2, half il%2.
-static inline void dq_q4_k_h(device const block_q4_K * xb, short il,
-                             thread half4x4 & reg) {
-    device const uchar * b = xb->b;
-    const uint ib = il / 2, h = il % 2;
-    const uint4 hd = *(device const uint4 *) b;
-    const float d = kq_f16lo(hd.x), dmin = kq_f16hi(hd.x);
-    const float2 sm = kq_sm(hd, ib);
-    const float dv = d * sm.x, ov = dmin * sm.y;
-    device const uint4 * q4 = (device const uint4 *) (b + 16 + (ib / 2) * 32);
-    const uint4 v = q4[h];
-    const uint sh = 4 * (ib & 1);
-    const uint4 lo = (v >> sh) & 0x0F0F0F0Fu;
-    reg[0] = half4(dv * nib4(lo.x) - ov);
-    reg[1] = half4(dv * nib4(lo.y) - ov);
-    reg[2] = half4(dv * nib4(lo.z) - ov);
-    reg[3] = half4(dv * nib4(lo.w) - ov);
-}
-
-static inline void dq_q5_k_h(device const block_q5_K * xb, short il,
-                             thread half4x4 & reg) {
-    device const uchar * b = xb->b;
-    const uint ib = il / 2, h = il % 2;
-    const uint4 hd = *(device const uint4 *) b;
-    const float d = kq_f16lo(hd.x), dmin = kq_f16hi(hd.x);
-    const float2 sm = kq_sm(hd, ib);
-    const float dv = d * sm.x, ov = dmin * sm.y;
-    device const uint4 * q4 = (device const uint4 *) (b + 48 + (ib / 2) * 32);
-    device const uint4 * h4 = (device const uint4 *) (b + 16);
-    const uint4 v = q4[h];
-    const uint4 hb = h4[h];
-    const uint sh = 4 * (ib & 1);
-    const uint4 n = ((v >> sh) & 0x0F0F0F0Fu)
-                  | (((hb >> ib) & 0x01010101u) << 4);
-    reg[0] = half4(dv * nib4(n.x) - ov);
-    reg[1] = half4(dv * nib4(n.y) - ov);
-    reg[2] = half4(dv * nib4(n.z) - ov);
-    reg[3] = half4(dv * nib4(n.w) - ov);
-}
-
-static inline void dq_q6_k_h(device const block_q6_K * xb, short il,
-                             thread half4x4 & reg) {
-    device const uchar * b = xb->b;
-    const uint ib = il / 2, h = il % 2;
-    const float d = iq_f16(b + 208);
-    const uint n = ib / 4, r = ib % 4;
-    device const packed_ushort4 * ql = (device const packed_ushort4 *)
-        (b + n * 64 + (r % 2) * 32);
-    device const packed_ushort4 * qh = (device const packed_ushort4 *)
-        (b + 128 + n * 32);
-    const float s = d * (float) (int) (char) b[192 + n * 8 + 2 * r + h];
-    const uint shq = (r < 2) ? 0 : 4;
-    const uint shh = 2 * r;
-    #pragma clang loop unroll(full)
-    for (uint i = 0; i < 2; ++i) {
-        const uint2 lw = as_type<uint2>(ushort4(ql[2 * h + i]));
-        const uint2 hw = as_type<uint2>(ushort4(qh[2 * h + i]));
-        const uint q0 = ((lw.x >> shq) & 0x0F0F0F0Fu)
-                      | (((hw.x >> shh) & 0x03030303u) << 4);
-        const uint q1 = ((lw.y >> shq) & 0x0F0F0F0Fu)
-                      | (((hw.y >> shh) & 0x03030303u) << 4);
-        reg[2 * i] = half4(s * (nib4(q0) - 32.0f));
-        reg[2 * i + 1] = half4(s * (nib4(q1) - 32.0f));
-    }
-}
-
-static inline void dq_iq4_xs_h(device const block_iq4_XS * xb, short il,
-                               thread half4x4 & reg) {
-    device const uchar * b = xb->b;
-    const uint ib = il / 2, h = il % 2;
-    const float d = iq_f16(b);
-    const ushort sh = iq_u16(b + 2);
-    const uchar sl = b[4 + ib / 2];
-    const int ls = (int) ((sl >> (4 * (ib % 2))) & 0xF)
-                 | (int) (((sh >> (2 * ib)) & 3) << 4);
-    const float dl = d * (float) (ls - 32);
-    device const uint * q1 = (device const uint *) (b + 8 + ib * 16);
-    #pragma clang loop unroll(full)
-    for (uint i = 0; i < 4; ++i) {
-        const uchar4 q = as_type<uchar4>((q1[i] >> (4 * h)) & 0x0F0F0F0Fu);
-        reg[i] = half4(dl * float4(kvalues_iq4nl[q.x], kvalues_iq4nl[q.y],
-                                   kvalues_iq4nl[q.z], kvalues_iq4nl[q.w]));
-    }
-}
-
 GEMM_MM_KERNEL(q4_k_gemm_mm_h, block_q4_K, half, 16, 256, dq_q4_k_h)
 GEMM_MM_KERNEL(q5_k_gemm_mm_h, block_q5_K, half, 16, 256, dq_q5_k_h)
 GEMM_MM_KERNEL(q6_k_gemm_mm_h, block_q6_K, half, 16, 256, dq_q6_k_h)
 GEMM_MM_KERNEL(iq4_xs_gemm_mm_h, block_iq4_XS, half, 16, 256, dq_iq4_xs_h)
+GEMM_MM_ID_KERNEL(q4_k_gemm_mm_id_h, block_q4_K, half, 16, 256, dq_q4_k_h)
+GEMM_MM_ID_KERNEL(q5_k_gemm_mm_id_h, block_q5_K, half, 16, 256, dq_q5_k_h)
+GEMM_MM_ID_KERNEL(q6_k_gemm_mm_id_h, block_q6_K, half, 16, 256, dq_q6_k_h)
+GEMM_MM_ID_KERNEL(iq4_xs_gemm_mm_id_h, block_iq4_XS, half, 16, 256,
+                  dq_iq4_xs_h)
 
 // The codebook types decode a whole sub-block and keep the staged half.
 template <typename D, typename Block>
@@ -3774,13 +3693,25 @@ inline void attn_combine(threadgroup const float * redM,
     }
 }
 
+struct AttnRange {
+    static constant constexpr bool listed = false;
+    uint at(uint i) const { return i; }
+};
+
+struct AttnList {
+    static constant constexpr bool listed = true;
+    device const int * keys;
+    uint at(uint i) const { return (uint) keys[i]; }
+};
+
 // q, gate and out arrive ALREADY OFFSET to this (row, head).
+template <typename KEYS>
 inline void attn_stripes(
         device const float   * qh,
         device const KVTable & kT,
         device const KVTable & vT,
         uint hd, uint kvh, uint kvDim, uint P, float scale,
-        uint lo, uint T,
+        uint lo, uint T, KEYS keys,
         threadgroup float    * shmem,
         ushort sgitg,
         ushort tiisg) {
@@ -3798,9 +3729,8 @@ inline void attn_stripes(
     float m = -INFINITY, l = 0.0f;
     // The V accumulator is FOUR-WIDE: lane L owns dims 4L..4L+3 of each 128-dim
     // slice, so one half4 load per lane per key covers four scalar loads.
-    const ushort VS = (ushort) ((hd + 127) / 128);
     float4 acc4[4];
-    for (ushort u = 0; u < VS; u++) {
+    for (ushort u = 0; u < 4; u++) {
         acc4[u] = 0.0f;
     }
     for (uint t0 = lo + sgitg * TK; t0 < T; t0 += NSG * TK) {
@@ -3809,25 +3739,38 @@ inline void attn_stripes(
         float sc = -INFINITY;
         if (tiisg < tk) {
             device const half * kt =
-                kv_row(kT, t0 + tiisg, P, kvDim, kvh, hd);
+                kv_row(kT, keys.at(t0 + tiisg), P, kvDim, kvh, hd);
             sc = attn_score(qs, kt, hd, scale);
         }
         const float mNew = max(m, simd_max(sc));
         const float corr = exp(m - mNew);
         const float w = sc > -INFINITY ? exp(sc - mNew) : 0.0f;
         l = l * corr + simd_sum(w);
-        for (ushort u = 0; u < VS; u++) {
+        for (ushort u = 0; u < 4; u++) {
             acc4[u] *= corr;
         }
+        uint pg = t0 / P;
+        uint sl = t0 % P;
+        device const half * vp = vT.pages[pg] + sl * kvDim + kvh * hd;
         for (ushort t = 0; t < tk; t++) {
+            if (KEYS::listed) {
+                vp = kv_row(vT, keys.at(t0 + t), P, kvDim, kvh, hd);
+                sl = 0;
+            }
             const float wt = simd_broadcast(w, t);
-            device const half4 * v4 = (device const half4 *)
-                kv_row(vT, t0 + t, P, kvDim, kvh, hd);
-            for (ushort u = 0; u < VS; u++) {
+            device const half4 * v4 = (device const half4 *) vp;
+            for (ushort u = 0; u < 4; u++) {
                 const uint j4 = tiisg + 32 * u;
                 if (4 * j4 < hd) {
                     acc4[u] += wt * float4(v4[j4]);
                 }
+            }
+            sl += 1;
+            vp += kvDim;
+            if (sl == P && t + 1 < tk) {
+                sl = 0;
+                pg += 1;
+                vp = vT.pages[pg] + kvh * hd;
             }
         }
         m = mNew;
@@ -3837,7 +3780,7 @@ inline void attn_stripes(
         redL[sgitg] = l;
     }
     // redAcc stays a flat [NSG,hd] array, so attn_combine sees a flat layout.
-    for (ushort u = 0; u < VS; u++) {
+    for (ushort u = 0; u < 4; u++) {
         const uint j = 4 * (tiisg + 32 * u);
         if (j < hd) {
             redAcc[sgitg * hd + j + 0] = acc4[u].x;
@@ -3861,8 +3804,8 @@ inline void attn_flash(
         ushort sgitg,
         ushort tiisg) {
     const ushort NSG = 4;
-    attn_stripes(qh, kT, vT, hd, kvh, kvDim, P, scale, lo, T, shmem,
-                 sgitg, tiisg);
+    attn_stripes(qh, kT, vT, hd, kvh, kvDim, P, scale, lo, T, AttnRange{},
+                 shmem, sgitg, tiisg);
     threadgroup const float * redM = shmem + hd;
     threadgroup const float * redL = redM + NSG;
     threadgroup const float * redAcc = redL + NSG;
@@ -3905,24 +3848,26 @@ struct AttnSplitArgs {
     float scale; uint gated; uint lo; uint splits; uint span;
 };
 
-kernel void attn_head_part(
-        device const float   * q     [[buffer(0)]],
-        device const KVTable & kT    [[buffer(1)]],
-        device const KVTable & vT    [[buffer(2)]],
-        device       float   * parts [[buffer(3)]],
-        constant AttnSplitArgs & a   [[buffer(4)]],
-        threadgroup float    * shmem [[threadgroup(0)]],
-        uint   tg    [[threadgroup_position_in_grid]],
-        ushort sgitg [[simdgroup_index_in_threadgroup]],
-        ushort tiisg [[thread_index_in_simdgroup]]) {
+template <typename KEYS>
+inline void attn_part(
+        device const float   * q,
+        device const KVTable & kT,
+        device const KVTable & vT,
+        device       float   * parts,
+        constant AttnSplitArgs & a,
+        uint T, KEYS keys,
+        threadgroup float    * shmem,
+        uint   tg,
+        ushort sgitg,
+        ushort tiisg) {
     const ushort NSG = 4;
     const uint h = tg / a.splits;
     const uint s = tg % a.splits;
     const uint group = a.nH / a.nKV;
     const uint lo = a.lo + s * a.span;
-    const uint hi = min(a.T, lo + a.span);
+    const uint hi = min(T, lo + a.span);
     attn_stripes(q + h * a.hd, kT, vT, a.hd, h / group, a.kvDim, a.P,
-                 a.scale, lo, hi, shmem, sgitg, tiisg);
+                 a.scale, lo, hi, keys, shmem, sgitg, tiisg);
     threadgroup const float * redM = shmem + a.hd;
     threadgroup const float * redL = redM + NSG;
     threadgroup const float * redAcc = redL + NSG;
@@ -3930,6 +3875,32 @@ kernel void attn_head_part(
         attn_partial(redM, redL, redAcc, parts + (ulong) tg * (a.hd + 2),
                      a.hd, NSG, tiisg);
     }
+}
+
+#define ATTN_PART_HEAD                                                 \
+        device const float   * q     [[buffer(0)]],                    \
+        device const KVTable & kT    [[buffer(1)]],                    \
+        device const KVTable & vT    [[buffer(2)]],                    \
+        device       float   * parts [[buffer(3)]],                    \
+        constant AttnSplitArgs & a   [[buffer(4)]]
+
+#define ATTN_PART_TAIL                                                 \
+        threadgroup float    * shmem [[threadgroup(0)]],               \
+        uint   tg    [[threadgroup_position_in_grid]],                 \
+        ushort sgitg [[simdgroup_index_in_threadgroup]],               \
+        ushort tiisg [[thread_index_in_simdgroup]]
+
+kernel void attn_head_part(ATTN_PART_HEAD, ATTN_PART_TAIL) {
+    attn_part(q, kT, vT, parts, a, a.T, AttnRange{}, shmem, tg, sgitg,
+              tiisg);
+}
+
+kernel void attn_list_part(ATTN_PART_HEAD,
+                           device const int * keys  [[buffer(5)]],
+                           device const int * count [[buffer(6)]],
+                           ATTN_PART_TAIL) {
+    attn_part(q, kT, vT, parts, a, (uint) count[0], AttnList{keys}, shmem,
+              tg, sgitg, tiisg);
 }
 
 kernel void attn_reduce(
@@ -4247,15 +4218,18 @@ inline void gdn_scan_impl(
         ushort sgitg,
         ushort tiisg) {
     const uint dS = 32 * KS;
-    const ushort COLS = 4; // columns owned per threadgroup
+    const ushort SIMDGROUPS = 4;
+    const ushort W = 4;
     const uint hv = tgpig.y;
-    const uint j  = tgpig.x * COLS + sgitg;
+    const uint j  = (tgpig.x * SIMDGROUPS + sgitg) * W;
     const uint hk = hv % a.nK;
     const uint i0 = KS * tiisg; // lane owns keys i0 .. i0 + KS - 1
     device float * Sh = S + (ulong) a.slot0 * a.stateElems + hv * dS * dS;
-    float ls[KS];
+    float4 ls[KS];
     #pragma clang loop unroll(full)
-    for (ushort m = 0; m < KS; m++) { ls[m] = Sh[(i0 + m) * dS + j]; }
+    for (ushort m = 0; m < KS; m++) {
+        ls[m] = *(device const float4 *) (Sh + (i0 + m) * dS + j);
+    }
     device const float * q = convOutN + hk * dS + i0;
     device const float * k = convOutN + a.keyDim + hk * dS + i0;
     device const float * v = convOutN + 2 * a.keyDim + hv * dS + j;
@@ -4263,7 +4237,7 @@ inline void gdn_scan_impl(
     device const float * bt = betaN + hv;
     float kk[KS], qq[KS];
     gdn_scan_slice<KS>(k, q, kk, qq);
-    float vv = *v;
+    float4 vv = *(device const float4 *) v;
     float gg = *g;
     float bb = *bt;
     for (uint n = 0; n < a.N; n++) {
@@ -4275,33 +4249,35 @@ inline void gdn_scan_impl(
         bt += step * a.nV;
         float kn[KS], qn[KS];
         gdn_scan_slice<KS>(k, q, kn, qn);
-        const float vn = *v;
+        const float4 vn = *(device const float4 *) v;
         const float gn = *g;
         const float bn = *bt;
         const float gamma = exp(gg);
-        float ksum = 0.0f;
+        float4 ksum = float4(0.0f);
         #pragma clang loop unroll(full)
         for (ushort m = 0; m < KS; m++) {
             ls[m] *= gamma;
             ksum += ls[m] * kk[m];
         }
-        const float sk = simd_sum(ksum);
-        const float d = bb * (vv - sk);
-        float osum = 0.0f;
+        const float4 sk = simd_sum(ksum);
+        const float4 d = bb * (vv - sk);
+        float4 osum = float4(0.0f);
         #pragma clang loop unroll(full)
         for (ushort m = 0; m < KS; m++) {
             ls[m] += kk[m] * d;
             osum += ls[m] * qq[m];
         }
-        const float o = simd_sum(osum) * a.qScale;
-        if (tiisg == 0) { oN[n * a.valueDim + hv * dS + j] = o; }
+        const float4 o = simd_sum(osum) * a.qScale;
+        if (tiisg == 0) {
+            *(device float4 *) (oN + n * a.valueDim + hv * dS + j) = o;
+        }
         if (a.slots > 1 || n + 1 == a.N) {
             device float * So = S
                 + (ulong) ((a.slot0 + 1 + n) % a.slots) * a.stateElems
                 + hv * dS * dS;
             #pragma clang loop unroll(full)
             for (ushort m = 0; m < KS; m++) {
-                So[(i0 + m) * dS + j] = ls[m];
+                *(device float4 *) (So + (i0 + m) * dS + j) = ls[m];
             }
         }
         #pragma clang loop unroll(full)
@@ -4578,8 +4554,18 @@ inline void fa_stage_q(threadgroup half * qs, device const float * qN,
 
 // MASKED per ROW: rows of one tile can differ in causal end, window start
 // and vision block. Rows past nq still read their `blk` pair.
+struct AttnBitsArgs { uint words; uint pool; };
+
+inline bool fa_picked(device const uint * bits, constant AttnBitsArgs & m,
+                      uint n, uint t, uint Tq) {
+    const uint b = t / m.pool;
+    return b >= Tq / m.pool
+        || ((bits[n * m.words + b / 32] >> (b % 32)) & 1u) != 0;
+}
+
 inline void fa_mask(threadgroup float * s, uint t0, uint T0, uint window,
                     device const uint * blk, uint n0,
+                    device const uint * bits, constant AttnBitsArgs & m,
                     float scale, ushort nq, ushort tiitg) {
     for (uint i = tiitg; i < FA_Q * FA_K; i += 128) {
         const uint q = i / FA_K;
@@ -4588,7 +4574,9 @@ inline void fa_mask(threadgroup float * s, uint t0, uint T0, uint window,
         const uint loQ = (window == 0 || Tq <= window) ? 0 : Tq - window;
         const uint r = 2 * (n0 + q);
         const uint hiQ = attn_end(Tq - 1, Tq, blk[r], blk[r + 1]);
-        s[i] = (q < nq && t < hiQ && t >= loQ) ? s[i] * scale : -INFINITY;
+        const bool live = q < nq && t < hiQ && t >= loQ
+            && (m.words == 0 || fa_picked(bits, m, n0 + q, t, Tq));
+        s[i] = live ? s[i] * scale : -INFINITY;
     }
 }
 
@@ -4670,6 +4658,8 @@ inline void attn_batch_mm_impl(
         device       float   * outN,
         constant AttnBatchArgs & a,
         device const uint    * blk,
+        device const uint    * bits,
+        constant AttnBitsArgs & m,
         threadgroup uchar    * shmem,
         uint   tgid,
         ushort tiitg,
@@ -4724,7 +4714,8 @@ inline void attn_batch_mm_impl(
             : make_filled_simdgroup_matrix<float, 8>(0.f);
         simdgroup_store(sBlk, sBuf + sgitg * 8, FA_K, ulong2(0, 0), false);
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        fa_mask(sBuf, t0, T0, a.window, blk, n0, a.scale, nq, tiitg);
+        fa_mask(sBuf, t0, T0, a.window, blk, n0, bits, m, a.scale, nq,
+                tiitg);
         threadgroup_barrier(mem_flags::mem_threadgroup);
         fa_softmax(sBuf, pBuf, mRow, lRow, cDiag, tiitg);
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -4747,13 +4738,15 @@ kernel void NAME(                                                           \
         device       float   * outN  [[buffer(4)]],                         \
         constant AttnBatchArgs & a   [[buffer(5)]],                         \
         device const uint    * blk   [[buffer(6)]],                         \
+        device const uint    * bits  [[buffer(7)]],                         \
+        constant AttnBitsArgs & m    [[buffer(8)]],                         \
         threadgroup uchar    * shmem [[threadgroup(0)]],                    \
         uint   tgid  [[threadgroup_position_in_grid]],                      \
         ushort tiitg [[thread_index_in_threadgroup]],                       \
         ushort sgitg [[simdgroup_index_in_threadgroup]],                    \
         ushort tiisg [[thread_index_in_simdgroup]]) {                       \
-    attn_batch_mm_impl<OT>(qN, kT, vT, gateN, outN, a, blk, shmem, tgid,    \
-                           tiitg, sgitg, tiisg);                            \
+    attn_batch_mm_impl<OT>(qN, kT, vT, gateN, outN, a, blk, bits, m, shmem, \
+                           tgid, tiitg, sgitg, tiisg);                      \
 }
 
 ATTN_MM_KERNEL(attn_batch_h128_mm, 4)

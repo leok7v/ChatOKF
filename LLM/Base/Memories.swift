@@ -23,7 +23,7 @@ import Observation
     static let enabledKey = "totalRecall"
     static let backupKey = "backupMemories"
     static let bytesPerToken = 3.5
-    static let recallLimit = 3
+    static let recallLimit = Flags.int("recall-notes") ?? 3
     static let bodyCap = 600
     public static var supported: Bool { true }
 
@@ -88,6 +88,7 @@ import Observation
                 if let self, let opened, !Task.isCancelled {
                     self.adopt(opened.snapshot)
                     self.isOpen = true
+                    Task(priority: .utility) { await Memories.build(owner) }
                     ReadBudget.shared.ranker = { query, texts in
                         await owner.scores(query, texts)
                     }
@@ -99,6 +100,19 @@ import Observation
                 if !Task.isCancelled { self?.opening = nil }
             }
         }
+    }
+
+    nonisolated static func build(_ owner: MemoryStore) async {
+        let t0 = Date()
+        await owner.pruneTokens()
+        var left = await owner.buildTokens()
+        while left > 0 && !Task.isCancelled {
+            await Task.yield()
+            left = await owner.buildTokens()
+        }
+        Diag.shared.report(.load, String(
+            format: "[memories] token states built in %.1fs",
+            Date().timeIntervalSince(t0)))
     }
 
     public func awaitOpen() async {
@@ -156,24 +170,56 @@ import Observation
         await owner.map()
     }
 
+    nonisolated static let datedBlock = Flags.on("memory-dated")
+    nonisolated static let tokenRecall = Flags.on("recall-tokens")
+    nonisolated static let meaningGround = Flags.on("ground-meaning")
+
     static func line(_ concept: Concept,
                      window: (from: Int, to: Int)? = nil) -> String {
+        Memories.datedBlock && concept.body.hasPrefix("- ")
+            ? Memories.lined(concept, window: window)
+            : Memories.headed(concept, window: window)
+    }
+
+    static func shown(_ concept: Concept, _ window: (from: Int, to: Int)?)
+        -> (text: String, cut: Bool) {
+        let bytes = Array(concept.body.utf8)
+        let span = window ?? (0, Memories.bodyCap)
+        let end = Memories.boundary(bytes, span.to)
+        return (String(decoding: bytes[span.from..<end], as: UTF8.self),
+                end < bytes.count)
+    }
+
+    static func headed(_ concept: Concept,
+                       window: (from: Int, to: Int)?) -> String {
         var out = "- " + concept.title + Memories.dated(concept)
         if concept.description.lowercased().hasPrefix(Memories.opening) {
             out = "- " + concept.description + Memories.dated(concept)
         } else if !concept.description.isEmpty {
             out += ": " + concept.description
         }
-        let bytes = Array(concept.body.utf8)
-        let span = window ?? (0, Memories.bodyCap)
-        let end = Memories.boundary(bytes, span.to)
-        if !bytes.isEmpty {
-            let text = String(decoding: bytes[span.from..<end], as: UTF8.self)
-                .replacingOccurrences(of: "\n", with: " ")
-            out += "\n  " + (span.from > 0 ? "... " : "") + text
-            if end < bytes.count { out += " ..." }
+        if !concept.body.isEmpty {
+            let shown = Memories.shown(concept, window)
+            out += "\n  " + ((window?.from ?? 0) > 0 ? "... " : "")
+                + shown.text.replacingOccurrences(of: "\n", with: " ")
+            if shown.cut { out += " ..." }
         }
         return out + "\n"
+    }
+
+    static func lined(_ concept: Concept, window: (from: Int, to: Int)?,
+                      now: Date = Flags.now()) -> String {
+        Memories.shown(concept, window).text.components(separatedBy: "\n")
+            .filter { line in line.hasPrefix("- ") }
+            .map { line in Memories.aged(line, now) + "\n" }.joined()
+    }
+
+    static func aged(_ line: String, _ now: Date) -> String {
+        let day = String(line.dropFirst(2).prefix(10))
+        return Flags.day(day).map { at in
+            "- " + day + ", " + Memories.ago(at, now) + ": "
+                + String(line.dropFirst(14))
+        } ?? line
     }
 
     nonisolated static func boundary(_ bytes: [UInt8], _ at: Int) -> Int {
@@ -188,6 +234,13 @@ import Observation
         hit.relevance >= floor
     }
 
+    nonisolated static let tokenFloor =
+        Float(Flags.double("recall-floor") ?? 0.35)
+
+    private var cut: Float {
+        Memories.tokenRecall ? Memories.tokenFloor : floor
+    }
+
     public func recall(_ question: String, also: [String], pp: Double,
                        excluding read: Set<String>) async -> Recall? {
         var out: Recall? = nil
@@ -198,7 +251,8 @@ import Observation
             } + Memories.clauses(question)
             let ticket = owner.searches.take()
             let found = await owner.search(
-                ticket, queries, limit: Memories.recallLimit + read.count)
+                ticket, queries, limit: Memories.recallLimit + read.count,
+                tokens: Memories.tokenRecall)
             if let found {
                 out = await recalled(found, about: question, pp: pp,
                                      excluding: read)
@@ -218,10 +272,12 @@ import Observation
         var out: Recall? = nil
         let searched = result.embedSeconds + result.scanSeconds
             + result.literalSeconds
-        let fresh = Memories.freshestFirst(result.hits.filter { hit in
-            !read.contains(hit.concept.id) && relevant(hit)
-                && Memories.recalls(hit.concept)
-        }).prefix(Memories.recallLimit)
+        let fresh = Memories.factsFirst(Memories.freshestFirst(
+            result.hits.filter { hit in
+                !read.contains(hit.concept.id)
+                    && hit.relevance >= cut
+                    && Memories.recalls(hit.concept)
+            })).prefix(Memories.recallLimit)
         if !fresh.isEmpty {
             var notes = fresh.map { hit in hit.concept }
             var windows: [String: (from: Int, to: Int)] = [:]
@@ -243,12 +299,12 @@ import Observation
             let unread = result.hits.first { hit in
                 !read.contains(hit.concept.id)
             }
-            missRatio = floor > 0 ? (unread?.relevance ?? 0) / floor : 0
+            missRatio = cut > 0 ? (unread?.relevance ?? 0) / cut : 0
             Diag.shared.report(.turn, String(
                 format: "[recall] nothing: top unread %.3f of %.3f, "
                     + "standout %.1f, %d of %d concepts fit, "
                     + "searched %.2fs",
-                unread?.relevance ?? 0, floor, result.standout, fresh.count,
+                unread?.relevance ?? 0, cut, result.standout, fresh.count,
                 concepts.count, searched))
         }
         return out
@@ -256,6 +312,18 @@ import Observation
 
     static func recalls(_ concept: Concept) -> Bool {
         concept.type != MemoryStore.documentType
+    }
+
+    nonisolated static let recalledChats = 1
+
+    nonisolated static func factsFirst(_ hits: [Hit]) -> [Hit] {
+        let facts = hits.filter { hit in
+            hit.concept.type != ConversationNote.type
+        }
+        let chats = hits.filter { hit in
+            hit.concept.type == ConversationNote.type
+        }
+        return facts + chats.prefix(Memories.recalledChats)
     }
 
     nonisolated static let recencyMargin: Float = 0.03
@@ -411,7 +479,21 @@ import Observation
         + "per fact, three at most, each on its own line, and begin every "
         + "sentence with the words The user."
 
-    static let draftLimit = 3
+    nonisolated static let lines = Flags.on("memory-lines")
+
+    static let linesInstruction =
+        "From the user's LAST message only, list what the user stated "
+        + "about themselves: facts about them, their people, pets, places "
+        + "and things, their plans and habits, what they did or what "
+        + "happened to them, and a change of something they told before. "
+        + "Only what the user said, never what the assistant supplied, and "
+        + "never a question they asked, a lookup, a calculation, a what-if "
+        + "or small talk. If there is nothing, reply NONE. Otherwise write "
+        + "one short sentence per item, five at most, each on its own line, "
+        + "and begin every sentence with the words The user. Write no "
+        + "date: the app adds the date."
+
+    static var draftLimit: Int { Memories.lines ? 5 : 3 }
     static let opening = "the user"
     static let titleWords = 5
     static let trailing: Set<String> = [
@@ -462,14 +544,23 @@ import Observation
         return out
     }
 
+    static let marker = CharacterSet(charactersIn: " \t-*`\"0123456789.)")
+
+    static func unmarked(_ line: String) -> String {
+        let head = line.unicodeScalars.prefix { scalar in
+            Memories.marker.contains(scalar)
+        }
+        return String(String.UnicodeScalarView(
+            line.unicodeScalars.dropFirst(head.count)))
+            .trimmingCharacters(in: CharacterSet(charactersIn: " \t`\""))
+    }
+
     public static func parseDrafts(_ raw: String,
                                    name: String = "") -> [Draft] {
         var out: [Draft] = []
         for line in raw.components(separatedBy: "\n")
         where out.count < Memories.draftLimit {
-            let stated = line.trimmingCharacters(
-                in: CharacterSet(charactersIn: " \t-*`\"0123456789.)"))
-            let fact = Memories.leading(stated, sentences: 1)
+            let fact = Memories.leading(Memories.unmarked(line), sentences: 1)
             let subject = Memories.subject(fact, name: name)
             let rest = String(fact.dropFirst(subject.count))
             let said = rest.hasPrefix("'s") || rest.hasPrefix("\u{2019}s")
@@ -574,7 +665,7 @@ import Observation
 
     public static func extractionInstruction(
         known: [(id: String, title: String)], said: String = "") -> String {
-        var out = extractionInstruction
+        var out = Memories.lines ? linesInstruction : extractionInstruction
         if !said.isEmpty {
             out = "The user's last message was:\n\"\"\"\n"
                 + String(said.prefix(Memories.quotedLimit))
@@ -582,8 +673,10 @@ import Observation
         }
         if !known.isEmpty {
             out += "\nAlready on file: " + known.map { note in note.title }
-                .joined(separator: "; ") + ". Leave out a fact one of them "
-                + "already covers."
+                .joined(separator: "; ") + (Memories.lines
+                    ? ". Leave out a fact that one of them already states, "
+                        + "and keep each new event and each change."
+                    : ". Leave out a fact one of them already covers.")
         }
         return out
     }
@@ -699,6 +792,49 @@ import Observation
                 excluding: seen.union(seenIds), by: modelName)
             adopt(got.snapshot)
             out = got.kept
+        }
+        return out
+    }
+
+    public struct Extracted: Sendable {
+        public var kept: [Remembered] = []
+        public var drafts = 0
+        public var raw = ""
+        public var skipped = ""
+        public var searched = 0.0
+
+        public var line: String {
+            let head = String(raw.prefix(240))
+                .replacingOccurrences(of: "\n", with: " | ")
+            return skipped.isEmpty
+                ? String(format: "[extract] %d draft(s), searched %.2fs, "
+                    + "kept %@; raw: %@", drafts, searched,
+                    kept.map { note in note.id }.joined(separator: " "), head)
+                : "[extract] skipped: " + skipped
+        }
+    }
+
+    public func extract(said: String, exchange: String, name: String,
+                        source: UUID?, excluding seen: Set<String>,
+                        ask: (String) async -> String) async -> Extracted {
+        var out = Extracted()
+        if !Memories.speaksOfSelf(said) {
+            out.skipped = "the user said nothing about themselves"
+        } else {
+            let coverage = await coverage(exchange)
+            out.searched = coverage.seconds
+            if coverage.covered && !Memories.lines {
+                out.skipped = "covered by " + coverage.known.map { note in
+                    note.id
+                }.joined(separator: " ")
+            } else {
+                out.raw = await ask(Memories.extractionInstruction(
+                    known: coverage.known, said: said))
+                let drafts = Memories.parseDrafts(out.raw, name: name)
+                out.drafts = drafts.count
+                out.kept = await remember(drafts, said: said, source: source,
+                                          excluding: seen)
+            }
         }
         return out
     }

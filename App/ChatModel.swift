@@ -176,7 +176,7 @@ import UniformTypeIdentifiers
     var modelName: String = ChatModel.startModel()
     var downloadName: String? = nil
     var downloading = false {
-        didSet { KeepAwake.hold(downloading) }
+        didSet { holdAwake() }
     }
     var downloadDone: Int64 = 0
     var downloadTotal: Int64 = 0
@@ -542,7 +542,7 @@ import UniformTypeIdentifiers
         benchOrUserThinking && modelSupportsThinking
     }
 
-    var micInUse: Bool { listening || conversing || micOpening }
+    var micInUse: Bool { listening || conversing || micOpening.pending }
 
     init() {
         speech.onEnabledChanged = { [weak self] in self?.voiceChanged() }
@@ -752,7 +752,8 @@ import UniformTypeIdentifiers
     func downloadForResume() {
         if let name = resumeAsk {
             resumeAsk = nil
-            if !downloading, ModelCatalog.source(name) != nil {
+            if !downloading, !downloads.running(name),
+               ModelCatalog.source(name) != nil {
                 downloadName = name
             }
         }
@@ -946,7 +947,10 @@ import UniformTypeIdentifiers
         systemPrompt: UserDefaults.standard.string(forKey: "systemPrompt")
             ?? ChatModel.defaultSystemPrompt)
     var genTask: Task<Void, Never>? {
-        didSet { stopPressed = stopPressed && turnLive }
+        didSet {
+            stopPressed = stopPressed && turnLive
+            holdAwake()
+        }
     }
     var sendTask: Task<Void, Never>? {
         didSet { stopPressed = stopPressed && turnLive }
@@ -1123,7 +1127,8 @@ import UniformTypeIdentifiers
                 _ = ChatModel.pictureThumbs
                 _ = ChatModel.sampleClipThumb
             }
-            Session.pruneUnavailable()
+            Session.pruneUnavailable(
+                keeping: Set(downloads.items.keys).union([name]))
             let setDir = ModelCatalog.localSet(name, in: Bundle.modelStore())
             if previewFirst, ModelCatalog.source(name) != nil {
                 downloadName = name
@@ -1187,6 +1192,7 @@ import UniformTypeIdentifiers
             }
             session.primeSession()
             ensureSidecars()
+            resumeDownloads()
             await ConversationStore.shared.settled()
             session.pruneParked(
                 keeping: Set(ConversationStore.shared.list.map { c in c.id }))
@@ -1506,7 +1512,8 @@ import UniformTypeIdentifiers
     }
 
     func confirmDownload() {
-        if let name = downloadName, ModelCatalog.source(name) != nil {
+        if let name = downloadName, ModelCatalog.source(name) != nil,
+           !downloads.running(name) {
             downloadFallback = Session.isOnDisk(modelName)
                 ? modelName : downloadedFallback()
             speech.cancelFetch()
@@ -1755,12 +1762,27 @@ import UniformTypeIdentifiers
             if GemmaTerms.applies(to: name), !gemmaTermsAccepted {
                 termsFor = name
             } else {
-                KeepAwake.hold(true)
                 downloads.start(name, with: session) {
                     [weak self] name, failure, cancelled in
                     self?.fetched(name, failure, cancelled)
                 }
+                holdAwake()
             }
+        }
+    }
+
+    @ObservationIgnored private var erasures = Flags.values("erase")
+    @ObservationIgnored private var fetches = Flags.values("fetch")
+
+    private func resumeDownloads() {
+        for name in erasures { deleteModel(name) }
+        erasures = []
+        let names = downloads.stored + fetches
+        fetches = []
+        for name in names where !downloads.running(name) {
+            Diag.shared.report("[downloads] \(name) starts after a launch")
+            downloads.store(name, running: false)
+            download(name)
         }
     }
 
@@ -1772,8 +1794,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func fetched(_ name: String, _ failure: String?,
-                         _ cancelled: Bool) {
+    func fetched(_ name: String, _ failure: String?, _ cancelled: Bool) {
         if failure == nil, !cancelled {
             diskRevision += 1
             flashNote(shown: Words.say("%@ is ready", Models.display(name)),
@@ -1783,19 +1804,12 @@ import UniformTypeIdentifiers
                                        Words.say(failure)),
                       seconds: 8)
         } else if cancelled {
-            Task { @MainActor in
-                await HubFetch.discard(
-                    partials: Bundle.modelStore()
-                        .appendingPathComponent(name),
-                    background: isOS)
-                diskRevision += 1
-            }
+            diskRevision += 1
         }
-        if !downloads.active, !downloading, genTask == nil {
-            KeepAwake.hold(false)
-        }
+        holdAwake()
     }
 
+    private func holdAwake() { KeepAwake.hold(fetching || engineBusy) }
 
     func recordTrace(_ e: TraceEvent) {
         traceEvents.append(e)
@@ -1943,11 +1957,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    var canSuggestFollowups: Bool { modelName != Models.fallback }
-
-    var offersFollowupHint: Bool {
-        suggestFollowups && canSuggestFollowups
-    }
+    var offersFollowupHint: Bool { suggestFollowups }
 
     var followupHint = ""
 
@@ -2474,7 +2484,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var listenSince = Date()
     @ObservationIgnored private var voiceSounding = false
     @ObservationIgnored private var soundEndedAt = Date.distantPast
-    @ObservationIgnored private var micOpening = false
+    @ObservationIgnored private let micOpening = MicOpening()
     @ObservationIgnored private var misses = 0
     @ObservationIgnored private var apologizing = false
     private(set) var conversing = false
@@ -2497,7 +2507,8 @@ import UniformTypeIdentifiers
 
     private func beginListening() {
         speech.stopSpeaking()
-        if ready, !busy, !micOpening, let format = listenFormat {
+        if ready, !busy, !micOpening.pending,
+           let format = listenFormat {
             if !canAttachAudio { warmTranscriber() }
             rateInUse = format.rate
             resetHeard()
@@ -2548,41 +2559,47 @@ import UniformTypeIdentifiers
         let ear = VoiceEar(rate: format.rate, maxSeconds: format.seconds,
                            settleSeconds: AudioSession.settleSeconds,
                            laterSeconds: AudioSession.resettleSeconds)
-        micOpening = true
-        Task { @MainActor in
-            let allowed = await Microphone.permission()
-            let wanted = micOpening
-            micOpening = false
-            if allowed && wanted {
-                let failure = await speech.beginDuplex(rate: format.rate) {
-                    [heard] block in
-                    heard.captured(block.count)
-                    heard.observe(block)
-                    let got = ear.push(block)
-                    heard.add(got.said)
-                    if got.barged {
-                        Task { @MainActor in self.barged() }
-                    }
+        let heard = self.heard
+        micOpening.begin(allowed: {
+            await Microphone.permission()
+        }, open: {
+            await self.speech.beginDuplex(rate: format.rate) { block in
+                heard.captured(block.count)
+                heard.observe(block)
+                let got = ear.push(block)
+                heard.add(got.said)
+                if got.barged {
+                    Task { @MainActor in self.barged() }
                 }
-                if let failure {
-                    Diag.shared.report("[mic] duplex FAILED: " + failure)
-                    flashNote(failure)
-                } else {
-                    self.ear = ear
-                    conversing = true
-                    listening = true
-                    listenSince = Date()
-                    misses = 0
-                    micPhrases?.cancel()
-                    micPhrases = phraseCycler()
-                    converse()
-                    Diag.shared.report(.voice, "[mic] conversation at "
-                        + "\(Int(format.rate)) Hz "
-                        + AudioSession.describe())
-                }
-            } else if !allowed {
-                flashNote("Microphone access is off")
             }
+        }, close: {
+            self.speech.endDuplex()
+        }, then: { outcome in
+            self.micOpened(outcome, ear, rate: format.rate)
+        })
+    }
+
+    private func micOpened(_ outcome: MicOpening.Outcome, _ ear: VoiceEar,
+                           rate: Double) {
+        switch outcome {
+        case .denied:
+            flashNote("Microphone access is off")
+        case .failed(let failure):
+            Diag.shared.report("[mic] duplex FAILED: " + failure)
+            flashNote(failure)
+        case .withdrawn:
+            Diag.shared.report(.voice, "[mic] the open was withdrawn")
+        case .opened:
+            self.ear = ear
+            conversing = true
+            listening = true
+            listenSince = Date()
+            misses = 0
+            micPhrases?.cancel()
+            micPhrases = phraseCycler()
+            converse()
+            Diag.shared.report(.voice, "[mic] conversation at "
+                + "\(Int(rate)) Hz " + AudioSession.describe())
         }
     }
 
@@ -2738,7 +2755,7 @@ import UniformTypeIdentifiers
     }
 
     func endConversation() {
-        micOpening = false
+        micOpening.withdraw()
         apologizing = false
         if conversing {
             endOfTurn?.cancel()
@@ -3182,7 +3199,6 @@ import UniformTypeIdentifiers
         let idx = messages.count - 1
         resetLiveBuffers()
         speech.beginTurn(cue: cue)
-        KeepAwake.hold(true)
         let phrases = phraseCycler()
         genSerial += 1
         let serial = genSerial
@@ -3209,7 +3225,7 @@ import UniformTypeIdentifiers
     private func releaseWhenSettled() {
         Task { @MainActor in
             await session.awaitMeta()
-            if genTask == nil { KeepAwake.hold(false) }
+            holdAwake()
         }
     }
 
@@ -3420,26 +3436,29 @@ import UniformTypeIdentifiers
             lastTurnImages = []
             attachedDocs = []
             let serial = transcriptSerial
+            let preface = aboutPreface
             showAsk(display, prompt: prompt, docs: docs)
             sendTask = Task { [weak self] in
-                await self?.sendRecalled(prompt: prompt, display: display,
-                                         docs: docs, stoppable: stoppable,
-                                         stage: stage, serial: serial)
+                await self?.sendRecalled(prompt: prompt, preface: preface,
+                                         display: display, docs: docs,
+                                         stoppable: stoppable, stage: stage,
+                                         serial: serial)
                 self?.sendTask = nil
             }
         }
     }
 
-    private func sendRecalled(prompt: String, display: String,
-                              docs: [DocRef], stoppable: String?,
-                              stage: Whimsical.Stage, serial: Int) async {
+    private func sendRecalled(prompt: String, preface: String,
+                              display: String, docs: [DocRef],
+                              stoppable: String?, stage: Whimsical.Stage,
+                              serial: Int) async {
         recalling = true
         let recall = await session.recall(display, also: [],
                                           within: currentConversationId)
         recalling = false
         if canRunTurn, serial == transcriptSerial, !Task.isCancelled {
             let text = recall.map { r in r.block + prompt } ?? prompt
-            submitText(prompt: text, display: display, docs: docs,
+            submitText(prompt: preface + text, display: display, docs: docs,
                        stoppable: stoppable, stage: stage)
         } else if serial == transcriptSerial {
             dropPendingAsk()
@@ -3461,7 +3480,7 @@ import UniformTypeIdentifiers
         let thinks = thinkingActive && !heardTurn
         session.pushThinking(thinks, resetIfFresh: false)
         if let (asked, events) = session.sendText(
-            prompt: aboutPreface + prompt, display: display, docs: docs,
+            prompt: prompt, display: display, docs: docs,
             stoppable: stoppable,
             thinkTokenCap: thinkTokenCap, thinkingActive: thinks) {
             beginTurn(asked, spoken: false, cue: .thinking, stage: stage,
@@ -3487,7 +3506,7 @@ import UniformTypeIdentifiers
                 split: thinkingActive, pp: lastPP, tg: lastTG,
                 ram: Self.footprintGiB(),
                 thermal: ChatModel.thermalGlyph(GPUGate.shared.thermal),
-                drafter: Session.headDrafts ? ChatModel.drafterGlyph : "")
+                drafter: session.headDrafts ? ChatModel.drafterGlyph : "")
         }
     }
 
@@ -3961,6 +3980,48 @@ import UniformTypeIdentifiers
         }
     }
 
+}
+
+@MainActor final class MicOpening {
+
+    enum Outcome: Equatable { case denied, failed(String), withdrawn, opened }
+
+    private var task: Task<Void, Never>?
+
+    var pending: Bool { task != nil }
+
+    func begin(allowed: @escaping @MainActor () async -> Bool,
+               open: @escaping @MainActor () async -> String?,
+               close: @escaping @MainActor () -> Void,
+               then: @escaping @MainActor (Outcome) -> Void) {
+        if task == nil {
+            task = Task { @MainActor in
+                var out = Outcome.denied
+                if await allowed() {
+                    out = .withdrawn
+                    if !Task.isCancelled {
+                        out = await self.settled(open, close)
+                    }
+                }
+                self.task = nil
+                then(out)
+            }
+        }
+    }
+
+    private func settled(_ open: @MainActor () async -> String?,
+                         _ close: @MainActor () -> Void) async -> Outcome {
+        var out = Outcome.opened
+        if let failure = await open() {
+            out = .failed(failure)
+        } else if Task.isCancelled {
+            close()
+            out = .withdrawn
+        }
+        return out
+    }
+
+    func withdraw() { task?.cancel() }
 }
 
 @MainActor final class Warmed<T: Sendable> {

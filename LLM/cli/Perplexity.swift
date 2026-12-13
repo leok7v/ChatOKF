@@ -80,6 +80,12 @@ func runPerplexity(_ path: String, _ args: CommandArgs) throws {
 
 func cost(_ logits: UnsafePointer<Float>, _ len: Int,
                   _ want: Int32) -> Double {
+    let s = peakSum(logits, len)
+    return Double(s.peak) + Double(log(s.sum)) - Double(logits[Int(want)])
+}
+
+func peakSum(_ logits: UnsafePointer<Float>,
+             _ len: Int) -> (peak: Float, sum: Float) {
     var peak: Float = 0
     let n = vDSP_Length(len)
     vDSP_maxv(logits, 1, &peak, n)
@@ -90,5 +96,5 @@ func cost(_ logits: UnsafePointer<Float>, _ len: Int,
     vvexpf(&shifted, shifted, &count)
     var sum: Float = 0
     vDSP_sve(shifted, 1, &sum, n)
-    return Double(peak) + Double(log(sum)) - Double(logits[Int(want)])
+    return (peak, sum)
 }

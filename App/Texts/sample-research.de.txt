@@ -1,0 +1,8 @@
+Recherchiere zu Dunkler Materie und Dunkler Energie, mit Wikipedia als Hauptquelle.
+
+Gib eine streng faktenbasierte, strukturierte Zusammenfassung des aktuellen Forschungsstands auf diesem Gebiet, gegliedert in:
+1. Grundlegende Definitionen
+2. Wesentliche Unterschiede
+3. Aktuelle wissenschaftliche Belege
+
+Formuliere einfach und direkt, ohne Einleitung oder Schlussbemerkungen.

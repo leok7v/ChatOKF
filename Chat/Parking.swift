@@ -67,23 +67,6 @@ extension Session {
             id.uuidString + "." + Session.parkStamp(name), isDirectory: true)
     }
 
-    private static func parkRateKey(_ name: String) -> String {
-        "park.\(name)"
-    }
-
-    static func parkRate(_ name: String) -> Double {
-        UserDefaults.standard.double(forKey: Session.parkRateKey(name))
-    }
-
-    static func recordParkRate(_ name: String,
-                               _ saved: (tokens: Int, bytes: Int)?) {
-        if let saved, saved.tokens > 0 {
-            UserDefaults.standard.set(
-                Double(saved.bytes) / Double(saved.tokens),
-                forKey: Session.parkRateKey(name))
-        }
-    }
-
     nonisolated static func parkedURLs() -> [URL] {
         let found = (try? FileManager.default.contentsOfDirectory(
             at: Session.parked,
@@ -204,7 +187,6 @@ extension Session {
             do {
                 try await chat.park(to: url, stamp: Session.parkStamp(name))
                 let saved = await chat.lastSaved
-                Session.recordParkRate(name, saved)
                 Diag.shared.report(.load, String(
                     format: "[park] %@ at %d tokens, %d MB in %.2fs", label,
                     tokens, (saved?.bytes ?? 0) >> 20,

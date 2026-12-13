@@ -1,6 +1,25 @@
+import Accelerate
 import Foundation
 
 public enum Vectors {
+
+    static func softmaxRows(_ x: inout [Float], _ n: Int) {
+        x.withUnsafeMutableBufferPointer { xp in
+            for r in 0..<n {
+                let row = xp.baseAddress! + r * n
+                var mx: Float = 0
+                var sum: Float = 0
+                vDSP_maxv(row, 1, &mx, vDSP_Length(n))
+                mx = -mx
+                vDSP_vsadd(row, 1, &mx, row, 1, vDSP_Length(n))
+                var cnt = Int32(n)
+                vvexpf(row, row, &cnt)
+                vDSP_sve(row, 1, &sum, vDSP_Length(n))
+                var inv = 1 / sum
+                vDSP_vsmul(row, 1, &inv, row, 1, vDSP_Length(n))
+            }
+        }
+    }
 
     public static func argmax(_ v: [Float]) -> Int {
         v.withUnsafeBufferPointer { b in

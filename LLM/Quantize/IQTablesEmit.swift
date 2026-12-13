@@ -22,10 +22,13 @@ public enum IQTablesEmit {
                     IQ2Grid.ksigns.map { v in "\(v)" }, perLine: 16)
         out += flat("uchar", "kmask_iq2xs",
                     IQ2Grid.kmask.map { v in "\(v)" })
-        out += flat("char", "kvalues_iq4nl",
-                    IQ3Grid.nl4.map { v in "\(v)" })
+        out += iq4nl()
         while out.hasSuffix("\n\n") { out.removeLast() }
         return out
+    }
+
+    static func iq4nl() -> String {
+        flat("char", "kvalues_iq4nl", IQ3Grid.nl4.map { v in "\(v)" })
     }
 
     static func halves(_ values: [UInt64]) -> [UInt32] {

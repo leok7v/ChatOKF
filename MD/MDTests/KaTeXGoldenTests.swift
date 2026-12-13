@@ -120,18 +120,23 @@ final class KaTeXGoldenTests: XCTestCase {
         }
     }
 
-    static func inked(_ image: CGImage) -> String {
-        var marked = 0
+    static func marked(_ image: CGImage) -> Int {
+        var out = 0
         if let data = image.dataProvider?.data as Data? {
             let row = image.bytesPerRow
             for y in 0..<image.height {
                 for x in 0..<image.width where data[y * row + x * 4 + 3] > 0 {
-                    marked += 1
+                    out += 1
                 }
             }
         }
-        return "  ink \(image.width) \(image.height) "
-            + f(CGFloat(marked) / CGFloat(max(1, image.width * image.height)))
+        return out
+    }
+
+    static func inked(_ image: CGImage) -> String {
+        "  ink \(image.width) \(image.height) "
+            + f(CGFloat(marked(image))
+                / CGFloat(max(1, image.width * image.height)))
     }
 
     static func record(_ name: String, _ tex: String) -> [String] {
@@ -279,6 +284,18 @@ final class KaTeXGoldenTests: XCTestCase {
                              try measured("\\bigg(").height)
     }
 
+    func testModTakesItsWideSpaceInADisplayOnly() throws {
+        let mu: CGFloat = 20.0 / 18
+        XCTAssertEqual(
+            try measured("a \\mod b").width
+                - measured("a \\mod b", display: false).width,
+            6 * mu, accuracy: 0.01)
+        XCTAssertEqual(
+            try measured("x \\pmod{n}").width
+                - measured("x \\pmod{n}", display: false).width,
+            10 * mu, accuracy: 0.01)
+    }
+
     func testAlignedBinariesCjkTextAndUnclosedOptions() throws {
         XCTAssertEqual(
             try measured("\\begin{aligned} a &+ b \\end{aligned}").width,
@@ -302,6 +319,19 @@ final class KaTeXGoldenTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
     }
 
+    private func ink(_ tex: String) throws -> Int {
+        let image = try XCTUnwrap(measured(tex).cgImage(
+            scale: 2, padding: 8, background: nil, color: nil))
+        return Self.marked(image)
+    }
+
+    func testAGlyphAfterSystemTextIsDrawnInItsPlace() throws {
+        let both = try ink("\\text{\u{4E2D}}x")
+        let apart = try ink("\\text{\u{4E2D}}") + ink("x")
+        XCTAssertEqual(Double(both), Double(apart),
+                       accuracy: Double(apart) / 20)
+    }
+
     func testCommonCommandsAreAccepted() {
         let commands = [
             "\\iff", "\\land", "\\lor", "a \\bmod b", "\\pmod{n}",
@@ -313,6 +343,8 @@ final class KaTeXGoldenTests: XCTestCase {
             "\\begin{smallmatrix} a \\end{smallmatrix}",
             "\\begin{Vmatrix} a \\end{Vmatrix}",
             "\\begin{dcases} a & b \\end{dcases}",
+            "a \\mod b", "P \\rightleftarrows Q",
+            "\\text{if } x \\textgreater 0",
         ]
         let refused = commands.filter { tex in
             TeX.layout(tex, size: 20) == nil

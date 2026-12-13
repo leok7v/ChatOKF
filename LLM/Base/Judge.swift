@@ -3,6 +3,7 @@ import Foundation
 public struct JudgeItem: Decodable, Sendable {
     public let text: String
     public let gold: String
+    public let images: [String]?
 }
 
 public struct JudgeTask: Decodable, Sendable {
@@ -11,6 +12,7 @@ public struct JudgeTask: Decodable, Sendable {
     public let frame: String
     public let options: [String]
     public let items: [JudgeItem]
+    public let exact: Bool?
 }
 
 final class LogitTap: @unchecked Sendable {
@@ -32,27 +34,33 @@ final class LogitTap: @unchecked Sendable {
 
 public struct Judge: Sendable {
 
-    let backend: any AgentBackend
+    let backend: Lane
     let template: String
     let vocabSize: Int
+    let media: (any Senses)?
+    let budget: Int
 
-    public init(backend: any AgentBackend, template: String, vocabSize: Int) {
+    public init(backend: Lane, template: String, vocabSize: Int,
+                media: (any Senses)? = nil, budget: Int = 280) {
         self.backend = backend
         self.template = template
         self.vocabSize = vocabSize
+        self.media = media
+        self.budget = budget
     }
 
     static let sentinel = "ZqItemZq"
 
-    static func spellings(_ option: String) -> [String] {
-        let forms = [option, option.lowercased(), option.capitalized,
-                     option.uppercased()]
+    static func spellings(_ option: String, exact: Bool = false) -> [String] {
+        let forms = exact ? [option]
+            : [option, option.lowercased(), option.capitalized,
+               option.uppercased()]
         return forms + forms.map { form in " " + form }
     }
 
-    public func ids(_ option: String) -> Set<Int32> {
+    public func ids(_ option: String, exact: Bool = false) -> Set<Int32> {
         var out: Set<Int32> = []
-        for spelling in Judge.spellings(option) {
+        for spelling in Judge.spellings(option, exact: exact) {
             if let first = backend.encode(spelling).first { out.insert(first) }
         }
         return out
@@ -72,15 +80,25 @@ public struct Judge: Sendable {
         }
     }
 
-    func prompt(_ task: JudgeTask, _ item: String) -> String {
+    static func parts(_ seen: [ContentPart], _ text: String) -> [ContentPart] {
+        var out: [ContentPart] = []
+        for (index, part) in seen.enumerated() {
+            out.append(.text("Picture \(index + 1): "))
+            out.append(part)
+        }
+        return out + [.text(text)]
+    }
+
+    func prompt(_ task: JudgeTask, _ item: String,
+                seen: [ContentPart] = []) -> String {
         var messages: [AgentMessage] = []
         if let system = task.system, !system.isEmpty {
             messages.append(AgentMessage(role: "system", content: system))
         }
+        let text = task.frame.replacingOccurrences(of: "{item}", with: item)
         messages.append(AgentMessage(
-            role: "user",
-            content: task.frame.replacingOccurrences(of: "{item}",
-                                                     with: item)))
+            role: "user", content: text,
+            contentParts: seen.isEmpty ? nil : Judge.parts(seen, text)))
         return (try? renderPrompt(
             template: template, messages: messages, tools: [],
             addGenerationPrompt: true, enableThinking: false,
@@ -93,39 +111,83 @@ public struct Judge: Sendable {
         return n
     }
 
-    func run(_ task: JudgeTask, _ tap: LogitTap,
-             _ emit: @Sendable (String) -> Void) async throws {
-        let ids = task.options.map { option in self.ids(option) }
-        let probe = backend.encode(prompt(task, Judge.sentinel))
-        let first = backend.encode(prompt(task, task.items.first?.text ?? ""))
-        let head = Array(probe.prefix(Judge.common(probe, first)))
+    func pictures(_ item: JudgeItem) throws -> Attached {
+        var out = Attached()
+        for path in item.images ?? [] {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            if let media {
+                out.append(try media.image(data, budget: budget))
+            } else {
+                throw MediaError("this model reads no picture")
+            }
+        }
+        return out
+    }
+
+    private func opened(_ head: [Int32]) async throws {
         await backend.reset()
         if !head.isEmpty { _ = try await backend.extend(head) }
         try await backend.mark()
+    }
+
+    private func laid(_ task: JudgeTask, _ item: JudgeItem,
+                      after head: [Int32]) async throws -> [String: Any] {
+        let seen = try pictures(item)
+        let full = Continuation.expandSpans(
+            backend.encode(prompt(task, item.text, seen: seen.parts)),
+            seen.spans)
+        let shared = Judge.common(head, full) == head.count
+        if shared && backend.markedAt == nil {
+            try await opened(head)
+        } else if shared {
+            try await backend.rewind()
+        } else {
+            await backend.reset()
+        }
+        let tail = shared ? Array(full[head.count...]) : full
+        if seen.spans.isEmpty {
+            _ = try await backend.extend(tail)
+        } else {
+            _ = try await backend.extendSoft(tail, spans: seen.spans)
+        }
+        return ["laid": tail.count, "head": shared ? head.count : 0,
+                "soft": seen.rows]
+    }
+
+    func run(_ task: JudgeTask, _ tap: LogitTap,
+             _ emit: @Sendable (String) -> Void) async throws {
+        let exact = task.exact ?? false
+        let ids = task.options.map { option in
+            self.ids(option, exact: exact)
+        }
+        let probe = backend.encode(prompt(task, Judge.sentinel))
+        let opening = task.items.first
+        let first = backend.encode(prompt(
+            task, opening?.text ?? "",
+            seen: (opening?.images ?? []).map { _ in ContentPart.image }))
+        let head = Array(probe.prefix(Judge.common(probe, first)))
+        try await opened(head)
         for (index, item) in task.items.enumerated() {
-            let full = backend.encode(prompt(task, item.text))
-            let shared = Judge.common(head, full) == head.count
             let began = Date()
-            if shared {
-                try await backend.rewind()
-                _ = try await backend.extend(Array(full[head.count...]))
-            } else {
-                await backend.reset()
-                _ = try await backend.extend(full)
-            }
-            let ms = Date().timeIntervalSince(began) * 1000
-            let logits = tap.logits
-            let best = logits.indices.max { a, b in
-                logits[a] < logits[b]
-            } ?? 0
-            let row: [String: Any] = [
+            var row: [String: Any] = [
                 "task": task.name, "index": index, "gold": item.gold,
                 "text": item.text, "options": task.options,
-                "shares": Judge.shares(logits, ids), "ms": ms,
-                "laid": shared ? full.count - head.count : full.count,
-                "head": shared ? head.count : 0,
-                "top": backend.text([Int32(best)]),
             ]
+            do {
+                let cost = try await laid(task, item, after: head)
+                let logits = tap.logits
+                let best = logits.indices.max { a, b in
+                    logits[a] < logits[b]
+                } ?? 0
+                row.merge(cost) { _, new in new }
+                row["shares"] = Judge.shares(logits, ids)
+                row["top"] = backend.text([Int32(best)])
+            } catch let fault as MediaError {
+                row["error"] = "\(fault)"
+            } catch let fault as CocoaError {
+                row["error"] = fault.localizedDescription
+            }
+            row["ms"] = Date().timeIntervalSince(began) * 1000
             if let data = try? JSONSerialization.data(withJSONObject: row) {
                 emit(String(decoding: data, as: UTF8.self))
             }

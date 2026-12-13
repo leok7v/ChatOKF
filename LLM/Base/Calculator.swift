@@ -323,7 +323,7 @@ private func lex(_ s: String) -> [Tok] {
     var i = 0
     while i < n {
         let ch = c[i]
-        if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+        if ch.isWhitespace {
             i += 1
         } else if ch.isNumber || ch == "." {
             var j = i

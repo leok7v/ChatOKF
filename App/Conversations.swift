@@ -108,7 +108,8 @@ extension ChatModel {
     }
 
     private func offerDownload(_ name: String, for id: UUID) {
-        if Models.all.contains(name), ModelCatalog.source(name) != nil {
+        if Models.all.contains(name), ModelCatalog.source(name) != nil,
+           !downloads.running(name) {
             resumeAfterLoad = id
             resumeAsk = name
         } else {

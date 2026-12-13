@@ -3,16 +3,6 @@ import LLM
 
 @MainActor func runInkling(_ path: String,
                            _ args: CommandArgs) async throws {
-    if let deepest = args.int("--ladder") {
-        print(try InklingGate.ladder(
-            path: path, deepest: deepest, prefill: benchCtxVal ?? 512,
-            decode: args.int("--decode") ?? 128,
-            batch: args.int("--batch") ?? 512,
-            half: args.flag("--kv16"), room: args.int("--room"),
-            start: args.int("--start") ?? InklingMetal.start,
-            tensors: !args.flag("--plain-attention")))
-        exit(0)
-    }
     if rawArgs.contains("--bench") {
         print(try InklingGate.bench(path: path,
                                     prefill: benchCtxVal ?? 512,
@@ -91,13 +81,7 @@ import LLM
     if args.value("--ids") == nil, args.value("--tokenize") == nil,
        args.value("--drift") == nil, args.value("--copy") == nil {
         err("loading GGUF \(path)...\n")
-        let chat = try InklingChat(ggufPath: path)
-        let loaded = LoadedChat(backend: chat.backend(),
-                                template: chat.chatTemplate,
-                                vocabCount: chat.tokenizer.vocabCount,
-                                presets: chat.samplingPresets,
-                                attachments: Attachments(),
-                                media: chat.media())
+        let loaded = LoadedChat(try Family.load(path))
         err("ready (Metal/GPU; vocab \(loaded.vocabCount)).\n")
         if args.flag("--template") {
             do {

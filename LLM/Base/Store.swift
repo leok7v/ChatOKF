@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 public protocol Embedder: AnyObject {
@@ -960,26 +961,128 @@ public final class Store {
         return out
     }
 
-    private func maxSim(_ query: [Float], _ document: [Float]) -> Float {
+    public func maxSim(_ query: [Float], _ document: [Float]) -> Float {
         let width = embedder.dim
         let asked = query.count / width
         let given = document.count / width
+        var grid = [Float](repeating: 0, count: max(asked * given, 1))
         var total: Float = 0
-        query.withUnsafeBufferPointer { queries in
-            document.withUnsafeBufferPointer { documents in
-                for i in 0..<asked {
-                    var best: Float = -1
-                    for j in 0..<given {
-                        let dot = Store.dot(
-                            queries.baseAddress! + i * width,
-                            documents.baseAddress! + j * width, width)
-                        if dot > best { best = dot }
-                    }
+        if asked > 0 && given > 0 {
+            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans,
+                        __LAPACK_int(asked), __LAPACK_int(given),
+                        __LAPACK_int(width), 1, query, __LAPACK_int(width),
+                        document, __LAPACK_int(width), 0, &grid,
+                        __LAPACK_int(given))
+            grid.withUnsafeBufferPointer { all in
+                for row in 0..<asked {
+                    var best: Float = 0
+                    vDSP_maxv(all.baseAddress! + row * given, 1, &best,
+                              vDSP_Length(given))
                     total += best
                 }
             }
         }
         return asked > 0 && given > 0 ? total / Float(asked) : 0
+    }
+
+    private var passageStates: [String: [Float]] = [:]
+    private var noteStates: [UInt64: [Float]] = [:]
+    public var keepsTokens = false
+
+    public static func tokenFolderName(for embedder: String) -> String {
+        Store.sidecarPrefix + embedder + "-titled-tokens"
+    }
+
+    private var tokenFolder: URL {
+        root.appendingPathComponent(
+            Store.tokenFolderName(for: embedder.name), isDirectory: true)
+    }
+
+    private func tokenFile(_ hash: UInt64) -> URL {
+        tokenFolder.appendingPathComponent(String(hash, radix: 16) + ".f16")
+    }
+
+    static func halves(_ data: Data) -> [Float] {
+        data.withUnsafeBytes { raw in
+            raw.bindMemory(to: Float16.self).map { half in Float(half) }
+        }
+    }
+
+    static func halfData(_ states: [Float]) -> Data {
+        let halves = states.map { value in Float16(value) }
+        return halves.withUnsafeBytes { raw in Data(raw) }
+    }
+
+    public func noteTokens(_ concept: Concept) -> [Float] {
+        let known = noteStates[concept.hash]
+            ?? (try? Data(contentsOf: tokenFile(concept.hash)))
+                .map { data in Store.halves(data) }
+        let states = known ?? tokenStates(embedder.passagePrefix,
+                                          Store.tokenText(concept))
+        if known == nil && keepsTokens {
+            try? FileManager.default.createDirectory(
+                at: tokenFolder, withIntermediateDirectories: true)
+            try? Store.halfData(states).write(to: tokenFile(concept.hash))
+        }
+        noteStates[concept.hash] = states
+        return states
+    }
+
+    public func pruneTokens() {
+        let live = Set(concepts.map { concept in
+            String(concept.hash, radix: 16) + ".f16"
+        })
+        let found = (try? FileManager.default.contentsOfDirectory(
+            atPath: tokenFolder.path)) ?? []
+        for name in found where !live.contains(name) {
+            try? FileManager.default.removeItem(
+                at: tokenFolder.appendingPathComponent(name))
+        }
+    }
+
+    public func buildTokens(limit: Int = Int.max) -> Int {
+        let found = Set((try? FileManager.default.contentsOfDirectory(
+            atPath: tokenFolder.path)) ?? [])
+        let missing = concepts.filter { concept in
+            !found.contains(String(concept.hash, radix: 16) + ".f16")
+        }
+        for concept in missing.prefix(limit) { _ = noteTokens(concept) }
+        return max(0, missing.count - limit)
+    }
+
+    public func queryTokens(_ text: String) -> [Float] {
+        tokenStates(embedder.queryPrefix, text)
+    }
+
+    public func passageTokens(_ text: String) -> [Float] {
+        let known = passageStates[text]
+            ?? tokenStates(embedder.passagePrefix, text)
+        passageStates[text] = known
+        return known
+    }
+
+    public static func tokenText(_ concept: Concept) -> String {
+        [concept.title, concept.description, concept.body].filter { part in
+            !part.isEmpty
+        }.joined(separator: "\n")
+    }
+
+    public func tokenSearch(_ query: String, filter: Filter,
+                            limit: Int) -> SearchResult {
+        let started = Date()
+        let asked = queryTokens(query)
+        let hits = concepts.filter { concept in filter.admits(concept) }
+            .map { concept in
+                Hit(concept: concept, score: 0,
+                    relevance: maxSim(asked, noteTokens(concept)), terms: [])
+            }.sorted { left, right in
+                (-left.relevance, left.concept.id)
+                    < (-right.relevance, right.concept.id)
+            }
+        return SearchResult(
+            hits: Array(hits.prefix(limit)),
+            embedSeconds: Date().timeIntervalSince(started), scanSeconds: 0,
+            literalSeconds: 0, standout: 0)
     }
 
     private struct Encoded {

@@ -1,0 +1,1 @@
+Dengan rumus Euler e^(ix) = cos(x) + i*sin(x) dan kalkulator, jelajahi: e^i (satu radian mengelilingi lingkaran satuan), identitas Euler e^(i*pi) + 1 = 0, i^i, sqrt(i), dan ln(-1). Hitung masing-masing dan jelaskan secara singkat apa maknanya secara geometris.

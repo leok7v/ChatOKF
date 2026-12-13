@@ -36,32 +36,21 @@ public extension Bundle {
 
 public enum Models {
 
-    private static func gemmaRung(_ gb: Int) -> String? {
-        let out: String?
-        switch gb {
-        case ..<4: out = nil
-        case ..<7: out = "gemma-4-E2B"
-        default: out = e4b
-        }
-        return out
+    public static func known(phone: Bool) -> [String] {
+        rows.filter { row in
+            phone ? row.phone != nil || row.keptPhone
+                  : row.mac != nil || row.keptMac
+        }.map { row in row.name }
     }
 
-    public static var every: [String] {
-        isOS
-            ? ["gemma-4-E2B", "gemma-4-E4B",
-               "Qwen3.5-2B", "Qwen3.5-4B", "Ternary-Bonsai-1.7B",
-               "Ternary-Bonsai-2-2B", "Ternary-Bonsai-2-4B",
-               "Ternary-Bonsai-2-9B"]
-            : ["Qwen3.5-4B", "Qwen3.5-9B",
-               "Qwen3.8-27B-IQ1_S", "Qwen3.8-27B-IQ2_XXS",
-               "Qwen3.8-27B-IQ3_XXS", "Qwen3.8-27B-IQ4_XS",
-               "Qwen3.8-27B-Q4_K_S",
-               "Ternary-Bonsai-27B", "Ternary-Bonsai-1.7B",
-               "Ternary-Bonsai-2-2B", "Ternary-Bonsai-2-4B",
-               "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B",
-               "Ternary-Bonsai-2.5-27B", inkling,
-               "gemma-4-E2B", "gemma-4-E4B", "gemma-4-12B"]
+    public static func band(gb: Int, phone: Bool) -> Set<String> {
+        Set(rows.filter { row in
+            phone ? row.phone?.contains(gb) ?? false
+                  : row.mac.map { least in gb >= least } ?? false
+        }.map { row in row.name })
     }
+
+    public static var every: [String] { known(phone: isOS) }
 
     public static var downloaded: Set<String> {
         var out: Set<String> = []
@@ -75,23 +64,7 @@ public enum Models {
     }
 
     public static var all: [String] {
-        let gb = installedGB
-        var band: Set<String> = []
-        if isOS {
-            if let rung = gemmaRung(gb) { band.insert(rung) }
-            if gb >= 7 { band.insert("Ternary-Bonsai-2-4B") }
-            if gb >= 7 { band.insert("Ternary-Bonsai-2-9B") }
-            if gb <= 4 { band.insert("Ternary-Bonsai-2-2B") }
-        } else {
-            if gb >= 8 { band.insert("Ternary-Bonsai-2-4B") }
-            if gb >= 8 { band.insert("Ternary-Bonsai-2-9B") }
-            if gb >= 9 { band.insert("Ternary-Bonsai-2.5-27B") }
-            band.insert(fallback)
-            if gb >= 8 { band.insert(e4b) }
-            if gb >= 16 { band.insert("gemma-4-12B") }
-            if gb >= inklingFloor { band.insert(inkling) }
-        }
-        let keep = band.union(downloaded)
+        let keep = band(gb: installedGB, phone: isOS).union(downloaded)
         return every.filter { name in keep.contains(name) }
     }
 
@@ -105,41 +78,103 @@ public enum Models {
 
     public static let fallback = "Ternary-Bonsai-2-2B"
 
-    static let simple: Set<String> = ["Ternary-Bonsai-1.7B"]
+    struct Card {
+        let name: String
+        let display: String
+        var variant: String? = nil
+        var blurb = Models.earlier
+        var shift = ChatSession.ShiftMode.off
+        var judges = true
+        var simple = false
+        var thinks = false
+        var phone: ClosedRange<Int>? = nil
+        var mac: Int? = nil
+        var keptPhone = false
+        var keptMac = false
+    }
 
-    static let unjudged: Set<String> = ["Ternary-Bonsai-1.7B", "Qwen3.5-2B",
-                                        "Ternary-Bonsai-2-2B"]
+    static let earlier = "An earlier model, kept on this device."
 
-    static let softShift: Set<String> = [
-        "Qwen3.5-4B", "Qwen3.5-9B", "Ternary-Bonsai-2-4B",
-        "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B",
-        "Ternary-Bonsai-2.5-27B",
+    static let rows: [Card] = [
+        Card(name: "Ternary-Bonsai-2.5-27B", display: "Bonsai2.5 27B",
+             blurb: "The most capable. Deep reasoning for hard questions.",
+             shift: .soft, mac: 9),
+        Card(name: "Ternary-Bonsai-2-9B", display: "Bonsai2 9B",
+             blurb: "A good balance of speed and depth.", shift: .soft,
+             phone: 7...Int.max, mac: 8),
+        Card(name: "Ternary-Bonsai-2-4B", display: "Bonsai2 4B",
+             blurb: "Fast answers and a small download.", shift: .soft,
+             phone: 7...Int.max, mac: 8),
+        Card(name: fallback, display: "Bonsai2 2B",
+             blurb: "Quick everyday answers. The lightest.", judges: false,
+             phone: 0...4, mac: 0),
+        Card(name: inkling, display: "Inkling",
+             blurb: "Thinks before every answer. Quick in long "
+                 + "conversations.", thinks: true, mac: 24),
+        Card(name: "Qwen4-35B-A3B", display: "Qwen4 35B",
+             blurb: "Reads text, pictures and video. The largest, for a "
+                 + "Mac with much memory.", mac: 48),
+        Card(name: "gemma-4-12B", display: "Gemma 12B",
+             blurb: "Understands pictures, sound and video. The most "
+                 + "thorough.", mac: 16),
+        Card(name: e4b, display: "Gemma E4B",
+             blurb: "Understands pictures, sound and video.",
+             phone: 7...Int.max, mac: 8),
+        Card(name: e2b, display: "Gemma E2B",
+             blurb: "Understands pictures and sound. Light.", phone: 4...6,
+             keptMac: true),
+        Card(name: "Qwen3.5-2B", display: "Qwen3.5 2B", judges: false,
+             keptPhone: true),
+        Card(name: "Qwen3.5-4B", display: "Qwen3.5 4B", shift: .soft,
+             keptPhone: true, keptMac: true),
+        Card(name: "Qwen3.5-9B", display: "Qwen3.5 9B", shift: .soft,
+             keptMac: true),
+        Card(name: "Qwen3.8-27B-IQ1_S", display: "Qwen3.8 27B",
+             variant: "1-bit", keptMac: true),
+        Card(name: "Qwen3.8-27B-IQ2_XXS", display: "Qwen3.8 27B",
+             variant: "2-bit", keptMac: true),
+        Card(name: "Qwen3.8-27B-IQ3_XXS", display: "Qwen3.8 27B",
+             variant: "3-bit", keptMac: true),
+        Card(name: "Qwen3.8-27B-IQ4_XS", display: "Qwen3.8 27B",
+             variant: "4-bit IQ", keptMac: true),
+        Card(name: "Qwen3.8-27B-Q4_K_S", display: "Qwen3.8 27B",
+             variant: "4-bit K", keptMac: true),
+        Card(name: "Ternary-Bonsai-27B", display: "Bonsai 27B",
+             keptMac: true),
+        Card(name: "Ternary-Bonsai-1.7B", display: "Bonsai 1.7B",
+             judges: false, simple: true, keptPhone: true, keptMac: true),
+        Card(name: "Ternary-Bonsai-2-27B", display: "Bonsai2 27B",
+             shift: .soft, keptMac: true),
+        Card(name: "gemma-4-E2B-MTP", display: "Gemma E2B"),
+        Card(name: "gemma-4-E4B-MTP", display: "Gemma E4B"),
+        Card(name: "gemma-4-12B-MTP", display: "Gemma 12B"),
     ]
+
+    static let cards: [String: Card] = Dictionary(
+        uniqueKeysWithValues: rows.map { row in (row.name, row) })
+
+    public static let shown: [String] = rows.filter { row in
+        row.phone != nil || row.mac != nil
+    }.map { row in row.name }
 
     public static func shift(_ name: String) -> ChatSession.ShiftMode {
         ChatSession.ShiftMode(rawValue: Flags.value("shift") ?? "")
-            ?? (softShift.contains(name) ? .soft : .off)
+            ?? cards[name]?.shift ?? .off
     }
 
     public static var offersNoteTools: Bool { Flags.on("note-tools") }
 
     public static func alwaysThinks(_ name: String) -> Bool {
-        name == inkling
+        cards[name]?.thinks ?? false
     }
 
     public static func isSimple(_ name: String) -> Bool {
-        simple.contains(name)
+        cards[name]?.simple ?? false
     }
 
     public static func judges(_ name: String) -> Bool {
-        !unjudged.contains(name) && Flags.on("judged-recall")
+        (cards[name]?.judges ?? true) && Flags.on("judged-recall")
     }
-
-    public static let shown: [String] = [
-        "Ternary-Bonsai-2.5-27B", "Ternary-Bonsai-2-9B",
-        "Ternary-Bonsai-2-4B", "Ternary-Bonsai-2-2B", inkling,
-        "gemma-4-12B", e4b, e2b,
-    ]
 
     public static var start: String {
         let list = all
@@ -165,32 +200,10 @@ public enum Models {
     }
 
     public static func blurb(_ name: String) -> String {
-        let out: String
-        switch name {
-        case "Ternary-Bonsai-2.5-27B":
-            out = "The most capable. Deep reasoning for hard questions."
-        case "Ternary-Bonsai-2-9B":
-            out = "A good balance of speed and depth."
-        case "Ternary-Bonsai-2-4B":
-            out = "Fast answers and a small download."
-        case "Ternary-Bonsai-2-2B":
-            out = "Quick everyday answers. The lightest."
-        case inkling:
-            out = "Thinks before every answer. Quick in long conversations."
-        case "gemma-4-12B":
-            out = "Understands pictures, sound and video. The most thorough."
-        case e4b:
-            out = "Understands pictures, sound and video."
-        case e2b:
-            out = "Understands pictures and sound. Light."
-        default:
-            out = "An earlier model, kept on this device."
-        }
-        return out
+        cards[name]?.blurb ?? earlier
     }
 
     public static let inkling = "Inkling-2-Mini"
-    static let inklingFloor = 24
     private static let e2b = "gemma-4-E2B"
     private static let e4b = "gemma-4-E4B"
 
@@ -204,41 +217,11 @@ public enum Models {
     private static let mtp = "-MTP"
 
     private static func variant(_ name: String) -> String? {
-        let out: String?
-        switch name {
-            case "Qwen3.8-27B-IQ1_S": out = "1-bit"
-            case "Qwen3.8-27B-IQ2_XXS": out = "2-bit"
-            case "Qwen3.8-27B-IQ3_XXS": out = "3-bit"
-            case "Qwen3.8-27B-IQ4_XS": out = "4-bit IQ"
-            case "Qwen3.8-27B-Q4_K_S": out = "4-bit K"
-            default: out = name.hasSuffix(mtp) ? "MTP" : nil
-        }
-        return out
+        cards[name]?.variant ?? (name.hasSuffix(mtp) ? "MTP" : nil)
     }
 
     public static func display(_ name: String) -> String {
-        var out = name
-        switch name {
-            case "Qwen3.5-2B": out = "Qwen3.5 2B"
-            case "Qwen3.5-4B": out = "Qwen3.5 4B"
-            case "Qwen3.5-9B": out = "Qwen3.5 9B"
-            case "Qwen3.8-27B-IQ1_S", "Qwen3.8-27B-IQ2_XXS",
-                 "Qwen3.8-27B-IQ3_XXS", "Qwen3.8-27B-IQ4_XS",
-                 "Qwen3.8-27B-Q4_K_S": out = "Qwen3.8 27B"
-            case "Ternary-Bonsai-27B": out = "Bonsai 27B"
-            case "Ternary-Bonsai-1.7B": out = "Bonsai 1.7B"
-            case "Ternary-Bonsai-2-2B": out = "Bonsai2 2B"
-            case "Ternary-Bonsai-2-4B": out = "Bonsai2 4B"
-            case "Ternary-Bonsai-2-9B": out = "Bonsai2 9B"
-            case "Ternary-Bonsai-2-27B": out = "Bonsai2 27B"
-            case "Ternary-Bonsai-2.5-27B": out = "Bonsai2.5 27B"
-            case inkling: out = "Inkling"
-            case "gemma-4-E2B", "gemma-4-E2B-MTP": out = "Gemma E2B"
-            case "gemma-4-E4B", "gemma-4-E4B-MTP": out = "Gemma E4B"
-            case "gemma-4-12B", "gemma-4-12B-MTP": out = "Gemma 12B"
-            default: out = name
-        }
-        return out
+        cards[name]?.display ?? name
     }
 
     public static func qualified(_ name: String) -> String {

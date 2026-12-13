@@ -71,9 +71,11 @@ actor MemoryStore {
             Memories.exclude(root, excludedFromBackup)
             sweepSidecars(keeping: [
                 Store.sidecarName(for: embedder.name),
-                Store.paragraphSidecarName(for: embedder.name)])
+                Store.paragraphSidecarName(for: embedder.name),
+                Store.tokenFolderName(for: embedder.name)])
             let t0 = Date()
             let loaded = Store(root: root, embedder: embedder)
+            loaded.keepsTokens = Memories.tokenRecall
             loaded.load()
             store = loaded
             purgeExpired()
@@ -109,6 +111,20 @@ actor MemoryStore {
             try? fm.removeItem(at: root.appendingPathComponent(file))
             Diag.shared.report(.load, "[memories] removed " + file)
         }
+    }
+
+    static let tokenBatch = 64
+
+    func pruneTokens() {
+        if let store, store.keepsTokens { store.pruneTokens() }
+    }
+
+    func buildTokens() -> Int {
+        var left = 0
+        if let store, store.keepsTokens {
+            left = store.buildTokens(limit: MemoryStore.tokenBatch)
+        }
+        return left
     }
 
     func erase() {
@@ -154,10 +170,13 @@ actor MemoryStore {
     }
 
     func search(_ ticket: Int, _ queries: [String],
-                filter: Filter = Filter(), limit: Int) -> SearchResult? {
+                filter: Filter = Filter(), limit: Int,
+                tokens: Bool = false) -> SearchResult? {
         var out: SearchResult? = nil
         if let store, searches.current(ticket) {
-            out = store.search(queries, filter: filter, limit: limit)
+            out = tokens
+                ? store.tokenSearch(queries[0], filter: filter, limit: limit)
+                : store.search(queries, filter: filter, limit: limit)
         }
         return out
     }
@@ -167,16 +186,27 @@ actor MemoryStore {
         -> (kept: [Memories.Remembered], snapshot: MemorySnapshot?) {
         var kept: [Memories.Remembered] = []
         if let store {
-            for draft in drafts where !Memories.grounded(draft, in: said) {
+            let meant = Memories.meaningGround
+                ? scores(said, drafts.map { draft in draft.description })
+                : []
+            let grounded = drafts.indices.map { at in
+                Memories.meaningGround
+                    ? MemoryStore.meant(drafts[at], said, meant[at])
+                    : Memories.grounded(drafts[at], in: said)
+            }
+            for (draft, held) in zip(drafts, grounded) where !held {
                 Diag.shared.report(.turn, "[extract] \"" + draft.title
                                    + "\" is not what the user said")
             }
-            for draft in drafts where Memories.grounded(draft, in: said) {
+            for (draft, held) in zip(drafts, grounded) where held {
                 if let id = write(store, draft, source: source,
                                   excluding: seen, by: model) {
                     kept.append(Memories.Remembered(id: id,
                                                     title: draft.title))
                     store.reload(id: id)
+                    if store.keepsTokens, let note = store.concept(id) {
+                        _ = store.noteTokens(note)
+                    }
                 }
             }
         }
@@ -215,12 +245,44 @@ actor MemoryStore {
             wrote = try? store.write(
                 id: id, type: MemoryStore.factType, title: draft.title,
                 description: draft.description, tags: tags,
-                body: "", status: "",
+                body: Memories.lines ? MemoryStore.history(
+                    existing?.body ?? "", draft.description) : "",
+                status: "",
                 adding: (existing == nil ? lines : [])
                     + [Memories.changedLine()],
                 dropping: ["changed"])
         }
         return wrote == nil ? nil : id
+    }
+
+    static let meantAt = Float(Flags.double("ground-cut") ?? 0.35)
+
+    static func meant(_ draft: Memories.Draft, _ said: String,
+                      _ score: Float) -> Bool {
+        score >= MemoryStore.meantAt
+            && Memories.numbers(Memories.undated(draft.description))
+                .isSubset(of: Memories.numbers(said))
+    }
+
+    static func localDay(_ at: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: at)
+    }
+
+    static func history(_ body: String, _ said: String,
+                        at: Date = Flags.now()) -> String {
+        let line = "- " + MemoryStore.localDay(at) + ": " + said
+        let last = body.components(separatedBy: "\n").last ?? ""
+        var out = body + "\n" + line
+        if body.isEmpty {
+            out = line
+        } else if last.hasSuffix(": " + said) {
+            out = body
+        }
+        return out
     }
 
     static let factType = "Note"
@@ -453,7 +515,7 @@ actor MemoryStore {
            let at = MemoryStore.fetchedAt(concept),
            Flags.now().timeIntervalSince(at)
                < MemoryStore.freshDays * 86400 {
-            let day = String(Store.iso.string(from: at).prefix(10))
+            let day = MemoryStore.localDay(at)
             let asked = Int(MemoryTools.arg(args, "limit") ?? "") ?? 0
             let limit = asked > 0 ? asked : ReadBudget.shared.articleChars
             out = "From the user's notes, fetched on \(day) (note \(id)):"

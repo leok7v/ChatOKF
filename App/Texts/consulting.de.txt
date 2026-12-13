@@ -1,0 +1,20 @@
+📚 Befrage die Bibliothek 📚
+🔎 Schlage nach 🔎
+📖 Lese den Artikel 📖
+🗂️ Prüfe das Register 🗂️
+🏛️ Besuche die Archive 🏛️
+📕 Blättere im Lexikon 📕
+🧭 Suche die Quelle 🧭
+📜 Entrolle die Schriftrolle 📜
+🕯️ Studiere bei Kerzenschein 🕯️
+🔦 Durchsuche die Regale 🔦
+📔 Blättere die Seiten um 📔
+🧑‍🏫 Frage den Bibliothekar 🧑‍🏫
+🗃️ Durchstöbere den Zettelkatalog 🗃️
+📗 Gleiche Querverweise ab 📗
+🪜 Greife ins oberste Regal 🪜
+🔖 Markiere die Stelle 🔖
+📰 Überfliege den Eintrag 📰
+🧠 Prüfe die Fakten gegen 🧠
+📎 Sammle Zitate 📎
+🗺️ Folge der Fußnote 🗺️

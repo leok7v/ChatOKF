@@ -1,0 +1,1 @@
+Bagare väger varje ingrediens som en procentandel av mjölets vikt. I mitt kakrecept är smöret 65 % av mjölet. Jag har 350 gram mjöl. Använd räknaren för att ta reda på hur många gram smör jag behöver.

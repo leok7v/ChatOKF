@@ -1,0 +1,1 @@
+Un cont de economii pornește cu 1.000 de dolari și aduce o dobândă de 5% pe an, așa că în fiecare an soldul se înmulțește cu 1,05. Folosește calculatorul ca să afli soldul după 22 de ani.

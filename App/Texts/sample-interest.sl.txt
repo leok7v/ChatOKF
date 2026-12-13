@@ -1,0 +1,1 @@
+Varčevalni račun se začne s 1.000 dolarji in vsako leto prinese 5 % obresti, zato se stanje vsako leto pomnoži z 1,05. S kalkulatorjem izračunaj stanje po 22 letih.

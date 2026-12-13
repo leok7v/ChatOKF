@@ -162,7 +162,9 @@ public final class Relay: NSObject, URLSessionDownloadDelegate,
                            didFinishDownloadingTo location: URL) {
         let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         let dst = Relay.resolve(downloadTask.taskDescription)
-        if let dst, code == 200 || code == 206 {
+        let range = downloadTask.originalRequest?
+            .value(forHTTPHeaderField: "Range")
+        if let dst, HubFetch.accepts(code, range: range) {
             let fm = FileManager.default
             try? fm.removeItem(at: dst)
             do {
@@ -273,6 +275,8 @@ extension HubFetch {
                 try await drain(url, e, part, onBytes)
             } else {
                 Diag.shared.report(.net, "foreground lanes take over")
+                await Relay.shared.cancel(part)
+                _ = try assemble(part)
                 try await lanes(url, e, part, pump, transport, onBytes)
             }
             have = try assemble(part)

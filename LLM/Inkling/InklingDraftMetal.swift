@@ -63,16 +63,9 @@ final class InklingDraftMetal {
          slack: Int = InklingDraftMetal.slack) throws {
         let g = try GGUF(path: path)
         let c = try InklingDraft.config(g, trunk.model)
-        precondition(c.targets.count == 4,
-                     "the kernel mixes 4 taps, the head has "
-                         + "\(c.targets.count)")
-        precondition(drafts >= 1 && drafts < c.block,
-                     "\(drafts) drafts from a block of \(c.block) rows")
-        precondition(c.headDim <= 256
-                         && c.block * (c.nHead / c.nHeadKV) <= 24,
-                     "the attention kernels of the head hold a key of 256 "
-                         + "values and 24 sums")
         let lead = InklingDraft.lead(g) ?? ""
+        try InklingDraftMetal.fits(g, c, lead: lead, drafts: drafts,
+                                   width: trunk.model.output.dims[0])
         gguf = g
         cfg = c
         self.lead = lead
@@ -136,6 +129,48 @@ final class InklingDraftMetal {
         sure = ctx.makeF32(c.block + 1)
     }
 
+    static let layerTensors = [
+        "ctx_mix", "ctx_norm", "attn_k_ctx", "attn_v_ctx", "attn_k_ctx_norm",
+        "attn_norm", "attn_q", "attn_k", "attn_v", "attn_q_norm",
+        "attn_k_norm", "attn_output", "ffn_norm", "ffn_gate", "ffn_up",
+        "ffn_down",
+    ]
+
+    static let headTensors = [
+        "markov_ctx_mix.weight", "markov_ctx_norm.weight", "mask_embd.weight",
+        "output_norm.weight", "markov_w1.weight", "markov_w2.weight",
+        "markov_w2.bias", "joint_proj.weight", "joint_proj.bias",
+    ]
+
+    static func misfit(_ g: GGUF, _ c: InklingDraftConfig, lead: String,
+                       drafts: Int, width: Int) -> String? {
+        let names = headTensors + (0..<c.nLayer).flatMap { i in
+            layerTensors.map { t in "blk.\(i).\(t).weight" }
+        }
+        let missing = names.first { name in g.maybe(lead + name) == nil }
+        var out: String? = nil
+        if c.targets.count != 4 {
+            out = "the kernel mixes 4 taps, the head has \(c.targets.count)"
+        } else if drafts < 1 || drafts >= c.block {
+            out = "\(drafts) drafts from a block of \(c.block) rows"
+        } else if c.headDim > 256 || c.block * (c.nHead / c.nHeadKV) > 24 {
+            out = "the attention kernels of the head hold a key of 256 "
+                + "values and 24 sums"
+        } else if let missing {
+            out = "the head has no tensor " + lead + missing
+        } else if width != c.nEmbd {
+            out = "the head does not fit the trunk"
+        }
+        return out
+    }
+
+    static func fits(_ g: GGUF, _ c: InklingDraftConfig, lead: String,
+                     drafts: Int, width: Int) throws {
+        if let why = misfit(g, c, lead: lead, drafts: drafts, width: width) {
+            throw GGUFErr.parse(why)
+        }
+    }
+
     func ready(at position: Int) -> Bool {
         laid == position && position > 0 && markAt == position - 1
             && max(0, position - cfg.reach + 1) >= whole
@@ -155,6 +190,29 @@ final class InklingDraftMetal {
             laid = position
             reached = position
             markAt = -1
+        }
+    }
+
+    func markRow(at position: Int) -> [Float]? {
+        laid == position && position > 0 && markAt == position - 1
+            ? Array(mark.f32(cfg.nEmbd)) : nil
+    }
+
+    func remark(_ row: [Float], at position: Int) {
+        if laid == position && position > 0 && row.count == cfg.nEmbd {
+            row.withUnsafeBytes { src in
+                mark.contents().copyMemory(from: src.baseAddress!,
+                                           byteCount: src.count)
+            }
+            markAt = position - 1
+        }
+    }
+
+    func remark(tap row: Int, at position: Int) {
+        if laid == position && position > 0 && markAt != position - 1 {
+            fuse(markMix, gguf.tensor(lead + "markov_ctx_norm.weight"),
+                 from: row, rows: 1, mark)
+            markAt = position - 1
         }
     }
 

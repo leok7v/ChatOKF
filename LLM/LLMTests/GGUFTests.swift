@@ -176,6 +176,81 @@ final class GGUFTests: XCTestCase {
                                   "output.weight"])
     }
 
+    func testTheHeadOfInklingIsWarmedOnlyWhenItDrafts() throws {
+        let g = try GGUF(path: try fileOf([
+            "token_embd.weight", "blk.0.attn_q.weight",
+            "dflash.blk.0.attn_q.weight", "dflash.markov_w1.weight"]))
+        let plain = g.readByEveryToken(drafting: false)
+            .map { t in t.name }.sorted()
+        XCTAssertEqual(plain, ["blk.0.attn_q.weight", "token_embd.weight"])
+        XCTAssertEqual(g.readByEveryToken(drafting: true).count, 4)
+        XCTAssertTrue(ModelShape.drafter("dflash.blk.0.attn_q.weight"))
+        XCTAssertTrue(ModelShape.drafter("assist.blk.0.attn_q.weight"))
+        XCTAssertTrue(ModelShape.drafter("blk.1.nextn.eh_proj.weight"))
+        XCTAssertFalse(ModelShape.drafter("blk.0.attn_q.weight"))
+    }
+
+    private func qwenFile(_ arch: String, interval: UInt32,
+                          without gone: String = "") throws -> String {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".gguf").path
+        let w = try GGUFWriter(path: path, alignment: 32)
+        w.meta("general.architecture", .string(arch))
+        for key in ["embedding_length", "feed_forward_length", "block_count",
+                    "attention.head_count", "attention.head_count_kv",
+                    "attention.key_length", "ssm.state_size",
+                    "ssm.group_count", "ssm.time_step_rank",
+                    "ssm.inner_size", "ssm.conv_kernel"] where key != gone {
+            w.meta(arch + "." + key, .u32(4))
+        }
+        w.meta(arch + ".rope.freq_base", .f32(10000))
+        w.meta(arch + ".attention.layer_norm_rms_epsilon", .f32(1e-6))
+        w.meta(arch + ".full_attention_interval", .u32(interval))
+        w.declare("token_embd.weight", dims: [4, 8], type: .f32)
+        w.finishHeader()
+        let zeros = [Float](repeating: 0, count: 32)
+        try zeros.withUnsafeBytes { raw in
+            try w.append(raw, expecting: "token_embd.weight")
+        }
+        try w.close()
+        return path
+    }
+
+    func testTheAttentionIntervalIsReadUnderTheArchitectureOfTheFile()
+        throws {
+        let next = try QwenConfig(try GGUF(path: try qwenFile("qwen4exp",
+                                                              interval: 2)))
+        XCTAssertEqual(next.fullAttnInterval, 2)
+        XCTAssertTrue(next.isRecurrent(0))
+        XCTAssertFalse(next.isRecurrent(1))
+        let hybrid = try QwenConfig(try GGUF(path: try qwenFile(
+            "qwen35", interval: 4)))
+        XCTAssertEqual(hybrid.fullAttnInterval, 4)
+    }
+
+    func testAFileWithNoHeaderKeyThrowsWithTheNameOfTheKey() throws {
+        let cut = try GGUF(path: try qwenFile(
+            "qwen35", interval: 4, without: "ssm.state_size"))
+        XCTAssertThrowsError(try QwenConfig(cut)) { error in
+            XCTAssertTrue("\(error)".contains("qwen35.ssm.state_size"),
+                          "\(error)")
+        }
+    }
+
+    func testAFileGoesToItsFamilyByItsArchitecture() throws {
+        for arch in ["gemma4", "inkling2_loop", "qwen35", "qwen4exp"] {
+            let path = try qwenFile(arch, interval: 4)
+            XCTAssertEqual(Family.architecture(path), arch)
+        }
+        XCTAssertEqual(Family.architecture("/nonexistent/nowhere.gguf"), "")
+        XCTAssertEqual(Family.loads.keys.sorted(),
+                       [Gemma4Model.architecture, InklingModel.architecture,
+                        Qwen4Chat.architecture])
+        XCTAssertEqual(Gemma4Model.architecture, "gemma4")
+        XCTAssertEqual(InklingModel.architecture, "inkling2_loop")
+        XCTAssertEqual(Qwen4Chat.architecture, "qwen4exp")
+    }
+
     func testATiedEmbeddingIsReadByEveryToken() throws {
         let g = try GGUF(path: try fileOf(["token_embd.weight",
                                            "blk.0.attn_q.weight"]))
@@ -211,6 +286,39 @@ final class GGUFTests: XCTestCase {
         try handle.truncate(atOffset: size - 1000)
         try handle.close()
         XCTAssertThrowsError(try GGUF(path: whole))
+    }
+
+    private func key(_ name: String, type: UInt64, _ value: [UInt8])
+        -> [UInt8] {
+        let n = Array(name.utf8)
+        return le(UInt64(n.count), 8) + n + le(type, 4) + value
+    }
+
+    private func headers() -> [(String, [UInt8])] {
+        let pad = [UInt8](repeating: 0, count: 64)
+        return [
+            ("a name past the end",
+             magic + le(3, 4) + le(1, 8) + le(0, 8) + le(1 << 40, 8) + pad),
+            ("a key of no type",
+             magic + le(3, 4) + le(0, 8) + le(1, 8)
+                 + key("k", type: 99, le(0, 8)) + pad),
+            ("an alignment of zero",
+             magic + le(3, 4) + le(0, 8) + le(1, 8)
+                 + key("general.alignment", type: 4, le(0, 4)) + pad),
+            ("dims past what a file holds",
+             magic + le(3, 4) + le(1, 8) + le(0, 8) + le(1, 8) + Array("w".utf8)
+                 + le(2, 4) + le(1 << 62, 8) + le(1 << 62, 8) + le(0, 4)
+                 + le(0, 8) + pad),
+            ("a count past the end",
+             magic + le(3, 4) + le(UInt64.max, 8) + le(0, 8) + pad),
+        ]
+    }
+
+    func testAMalformedHeaderThrowsAndStopsNothing() throws {
+        for (why, bytes) in headers() {
+            let path = try write(bytes, "malformed.gguf")
+            XCTAssertThrowsError(try GGUF(path: path), why)
+        }
     }
 
     // The gate. Every failure path, many times over, and the descriptor table

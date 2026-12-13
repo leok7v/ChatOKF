@@ -63,6 +63,21 @@ func probeWrap(_ user: String) -> String {
     }
 }
 
+@MainActor func probeCost(_ path: String) {
+    let mind = loadedOrExit(path)
+    let file = (try? FileManager.default.attributesOfItem(
+        atPath: path)[.size] as? Int) ?? 0
+    let trained = mind.shape.trainedContext
+    print("\(mind.cost.row) bytes a token, \(mind.cost.fixed >> 20) MB "
+        + "fixed, a file of \(file >> 20) MB, a context of \(trained)")
+    for gb in [8, 16, 24, 32, 36, 48, 64, 96, 128] {
+        let fits = mind.cost.most(MemoryCost.spare(ram: gb << 30, file: file))
+        print("\(gb) GB: \(fits) tokens fit, a context of "
+            + "\(min(trained, fits))")
+    }
+    exit(0)
+}
+
 @MainActor func probeNet() async {
     if args.flag("--web") {
         let q = args.value("--web") ?? ""

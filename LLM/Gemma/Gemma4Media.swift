@@ -3,7 +3,7 @@ import Foundation
 
 // A CLASS with cached towers: building one reads its config and, on the GPU
 // arm, a CPU twin; every send is serialized behind `busy`, so never concurrent.
-public final class Gemma4Media: MediaEncoder, @unchecked Sendable {
+public final class Gemma4Media: Senses, @unchecked Sendable {
     let model: Gemma4Model
     let tokenizer: GemmaTokenizer
     // A context IS the arm choice: the GPU arm needs one and cannot make its

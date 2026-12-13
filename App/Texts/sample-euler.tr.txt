@@ -1,0 +1,1 @@
+Euler formülü e^(ix) = cos(x) + i*sin(x) ve hesap makineni kullanarak şunları incele: e^i (birim çember üzerinde bir radyan), Euler özdeşliği e^(i*pi) + 1 = 0, i^i, sqrt(i) ve ln(-1). Her birini hesapla ve geometrik olarak ne anlama geldiğini kısaca açıkla.

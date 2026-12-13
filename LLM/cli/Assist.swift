@@ -29,8 +29,9 @@ private func templated(_ chat: GemmaChat, _ question: String) -> [Int32] {
     return chat.encode(prompt)
 }
 
-func runAssistBench(_ path: String, _ args: CommandArgs) throws {
-    let gen = args.int("--assist-bench") ?? 128
+private func assistStatus(
+    _ path: String,
+    _ body: (GemmaChat, Gemma4MetalEngine) -> Void) throws -> Int32 {
     let chat = try GemmaChat(ggufPath: path)
     let engine = try Gemma4MetalEngine(chat.model)
     var status: Int32 = 0
@@ -38,44 +39,50 @@ func runAssistBench(_ path: String, _ args: CommandArgs) throws {
         err("\(path) carries no assist head\n")
         status = 2
     } else {
+        body(chat, engine)
+    }
+    return status
+}
+
+private func timedTokens(_ chat: GemmaChat, _ engine: Gemma4MetalEngine,
+                         _ args: CommandArgs, _ ids: [Int32], _ gen: Int,
+                         _ step: (Int32) -> Int32) -> ([Int32], Double) {
+    engine.reset()
+    engine.sampler = sampling(chat, args)
+    var out: [Int32] = []
+    var next = engine.extend(ids)
+    let t0 = Date()
+    while out.count < gen {
+        out.append(next)
+        next = step(next)
+    }
+    return (out, Date().timeIntervalSince(t0))
+}
+
+func runAssistBench(_ path: String, _ args: CommandArgs) throws {
+    let gen = args.int("--assist-bench") ?? 128
+    exit(try assistStatus(path) { chat, engine in
         let ids = templated(chat, asked(args))
         engine.reset()
         engine.sampler = sampling(chat, args)
         var warm = engine.extend(ids)
         for _ in 0..<8 { warm = engine.decode(warm) }
-
-        engine.reset()
-        engine.sampler = sampling(chat, args)
-        var plain: [Int32] = []
-        var next = engine.extend(ids)
-        let g0 = Date()
-        while plain.count < gen {
-            plain.append(next)
-            next = engine.decodePlain(next)
+        let (plain, plainSec) = timedTokens(chat, engine, args, ids, gen) {
+            t in engine.decodePlain(t)
         }
-        let plainSec = Date().timeIntervalSince(g0)
-
-        engine.reset()
-        engine.sampler = sampling(chat, args)
-        var spec: [Int32] = []
-        var cur = engine.extend(ids)
-        let s0 = Date()
-        while spec.count < gen {
-            spec.append(cur)
-            cur = engine.decode(cur)
+        let (spec, specSec) = timedTokens(chat, engine, args, ids, gen) {
+            t in engine.decode(t)
         }
-        let specSec = Date().timeIntervalSince(s0)
-
         var diff = -1
         var i = 0
         while i < gen && diff < 0 {
             if plain[i] != spec[i] { diff = i }
             i += 1
         }
-        let cycles = max(engine.specCycles, 1)
-        let tpc = Double(engine.specCommitted) / Double(cycles)
-        let acc = Double(engine.specAccepted)
-            / Double(max(engine.specDrafted, 1))
+        let turn = engine.specTurn
+        let cycles = max(turn.cycles, 1)
+        let tpc = turn.tokensPerCycle
+        let acc = turn.acceptRate
         print(chat.decode(spec))
         print("VERIFY-ASSIST (n=\(engine.specN), gen=\(gen)): "
               + (diff < 0 ? "\(gen)/\(gen) EXACT"
@@ -87,19 +94,12 @@ func runAssistBench(_ path: String, _ args: CommandArgs) throws {
                      gen, Double(gen) / plainSec,
                      engine.specN, Double(gen) / specSec,
                      plainSec / specSec))
-    }
-    exit(status)
+    })
 }
 
 func runAssistProbe(_ path: String, _ args: CommandArgs) throws {
     let want = args.int("--assist-probe") ?? 128
-    let chat = try GemmaChat(ggufPath: path)
-    let engine = try Gemma4MetalEngine(chat.model)
-    var status: Int32 = 0
-    if !engine.hasAssist {
-        err("\(path) carries no assist head\n")
-        status = 2
-    } else {
+    exit(try assistStatus(path) { chat, engine in
         let ids = templated(chat, asked(args))
         var next = engine.extend(ids)
         var agree = 0
@@ -127,6 +127,5 @@ func runAssistProbe(_ path: String, _ args: CommandArgs) throws {
                      + "draft %.2f ms  trunk %.2f ms  cost %.2fx",
                      total, rate, draftMs, trunkMs,
                      trunkMs > 0 ? draftMs / trunkMs : 0))
-    }
-    exit(status)
+    })
 }

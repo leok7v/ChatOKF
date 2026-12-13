@@ -257,32 +257,29 @@ enum HtmlExport {
         return result
     }
 
-    private static func esc(_ s: String) -> String {
-        var out = ""
-        for c in s {
-            switch c {
-                case "&": out += "&amp;"
-                case "<": out += "&lt;"
-                case ">": out += "&gt;"
-                default: out.append(c)
+    private static func escaped(_ s: String, attribute: Bool) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.unicodeScalars {
+            switch u {
+                case "&": out.append(contentsOf: "&amp;".unicodeScalars)
+                case "<": out.append(contentsOf: "&lt;".unicodeScalars)
+                case ">": out.append(contentsOf: "&gt;".unicodeScalars)
+                case "\"" where attribute:
+                    out.append(contentsOf: "&quot;".unicodeScalars)
+                case "'" where attribute:
+                    out.append(contentsOf: "&#39;".unicodeScalars)
+                default: out.append(u)
             }
         }
-        return out
+        return String(out)
+    }
+
+    private static func esc(_ s: String) -> String {
+        escaped(s, attribute: false)
     }
 
     private static func escAttr(_ s: String) -> String {
-        var out = ""
-        for c in s {
-            switch c {
-                case "&": out += "&amp;"
-                case "<": out += "&lt;"
-                case ">": out += "&gt;"
-                case "\"": out += "&quot;"
-                case "'": out += "&#39;"
-                default: out.append(c)
-            }
-        }
-        return out
+        escaped(s, attribute: true)
     }
 
     private static let codeBlockStyle =

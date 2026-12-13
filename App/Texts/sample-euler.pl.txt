@@ -1,0 +1,1 @@
+Korzystając ze wzoru Eulera e^(ix) = cos(x) + i*sin(x) i kalkulatora, zbadaj: e^i (jeden radian wzdłuż okręgu jednostkowego), tożsamość Eulera e^(i*pi) + 1 = 0, i^i, sqrt(i) oraz ln(-1). Oblicz każde z nich i krótko wyjaśnij, co oznacza geometrycznie.

@@ -89,6 +89,8 @@ await probeNet()
 if args.flag("--meta") { runMeta(args) }
 if args.flag("--graft") { runGraft(args) }
 if args.flag("--drafter") { runDrafter(args) }
+if args.flag("--table") { runTable(args) }
+if args.flag("--draft-head") { runDraftHead(args) }
 if args.flag("--head-in") { runHead(args) }
 if args.flag("--assist") { runAssist(args) }
 if isModelFile(arg1), args.flag("--assist-probe") {
@@ -112,6 +114,16 @@ if isModelFile(arg1), rawArgs.contains("--kld")
 if args.flag("--puzzle-rescore") { runPuzzleRescore(args) }
 if args.flag("--puzzle-gate") { await runPuzzleGate(args) }
 if args.flag("--recall-bench") { await runRecallBench(args) }
+if args.flag("--recall-probe") { runRecallProbe(args) }
+if isModelFile(arg1), args.flag("--cost") { probeCost(arg1) }
+if isModelFile(arg1), args.flag("--ladder") { runLadder(arg1, args) }
+if isModelFile(arg1), args.flag("--q4-taps") || args.flag("--q4-greedy")
+    || args.flag("--q4-ab") || args.flag("--q4-profile")
+    || args.flag("--q4-prefill") || args.flag("--q4-kernels")
+    || args.flag("--q4-draft") || args.flag("--q4-mdraft")
+    || args.flag("--q4-park") || args.flag("--q4-router") {
+    try runQwen4(arg1, args)
+}
 if isModelFile(arg1), InklingGate.isModel(arg1) {
     try await runInkling(arg1, args)
 }

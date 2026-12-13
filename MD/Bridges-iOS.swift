@@ -94,24 +94,18 @@ extension NativeText: UIViewRepresentable {
         private var lastWidth: CGFloat = 0
         private var contentGeneration = 0
         private var overlayGeneration = -1
-        private var findMatches: [NSRange] = []
-        private var activeIndex: Int? = nil
-        private var findQuery = ""
-        private var findCaseSensitive = false
-        private var spokenText: String?
-        private var spokenRange: NSRange?
+        private var marks = FindMarks()
         private var copyButtons: [String: CopyRunButton] = [:]
 
-        var liveFindCount: Int { findMatches.count }
+        var liveFindCount: Int { marks.matches.count }
 
         // The active match's vertical center as a fraction of the laid-out
         // height, so the transcript can scroll the exact line into view.
         func activeMatchFraction() -> CGFloat? {
             var result: CGFloat? = nil
-            if let i = activeIndex, i >= 0, i < findMatches.count,
-               NSMaxRange(findMatches[i]) <= textStorage.length {
+            if let match = marks.activeMatch(within: textStorage.length) {
                 let gr = layoutManager.glyphRange(
-                    forCharacterRange: findMatches[i],
+                    forCharacterRange: match,
                     actualCharacterRange: nil)
                 let rect = layoutManager.boundingRect(forGlyphRange: gr,
                                                       in: textContainer)
@@ -124,7 +118,7 @@ extension NativeText: UIViewRepresentable {
         // Find and spoken tints are real backgrounds here: stripped before
         // the diff and re-tinted after, or the splice reads them as edits.
         func applyResolved(_ next: NSAttributedString) {
-            let tinted = !findQuery.isEmpty || spokenRange != nil
+            let tinted = !marks.query.isEmpty || marks.spokenRange != nil
             if tinted { clearHighlights() }
             let changed = applyIncremental(textStorage, next)
             if changed {
@@ -132,85 +126,51 @@ extension NativeText: UIViewRepresentable {
                 invalidateIntrinsicContentSize()
                 setNeedsLayout()
             }
-            if tinted || (changed && spokenText != nil) { reapplyFind() }
+            if tinted || (changed && marks.spokenText != nil) {
+                reapplyFind()
+            }
         }
 
         // Concrete (never a dynamic system color, which resolves to nil off a
         // trait environment and aborts the attribute set).
-        private var findTint: UIColor {
-            UIColor(red: 1.0, green: 0.84, blue: 0.2, alpha: 0.35)
-        }
-        private var activeTint: UIColor {
-            UIColor(red: 1.0, green: 0.6, blue: 0.0, alpha: 0.6)
-        }
-        // Cool against find's warm pair, so the two never read as the same
-        // thing when a search happens to be open while a reply is spoken.
-        private var spokenTint: UIColor {
-            UIColor(red: 0.25, green: 0.55, blue: 1.0, alpha: 0.28)
+        private func color(_ tint: FindTint) -> UIColor {
+            let c = tint.rgba
+            return UIColor(red: c.red, green: c.green, blue: c.blue,
+                           alpha: c.alpha)
         }
 
         // Highlight EVERY match; the controller activates one later. No
         // selection here, so other bubbles do not each grab a selection.
         func findAll(_ query: String, caseSensitive: Bool) -> Int {
-            findQuery = query
-            findCaseSensitive = caseSensitive
-            findMatches = markdownFindRanges(in: text, query: query,
-                                             caseSensitive: caseSensitive)
-            activeIndex = nil
+            let count = marks.findAll(query, caseSensitive: caseSensitive,
+                                      in: text)
             highlightAll()
-            return findMatches.count
+            return count
         }
 
         func setActive(_ localIndex: Int?) {
-            activeIndex = localIndex
+            marks.active = localIndex
             highlightAll()
-            if let i = localIndex, i >= 0, i < findMatches.count,
-               NSMaxRange(findMatches[i]) <= textStorage.length {
-                selectedRange = findMatches[i]
-                scrollRangeToVisible(findMatches[i])
+            if let match = marks.activeMatch(within: textStorage.length) {
+                selectedRange = match
+                scrollRangeToVisible(match)
             } else {
                 selectedRange = NSRange(location: 0, length: 0)
             }
         }
 
         func clearFind() {
-            findQuery = ""
-            findMatches = []
-            activeIndex = nil
+            marks.clear()
             highlightAll()
         }
 
         func reapplyFind() {
-            if !findQuery.isEmpty {
-                findMatches = markdownFindRanges(
-                    in: text, query: findQuery,
-                    caseSensitive: findCaseSensitive)
-                if let a = activeIndex, a >= findMatches.count {
-                    activeIndex = nil
-                }
-            }
-            locateSpoken()
+            marks.reapply(in: text)
             highlightAll()
         }
 
-        func setSpoken(_ text: String?) {
-            if text != spokenText {
-                spokenText = text
-                locateSpoken()
-                highlightAll()
-            }
-        }
-
-        // A literal search, so a sentence the speech layer reshaped simply
-        // does not tint rather than tinting the wrong one.
-        private func locateSpoken() {
-            let ns = text as NSString
-            var found: NSRange? = nil
-            if let want = spokenText, !want.isEmpty {
-                let r = ns.range(of: want)
-                if r.location != NSNotFound { found = r }
-            }
-            spokenRange = found
+        func setSpoken(_ spoken: String?) {
+            if marks.speak(spoken, in: text) { highlightAll() }
         }
 
         // UIKit's NSLayoutManager has no temporary attributes, so find tints
@@ -237,19 +197,9 @@ extension NativeText: UIViewRepresentable {
         // The ONE writer of tinted backgrounds. Tints are computed from local
         // copies first: a write can re-enter here and reassign findMatches.
         private func highlightAll() {
-            let matches = findMatches
-            let active = activeIndex
-            let spoken = spokenRange
+            let tinted = marks.tints(within: textStorage.length)
             textStorage.beginEditing()
             clearHighlights()
-            let len = textStorage.length
-            var tinted: [(range: NSRange, tint: UIColor)] = []
-            if let r = spoken, NSMaxRange(r) <= len {
-                tinted.append((r, spokenTint))
-            }
-            for (i, r) in matches.enumerated() where NSMaxRange(r) <= len {
-                tinted.append((r, i == active ? activeTint : findTint))
-            }
             for entry in tinted {
                 var bases: [(range: NSRange, base: Any)] = []
                 textStorage.enumerateAttribute(.backgroundColor,
@@ -263,7 +213,8 @@ extension NativeText: UIViewRepresentable {
                     textStorage.addAttribute(findBaseBgKey, value: b.base,
                                              range: b.range)
                 }
-                textStorage.addAttribute(.backgroundColor, value: entry.tint,
+                textStorage.addAttribute(.backgroundColor,
+                                         value: color(entry.tint),
                                          range: entry.range)
             }
             textStorage.endEditing()

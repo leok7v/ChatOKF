@@ -31,8 +31,16 @@ import LLM
             + "\(memories.count) note(s) at \(memories.root.path)\n")
     }
 
-    func before(_ user: String, pp: Double) async -> String {
-        var out = user
+    struct Asked {
+        var text: String
+        var ids: [String] = []
+        var block = ""
+    }
+
+    func newChat() { recalled = [] }
+
+    func before(_ user: String, pp: Double) async -> Asked {
+        var out = Asked(text: user)
         let rate = pp > 0 ? pp : MemoryDrill.pp
         let found = await memories.recall(user, also: [], pp: rate,
                                           excluding: recalled)
@@ -41,35 +49,23 @@ import LLM
             err("[recall] \(found.ids.joined(separator: " ")) ~"
                 + "\(found.tokens) tok, standout "
                 + String(format: "%.1f", found.standout) + "\n")
-            out = found.block + user
+            out = Asked(text: found.block + user, ids: found.ids,
+                        block: found.block)
         } else {
             err("[recall] nothing\n")
         }
         return out
     }
 
-    func after(_ session: ChatSession, said: String, answer: String) async {
-        let exchange = "user: " + said + "\nassistant: " + answer
-        let coverage = await memories.coverage(exchange)
-        if !Memories.speaksOfSelf(said) {
-            err("[extract] nothing about the user, skipped\n")
-        } else if coverage.covered {
-            err("[extract] covered by " + coverage.known.map { note in
-                note.id }.joined(separator: " ") + ", skipped\n")
-        } else {
-            let raw = await session.extractNotes(
-                Memories.extractionInstruction(known: coverage.known,
-                                               said: said))
-            let drafts = Memories.parseDrafts(raw)
-            let kept = await memories.remember(drafts, said: said,
-                                               source: nil,
-                                               excluding: recalled)
-            let ids = kept.map { note in note.id }.joined(separator: " ")
-            let head = String(raw.prefix(240))
-                .replacingOccurrences(of: "\n", with: " | ")
-            err("[extract] \(drafts.count) draft(s), kept \(ids); raw: "
-                + head + "\n")
+    func after(_ session: ChatSession, said: String,
+               answer: String) async -> [String] {
+        let got = await memories.extract(
+            said: said, exchange: "user: " + said + "\nassistant: " + answer,
+            name: "", source: nil, excluding: recalled) { instruction in
+            await session.extractNotes(instruction)
         }
+        err(got.line + "\n")
+        return got.kept.map { note in note.id }
     }
 
     func caption(_ session: ChatSession, picture: String,

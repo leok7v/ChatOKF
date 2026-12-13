@@ -1,0 +1,1 @@
+Pomoću Eulerove formule e^(ix) = cos(x) + i*sin(x) i svog kalkulatora istraži: e^i (jedan radijan po jediničnoj kružnici), Eulerov identitet e^(i*pi) + 1 = 0, i^i, sqrt(i) i ln(-1). Izračunaj svaki izraz i ukratko objasni što znači geometrijski.

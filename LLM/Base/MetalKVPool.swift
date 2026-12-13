@@ -4,6 +4,7 @@ import Metal
 enum PoolError: Error {
     case open(String, Int32)
     case map(String, Int32)
+    case write(String, Int32)
 }
 
 final class MetalKVPool {
@@ -57,52 +58,63 @@ final class MetalKVPool {
         if let base { msync(base, fileBytes, MS_SYNC) }
     }
 
-    func export(_ url: URL) {
+    private struct Written {
+        var pages = 0
+        var short = 0
+        var fault: Int32 = 0
+    }
+
+    private func written(_ base: UnsafeMutableRawPointer,
+                         to out: Int32) -> Written {
+        var w = Written()
+        if scratch == nil { scratch = malloc(pageBytes) }
+        if let scratch {
+            for i in kPages.indices where isLive(i) {
+                for v in [false, true] {
+                    let at = offset(i, v: v)
+                    memcpy(scratch, base + at, pageBytes)
+                    if pwrite(out, scratch, pageBytes, off_t(at))
+                        == pageBytes {
+                        w.pages += 1
+                    } else {
+                        w.short += 1
+                        if w.fault == 0 { w.fault = errno }
+                    }
+                }
+            }
+        } else {
+            w.short = 1
+            w.fault = ENOMEM
+        }
+        if fsync(out) != 0 && w.fault == 0 { w.fault = errno }
+        return w
+    }
+
+    func export(_ url: URL) throws {
+        var fault: PoolError? = nil
         if let base {
             let out = open(url.path, O_RDWR | O_CREAT | O_TRUNC, 0o600)
             if out >= 0 {
                 ftruncate(out, off_t(fileBytes))
-                if scratch == nil { scratch = malloc(pageBytes) }
-                if let scratch {
-                    for i in kPages.indices where isLive(i) {
-                        for v in [false, true] {
-                            let at = offset(i, v: v)
-                            memcpy(scratch, base + at, pageBytes)
-                            _ = pwrite(out, scratch, pageBytes, off_t(at))
-                        }
-                    }
-                }
-                fsync(out)
+                let w = written(base, to: out)
                 close(out)
+                if w.fault != 0 { fault = .write(url.path, w.fault) }
+            } else {
+                fault = .open(url.path, errno)
             }
         }
+        if let fault { throw fault }
     }
 
-    func writeBack() {
+    func writeBack() throws {
+        var fault: PoolError? = nil
         if fd >= 0, let base {
-            if scratch == nil { scratch = malloc(pageBytes) }
-            if let scratch {
-                var wrote = 0
-                var short = 0
-                var fault: Int32 = 0
-                for i in kPages.indices where isLive(i) {
-                    for v in [false, true] {
-                        let at = offset(i, v: v)
-                        memcpy(scratch, base + at, pageBytes)
-                        let n = pwrite(fd, scratch, pageBytes, off_t(at))
-                        if n == pageBytes {
-                            wrote += 1
-                        } else {
-                            short += 1
-                            if fault == 0 { fault = errno }
-                        }
-                    }
-                }
-                let synced = fsync(fd)
-                Diag.memory?("writeBack \(wrote) page(s), \(short) short, "
-                             + "errno \(fault), fsync \(synced)")
-            }
+            let w = written(base, to: fd)
+            Diag.memory?("writeBack \(w.pages) page(s), \(w.short) short, "
+                         + "errno \(w.fault)")
+            if w.fault != 0 { fault = .write("the attached file", w.fault) }
         }
+        if let fault { throw fault }
     }
 
     func attach(_ url: URL, first: Int = 0, len rows: Int = 0) throws {
@@ -270,6 +282,16 @@ final class MetalKVPool {
         }
     }
 
+    func live(below row: Int) -> Bool {
+        var out = true
+        if let window, row > 0, !kPages.isEmpty {
+            let first = max(0, row - window + 1) / P
+            let last = min((row - 1) / P, kPages.count - 1)
+            out = first > last || (first...last).allSatisfy(isLive)
+        }
+        return out
+    }
+
     func firstLive(below rows: Int) -> Int {
         var first = 0
         let pages = (rows + P - 1) / P
@@ -422,5 +444,140 @@ final class MetalKVPool {
             }
         }
         refreshTable()
+    }
+}
+
+struct ParkRows {
+    let pos: Int
+    let rows: [Int: (first: Int, len: Int)]
+    let marks: [Int]
+}
+
+protocol Parked: AnyObject {
+    var stores: [Int: MetalKVPool] { get }
+    func parkHeader() -> Data
+    func parkLoad(_ r: inout StateBytes.Reader) -> ParkRows?
+    func adopt(_ parked: ParkRows?)
+    func detached()
+}
+
+enum Park {
+
+    static func attach<E: Parked>(_ e: E, _ dir: URL) throws {
+        var got: ParkRows? = nil
+        let url = PagedStore.state(dir)
+        if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
+            got = StateBytes.read(data) { r in e.parkLoad(&r) } ?? nil
+        }
+        let rows = got?.rows ?? [:]
+        for (key, pool) in e.stores {
+            let row = rows[key] ?? (first: 0, len: 0)
+            try pool.attach(PagedStore.file(dir, key), first: row.first,
+                            len: row.len)
+        }
+        e.adopt(got)
+    }
+
+    static func export<E: Parked>(_ e: E, _ dir: URL) throws {
+        try PagedStore.export(e.stores, header: e.parkHeader(), to: dir)
+    }
+
+    static func flush<E: Parked>(_ e: E, _ dir: URL) throws {
+        try PagedStore.flush(e.stores, header: e.parkHeader(), to: dir)
+    }
+
+    static func detach<E: Parked>(_ e: E) {
+        for (_, pool) in e.stores { pool.detach() }
+        e.detached()
+    }
+}
+
+enum PagedStore {
+
+    static func file(_ dir: URL, _ key: Int) -> URL {
+        dir.appendingPathComponent("pool.\(key)")
+    }
+
+    static func state(_ dir: URL) -> URL {
+        dir.appendingPathComponent("state")
+    }
+
+    static func export(_ pools: [Int: MetalKVPool], header: Data,
+                       to dir: URL) throws {
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        for (key, pool) in pools { try pool.export(file(dir, key)) }
+        try header.write(to: state(dir), options: .atomic)
+    }
+
+    static func flush(_ pools: [Int: MetalKVPool], header: Data,
+                      to dir: URL) throws {
+        for (_, pool) in pools { try pool.writeBack() }
+        try header.write(to: state(dir), options: .atomic)
+    }
+
+    static func bytes(_ pools: [Int: MetalKVPool]) -> Int {
+        pools.values.reduce(0) { sum, pool in sum + pool.liveBytes }
+    }
+
+    static func cost(_ pools: [Int: MetalKVPool]) -> MemoryCost {
+        let wide = 2 * MemoryLayout<Float16>.stride
+        let rows = pools.values.map { pool in
+            (each: pool.kvDim * wide, window: pool.window)
+        }
+        return MemoryCost(
+            row: rows.reduce(0) { sum, pool in
+                sum + (pool.window == nil ? pool.each : 0)
+            },
+            fixed: rows.reduce(0) { sum, pool in
+                sum + 2 * (pool.window ?? 0) * pool.each
+            })
+    }
+
+    static func putSlots(_ out: inout Data, _ rings: [[Int: MTLBuffer]],
+                         slot: Int, slots: Int) {
+        for ring in rings {
+            StateBytes.putKeyed(&out, ring) { out, _, b in
+                let per = b.length / slots
+                StateBytes.putRaw(&out, b.contents() + slot * per, per)
+            }
+        }
+    }
+
+    static func readSlots(_ r: inout StateBytes.Reader,
+                          _ rings: [[Int: MTLBuffer]], slots: Int) -> Bool {
+        var whole = true
+        for ring in rings {
+            let blocks = StateBytes.keyed(&r) { r in r.bytes() }
+            for (key, b) in ring {
+                let src = blocks[key]
+                let fits = src?.count == b.length / slots
+                    || src?.count == b.length
+                whole = whole && fits
+                if let src, fits {
+                    _ = memcpy(b.contents(), src.baseAddress!, src.count)
+                }
+            }
+        }
+        return whole
+    }
+
+    static func putLens(_ out: inout Data, _ pools: [Int: MetalKVPool]) {
+        var lens: [Int: Int] = [:]
+        for (key, pool) in pools { lens[key] = pool.len }
+        StateBytes.putKeyed(&out, lens) { out, _, len in
+            StateBytes.putInt(&out, len)
+        }
+    }
+
+    static func readLens(_ r: inout StateBytes.Reader)
+        -> [Int: (first: Int, len: Int)] {
+        StateBytes.keyed(&r) { r in (first: 0, len: r.int()) }
+    }
+
+    static func fill(_ b: MTLBuffer, _ src: UnsafeRawBufferPointer) -> Bool {
+        let fits = src.count == b.length
+        if fits { _ = memcpy(b.contents(), src.baseAddress!, src.count) }
+        return fits
     }
 }

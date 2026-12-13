@@ -507,42 +507,13 @@ public final class GrammarBuilder {
         }
     }
 
-    @discardableResult
-    public func buildToolCallNamed(_ names: [String]) -> Int {
+    private func toolCallProgram(_ names: [String],
+                                 _ params: [GrammarParam]) -> Int {
         inst.removeAll(keepingCapacity: true)
         lit("<tool_call>")
         wsStar()
         lit("<function=")
         if names.isEmpty { untilChar(0x3E) } else { altLits(names) }
-        lit(">")
-        let loop = wsStar()
-        let sp = emit(.split, 0, 0, -1, 0)
-        lit("<parameter=")
-        untilChar(0x3E)
-        lit(">")
-        value()
-        lit("</parameter>")
-        emit(.jmp, 0, 0, loop, -1)
-        let endb = inst.count
-        patch(sp, -1, endb)
-        lit("</function>")
-        wsStar()
-        lit("</tool_call>")
-        return match()
-    }
-
-    @discardableResult
-    public func buildToolCall() -> Int {
-        buildToolCallNamed([])
-    }
-
-    @discardableResult
-    public func buildToolCallTyped(_ params: [GrammarParam]) -> Int {
-        inst.removeAll(keepingCapacity: true)
-        lit("<tool_call>")
-        wsStar()
-        lit("<function=")
-        untilChar(0x3E)
         lit(">")
         let loop = wsStar()
         let sp = emit(.split, 0, 0, -1, 0)
@@ -557,6 +528,21 @@ public final class GrammarBuilder {
         wsStar()
         lit("</tool_call>")
         return match()
+    }
+
+    @discardableResult
+    public func buildToolCallNamed(_ names: [String]) -> Int {
+        toolCallProgram(names, [])
+    }
+
+    @discardableResult
+    public func buildToolCall() -> Int {
+        buildToolCallNamed([])
+    }
+
+    @discardableResult
+    public func buildToolCallTyped(_ params: [GrammarParam]) -> Int {
+        toolCallProgram([], params)
     }
 
     private func emitFreeParam(_ loop: Int) {

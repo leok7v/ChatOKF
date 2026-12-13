@@ -12,14 +12,16 @@ final class Acc: @unchecked Sendable {
     var list: [String] { lock.lock(); defer { lock.unlock() }; return items }
 }
 
-final class FirstRow: @unchecked Sendable {
+final class SeedRow: @unchecked Sendable {
     private let lock = NSLock()
     private var row: [Float]?
+    private var sealed = false
     func keep(_ logits: [Float]) {
         lock.lock()
-        if row == nil { row = logits }
+        if !sealed { row = logits }
         lock.unlock()
     }
+    func seal() { lock.lock(); sealed = true; lock.unlock() }
     var value: [Float]? { lock.lock(); defer { lock.unlock() }; return row }
 }
 
@@ -123,10 +125,10 @@ func cliToolRound(_ event: ToolRoundEvent) -> String {
 
 // Falling through to an engine 100x slower is the bug this fixes, not the
 // error handler for it.
-@MainActor func metalChatOrExit(_ path: String) -> QwenMetalChat {
-    var result: QwenMetalChat? = nil
+@MainActor func loadedOrExit(_ path: String) -> Mind {
+    var result: Mind? = nil
     do {
-        result = try QwenMetalChat(ggufPath: path)
+        result = try Family.load(path)
     } catch {
         err("Metal backend unavailable: \(error)\n"
             + "re-run with --cpu for the pure-Swift SIMD engine\n")
@@ -136,12 +138,20 @@ func cliToolRound(_ event: ToolRoundEvent) -> String {
 }
 
 struct LoadedChat {
-    let backend: any AgentBackend
+    let backend: Lane
     let template: String
     let vocabCount: Int
     let presets: SamplingPresets
     let attachments: Attachments
-    var media: (any MediaEncoder)? = nil
+    var media: (any Senses)? = nil
+}
+
+extension LoadedChat {
+    init(_ loaded: Mind, _ attachments: Attachments = Attachments()) {
+        self.init(backend: loaded.backend, template: loaded.template,
+                  vocabCount: loaded.vocab, presets: loaded.presets,
+                  attachments: attachments, media: loaded.media)
+    }
 }
 
 struct Attachments {
@@ -177,12 +187,7 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
 @MainActor func loadBonsai(_ path: String) throws -> LoadedChat {
     let out: LoadedChat
     if useGPU {
-        let chat = metalChatOrExit(path)
-        let backend = chat.backend()
-        out = LoadedChat(backend: backend, template: chat.chatTemplate,
-                         vocabCount: chat.tokenizer.vocabCount,
-                         presets: chat.samplingPresets,
-                         attachments: Attachments(), media: backend.media())
+        out = LoadedChat(loadedOrExit(path))
     } else {
         let chat = try QwenChat(ggufPath: path)
         out = LoadedChat(backend: chat.backend(), template: chat.chatTemplate,
@@ -398,7 +403,7 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     exit(0)
 }
 
-@MainActor func runChat(_ loaded: LoadedChat) async throws {
+@MainActor func makeSession(_ loaded: LoadedChat) async -> ChatSession {
     let session = ChatSession(
         backend: loaded.backend, template: loaded.template,
         system: systemPrompt, vocabSize: loaded.vocabCount,
@@ -409,6 +414,11 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
         overthink: overthink, seed: seedVal, runner: toolRunner,
         context: contextVal)
     await session.setSuppressReasoning(suppressReasoning)
+    return session
+}
+
+@MainActor func runChat(_ loaded: LoadedChat) async throws {
+    let session = await makeSession(loaded)
     let live = FileManager.default.temporaryDirectory
         .appendingPathComponent("chatokf-live-\(UUID().uuidString)")
     if (try? await session.attach(live: live)) == nil {
@@ -417,6 +427,9 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     if let pkVal { try await primeOrCook(session, pkVal) }
     if let drill = memoryDrill {
         await drill.open(importing: args.value("--import"))
+    }
+    if let script = args.value("--script") {
+        await runScript(loaded, script)
     }
     err("[chat] thinking \(enableThinking), template reasons "
         + "\(templateSupportsThinking(loaded.template)), soft tokens "
@@ -453,15 +466,29 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     exit(ok ? 0 : 1)
 }
 
-@MainActor private func runTurn(_ session: ChatSession, _ loaded: LoadedChat,
-                                _ user: String, _ index: Int) async {
+func dated(_ text: String, _ index: Int) -> String {
+    (index == 0 ? Flags.todayLine() + "\n\n" : "") + text
+}
+
+struct TurnRecord {
+    var asked = MemoryDrill.Asked(text: "")
+    var content = ""
+}
+
+@discardableResult
+@MainActor func runTurn(_ session: ChatSession, _ loaded: LoadedChat,
+                        _ user: String, _ index: Int) async -> TurnRecord {
+    var record = TurnRecord()
     let t0 = Date()
     let reasoning = Acc()
     let tools = Acc()
     let letters = lettersVal
-    let first = FirstRow()
+    let first = SeedRow()
     if letters != nil {
         await session.setLogitTap { logits in first.keep(logits) }
+        await session.setTrace { event in
+            if event.kind == .prefill { first.seal() }
+        }
     }
     let quickAt = quickAfterVal
     let onReasoning: @Sendable (String) -> Void = { r in
@@ -469,7 +496,7 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
         reasoning.add(r)
         if let quickAt, reasoning.list.count == quickAt {
             err("\n[quick] Quick Answer pressed\n")
-            Task { await session.requestQuickAnswer() }
+            session.requestQuickAnswer()
         }
     }
     var stream: AsyncStream<String>? = nil
@@ -481,8 +508,8 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
             ? String(body[body.index(after: cut)...])
             : VLPrompt.defaultPrompt
         shown = "[image] \(text)"
-        stream = imageStream(session, loaded.media, String(body[..<cut]),
-                             text, onReasoning)
+        stream = await imageStream(session, loaded.media,
+                                   String(body[..<cut]), text, onReasoning)
     } else if index == loaded.attachments.turn,
               !loaded.attachments.spans.isEmpty {
         let parts = args.flag("--audio-first")
@@ -495,11 +522,12 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
             onReasoning: onReasoning,
             onToolRound: { event in err(cliToolRound(event)) })
     } else {
-        var asked = user
+        record.asked = MemoryDrill.Asked(text: user)
         if let drill = memoryDrill {
-            asked = await drill.before(user, pp: await session.lastMetrics.pp)
+            record.asked = await drill.before(user,
+                                              pp: session.lastMetrics.pp)
         }
-        if index == 0 { asked = Flags.todayLine() + "\n\n" + asked }
+        let asked = dated(record.asked.text, index)
         stream = session.reply(
             asked, onReasoning: onReasoning,
             onTool: { name in tools.add(name) },
@@ -512,8 +540,9 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
             print(piece, terminator: "")
             fflush(stdout)
         }
+        record.content = content
         print()
-        let m = await session.lastMetrics
+        let m = session.lastMetrics
         ReadBudget.shared.setRate(m.pp)
         let outcome = await session.turnOutcome
         err(String(format: "[ctx %d | think %d | gen %d | pp %.1f t/s | "
@@ -525,27 +554,45 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
             reportLetters(loaded, letters, row)
         }
         if let drill = memoryDrill {
-            if user.hasPrefix("img:") {
-                let body = user.dropFirst("img:".count)
-                let path = String(body[..<(body.firstIndex(of: " ")
-                                           ?? body.endIndex)])
-                await drill.caption(session, picture: path, answer: content)
-            } else {
-                await drill.after(session, said: user, answer: content)
-            }
+            await drilled(drill, session, user, content)
         }
+    }
+    return record
+}
+
+@MainActor private func drilled(_ drill: MemoryDrill, _ session: ChatSession,
+                                _ user: String, _ content: String) async {
+    if user.hasPrefix("img:") {
+        let body = user.dropFirst("img:".count)
+        let path = String(body[..<(body.firstIndex(of: " ")
+                                   ?? body.endIndex)])
+        await drill.caption(session, picture: path, answer: content)
+    } else {
+        _ = await drill.after(session, said: user, answer: content)
     }
 }
 
+@MainActor private func attached(_ media: (any Senses)?,
+                                  _ path: String) async -> Attached? {
+    let url = URL(fileURLWithPath: path)
+    var out: Attached? = nil
+    if ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
+        out = try? await media?.video(url: url, budget: imageBudget,
+                                      onFrame: nil)
+    } else if let data = try? Data(contentsOf: url) {
+        out = try? media?.image(data, budget: imageBudget)
+    }
+    return out
+}
+
 @MainActor private func imageStream(
-    _ session: ChatSession, _ media: (any MediaEncoder)?, _ path: String,
+    _ session: ChatSession, _ media: (any Senses)?, _ path: String,
     _ text: String, _ onReasoning: @escaping @Sendable (String) -> Void
-) -> AsyncStream<String>? {
+) async -> AsyncStream<String>? {
     let all = path.split(separator: ",").map { p in String(p) }
-    let got = all.compactMap { p in
-        (try? Data(contentsOf: URL(fileURLWithPath: p))).flatMap { data in
-            try? media?.image(data, budget: imageBudget)
-        }
+    var got: [Attached] = []
+    for p in all {
+        if let made = await attached(media, p) { got.append(made) }
     }
     var out: AsyncStream<String>? = nil
     if !got.isEmpty, got.count == all.count {
@@ -563,11 +610,13 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
 
 // Apples-to-apples with `llama-bench -p N -n 128`, shared so every lineage
 // is measured the same way rather than each growing its own timer.
-@MainActor func runBackendBench(_ backend: any AgentBackend,
+@MainActor func runBackendBench(_ backend: Lane,
                                 _ label: String) async throws {
     let ids = benchIds { text in backend.encode(text) }
     let gen = capVal ?? 128
     await backend.useSampler(nil)
+    backend.useSpeculation(rawArgs.contains("--drafted")
+                               || specNVal != nil)
     await backend.reset()
     var warm = try await backend.extend(ids)
     for _ in 0 ..< 8 { warm = try await backend.decode(warm) }
@@ -582,6 +631,27 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
                  ids.count, Double(ids.count) / ppSec, gen,
                  Double(gen) / tgSec))
     exit(0)
+}
+
+let retiredLadder = ["--kv16", "--start", "--room", "--decode", "--batch",
+                     "--plain-attention", "--ctx"]
+
+@MainActor func runLadder(_ path: String, _ args: CommandArgs) {
+    let depths = (args.value("--depth") ?? "512").split(separator: ",")
+        .compactMap { part in Int(part) }
+    let old = retiredLadder.filter { flag in rawArgs.contains(flag) }
+        + (args.int("--ladder") == nil ? [] : ["--ladder N"])
+    if old.isEmpty {
+        let engine = loadedOrExit(path).backend.engine
+        engine.sampler = nil
+        engine.setSpeculation(args.flag("--drafted"))
+        print(Ladder.run(engine, depths: depths,
+                         rounds: args.int("--rounds") ?? 3), terminator: "")
+    } else {
+        err("the ladder takes --depth a,b,c, --rounds N and --drafted; "
+            + "these flags left it: " + old.joined(separator: " ") + "\n")
+    }
+    exit(old.isEmpty ? 0 : 2)
 }
 
 // The drafter is blk.<nLayer> of the SAME GGUF; --mtp-verify proves the spec
@@ -644,9 +714,10 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     }
     let specSec = Date().timeIntervalSince(s0)
     spec = Array(spec.prefix(gen))
-    let cycles = max(eng.specCycles, 1)
-    let tpc = Double(eng.specCommitted) / Double(cycles)
-    let acc = Double(eng.specAccepted) / Double(max(eng.specDrafted, 1))
+    let turn = eng.specTurn
+    let cycles = max(turn.cycles, 1)
+    let tpc = turn.tokensPerCycle
+    let acc = turn.acceptRate
     if verify {
         var diff = -1
         var i = 0
@@ -775,8 +846,10 @@ func profileTable(_ rows: [ProfileRow], plainMs: Double) -> String {
     let chat = try QwenMetalChat(ggufPath: path)
     let eng = chat.engine
     if let n = specNVal { eng.loadMTP(drafts: n) }
-    eng.loadLookup(NgramLookup(longest: args.int("--lookup") ?? 31,
-                               shortest: args.int("--lookup-min") ?? 16))
+    let sizes = QwenMetalChat.lookup
+    eng.loadLookup(NgramLookup(
+        longest: args.int("--lookup") ?? sizes.longest,
+        shortest: args.int("--lookup-min") ?? sizes.shortest))
     if !eng.lookupReady {
         err("\(path): the lookup drafter did not load\n")
         exit(1)
@@ -797,15 +870,14 @@ func profileTable(_ rows: [ProfileRow], plainMs: Double) -> String {
         if plain[i] != look[i] { diff = i }
         i += 1
     }
-    let cycles = max(eng.lookCycles, 1)
+    let turn = eng.lookTurn
     print(String(format: "LOOKUP (metal, prompt %d, gen %d): %@  |  plain "
         + "%.1f t/s  lookup %.1f t/s", ids.count, gen,
         arms != "both" ? "one arm, \(arms)"
             : diff < 0 ? "EXACT" : "DIVERGES at \(diff)",
         Double(gen) / plainSec, Double(gen) / lookSec))
     print(String(format: "  %d cycles, %.2f tok/cycle, accept %.0f%%",
-        eng.lookCycles, Double(eng.lookCommitted) / Double(cycles),
-        Double(eng.lookAccepted) * 100 / Double(max(eng.lookDrafted, 1))))
+        turn.cycles, turn.tokensPerCycle, turn.acceptRate * 100))
     if verify {
         print("PLAIN txt: " + chat.tokenizer.decode(plain))
     }

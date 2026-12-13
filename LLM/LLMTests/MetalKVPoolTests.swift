@@ -69,6 +69,22 @@ final class MetalKVPoolTests: XCTestCase {
         XCTAssertEqual(p.livePages, 5)
     }
 
+    func testARowWhoseWindowWasEvictedIsNotLive() throws {
+        let p = try pool(window: 4)
+        p.appendBatch(40)
+        p.evict(floors: [22])
+        XCTAssertTrue(p.live(below: 22), "rows 19 to 21 are kept")
+        XCTAssertTrue(p.live(below: 40), "rows 37 to 39 are the window")
+        XCTAssertFalse(p.live(below: 10), "rows 7 to 9 were evicted")
+        XCTAssertFalse(p.live(below: 30), "row 27 was evicted")
+        XCTAssertTrue(p.live(below: 0))
+        XCTAssertTrue(p.live(below: 400), "past the pool is the clamp's")
+        let full = try pool(window: nil)
+        full.appendBatch(40)
+        full.evict(floors: [22])
+        XCTAssertTrue(full.live(below: 10), "a full pool never evicts")
+    }
+
     func testAttachFromARowLeavesZeroPagesBelow() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("kv_\(UUID().uuidString)")
@@ -150,7 +166,7 @@ final class MetalKVPoolTests: XCTestCase {
         cb.commit()
         cb.waitUntilCompleted()
         p.touch()
-        p.writeBack()
+        try p.writeBack()
         let h = try FileHandle(forReadingFrom: url)
         try h.seek(toOffset: UInt64(p.pageBytes + 1000))
         let byte = try h.read(upToCount: 1)
@@ -158,6 +174,42 @@ final class MetalKVPoolTests: XCTestCase {
         XCTAssertEqual(byte, Data([0x5A]), "the GPU write did not reach the file")
         p.detach()
         try? FileManager.default.removeItem(at: url)
+    }
+
+    func testTheCostOfThePoolsIsARowOfEachFullPoolAndTwoWindows() throws {
+        let pools = [0: try pool(window: nil), 1: try pool(window: 4),
+                     2: try pool(window: nil, kvDim: 16)]
+        let cost = PagedStore.cost(pools)
+        XCTAssertEqual(cost, MemoryCost(row: (8 + 16) * 4,
+                                        fixed: 2 * 4 * 8 * 4))
+        XCTAssertEqual(cost.most(cost.fixed + 96 * 1000), 1000)
+        XCTAssertEqual(cost.most(0), 0)
+        XCTAssertEqual(MemoryCost(row: 0, fixed: 5).most(9), Int.max)
+    }
+
+    func testAContextIsNoLargerThanWhatFitsTheMemory() {
+        let qwen4 = MemoryCost(row: 25600, fixed: 0)
+        let file = 34823 << 20
+        XCTAssertEqual(qwen4.context(1_048_576, ram: 48 << 30, file: file),
+                       188_528)
+        XCTAssertEqual(qwen4.context(1_048_576, ram: 128 << 30, file: file),
+                       1_048_576)
+        XCTAssertEqual(qwen4.context(1_048_576, ram: 32 << 30, file: file),
+                       MemoryCost.least)
+        let small = MemoryCost(row: 18432, fixed: 40 << 20)
+        XCTAssertEqual(small.context(131_072, ram: 8 << 30,
+                                     file: 3_793_000_000), 105_530)
+        XCTAssertEqual(MemoryCost(row: 0, fixed: 0)
+            .context(4096, ram: 8 << 30, file: 0), 4096)
+    }
+
+    func testAnExportThatCannotWriteThrows() throws {
+        let p = try pool(window: nil)
+        p.appendBatch(6)
+        let nowhere = FileManager.default.temporaryDirectory
+            .appendingPathComponent("no-dir-\(UUID().uuidString)")
+            .appendingPathComponent("pool.0")
+        XCTAssertThrowsError(try p.export(nowhere))
     }
 
     func testASnapshotRestoresARewrittenTail() throws {

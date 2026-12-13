@@ -77,6 +77,13 @@ enum GK {
         }
     }
 
+    static func projected(_ w: GGUFTensor, _ rows: [Float], _ n: Int,
+                          _ d: Int, eps: Float) -> [Float] {
+        var h = rows
+        rmsnormRowsNoWeight(&h, d: d, rows: n, eps: eps)
+        return SRQ.none.dense(w, h, n, d, w.dims[1])
+    }
+
     static func softmaxInPlace(_ x: inout [Float], _ n: Int) {
         var mx = -Float.greatestFiniteMagnitude
         for i in 0..<n { mx = max(mx, x[i]) }

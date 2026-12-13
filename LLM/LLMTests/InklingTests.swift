@@ -80,6 +80,25 @@ struct InklingTests {
         #expect(two[0] > 0.99, "the query did not pick the matching state")
     }
 
+    static func looped(from start: Int, to end: Int,
+                       block: Int) -> InklingConfig {
+        InklingConfig(
+            nLayer: 24, nEmbd: 8, nHead: 3, nHeadKV: 1, headDim: 2,
+            nExpert: 2, nExpertUsed: 1, nFFExp: 4, loopStart: start,
+            loopEnd: end, loopCount: 3, gateRank: 1, block: block, taps: 4,
+            window: 8, nRel: 2, relExtent: 2,
+            full: [Bool](repeating: false, count: 24), eps: 1e-6,
+            qkClip: 1, relClip: 1, logFloor: 1, logAlpha: 0, expertScale: 1,
+            situBeta: 1, situLinear: 0, softcap: 0, nVocab: 4,
+            nVocabPadded: 4)
+    }
+
+    @Test func aLoopPassBanksItsBlocksButTheFirst() {
+        #expect(InklingTests.looped(from: 6, to: 18, block: 6).banked == 1)
+        #expect(InklingTests.looped(from: 6, to: 24, block: 6).banked == 2)
+        #expect(InklingTests.looped(from: 6, to: 18, block: 4).banked == 2)
+    }
+
     @Test func theMetalEngineGivesTheLayerOutputsOfTheCPUEngine() throws {
         if FileManager.default.fileExists(atPath: InklingTests.file),
            MetalContext.supported {
@@ -330,6 +349,18 @@ struct InklingTests {
         }
     }
 
+    @Test func aMaskSetInsideADraftCycleAppliesToTheNextToken() throws {
+        if FileManager.default.fileExists(atPath: InklingTests.file),
+           MetalContext.supported {
+            let ids = try InklingTests.copyPrompt()
+            let engine = try InklingMetal(path: InklingTests.file,
+                                          capacity: 2048)
+            engine.loadLookup(NgramLookup(longest: InklingChat.drafts))
+            _ = DraftQueue.masked(engine, ids, vocab: engine.cfg.nVocab,
+                                  queue: 3)
+        }
+    }
+
     static let head = NSString(
         string: "~/huggingface.co/unsloth/Inkling-2-Mini-GGUF/dspark/"
             + "dspark-Inkling-2-Mini-Q8_0-mainline.gguf")
@@ -365,6 +396,24 @@ struct InklingTests {
         }
     }
 
+    @Test func aDraftOfTheHeadLeavesTheWidthOfTheLookup() throws {
+        if InklingTests.headed {
+            let ids = Array(try InklingTests.copyPrompt().prefix(300))
+            let engine = try InklingMetal(path: InklingTests.file,
+                                          capacity: 1024)
+            let lookup = NgramLookup(longest: InklingChat.drafts)
+            engine.loadLookup(lookup)
+            try engine.loadHead(path: InklingTests.head, drafts: 3)
+            _ = InklingTests.write(engine, ids, count: 96)
+            let turn = engine.drainSpecTurn()
+            #expect((turn?.cycles ?? 0) > 1, "one draft cycle or none")
+            #expect((turn?.accepted ?? 0) < (turn?.drafted ?? 0),
+                    "each draft of the head was accepted whole")
+            #expect(lookup.current == lookup.longest,
+                    "a draft of the head moved the width of the lookup")
+        }
+    }
+
     @Test func aTurnDraftedByTheHeadLeavesTheNextTurnAsThePlainDecode()
         throws {
         if InklingTests.headed {
@@ -381,6 +430,28 @@ struct InklingTests {
             #expect(got[0] == want[0], "turn 1 differs")
             #expect(got[1] == want[1], "turn 2 differs")
             #expect(drafted.pos == plain.pos)
+        }
+    }
+
+    @Test func aHeadThatDoesNotFitIsRefusedAndNotTrapped() throws {
+        if InklingTests.headed {
+            let engine = try InklingMetal(path: InklingTests.file,
+                                          capacity: 16)
+            let g = try GGUF(path: InklingTests.head)
+            let c = try InklingDraft.config(g, engine.model)
+            let lead = InklingDraft.lead(g) ?? ""
+            let width = engine.model.output.dims[0]
+            #expect(InklingDraftMetal.misfit(g, c, lead: lead, drafts: 3,
+                                             width: width) == nil)
+            let many = InklingDraftMetal.misfit(g, c, lead: lead,
+                                                drafts: c.block, width: width)
+            #expect(many?.contains("drafts") == true, "\(many ?? "nil")")
+            let gone = InklingDraftMetal.misfit(g, c, lead: "nope.",
+                                                drafts: 3, width: width)
+            #expect(gone?.contains("no tensor") == true, "\(gone ?? "nil")")
+            #expect(throws: (any Error).self) {
+                try engine.loadHead(path: InklingTests.head, drafts: c.block)
+            }
         }
     }
 
@@ -438,6 +509,39 @@ struct InklingTests {
             try back.attach(dir)
             #expect(back.pos == 0,
                     "a state with no head file is an empty context")
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    @Test func aStateWrittenAfterARewindHoldsTheHead() throws {
+        if InklingTests.headed {
+            let ids = Array(try InklingTests.copyPrompt().prefix(300))
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("inkling-mark-\(UUID().uuidString)")
+            var first: Int32 = 0
+            var want: [Int32] = []
+            do {
+                let whole = try InklingMetal(path: InklingTests.file,
+                                             capacity: 1024, batch: 64)
+                try whole.loadHead(path: InklingTests.head, drafts: 3)
+                first = whole.extend(ids)
+                let mark = whole.bookmark()
+                want = InklingTests.said(whole, from: first, count: 48)
+                whole.restore(mark)
+                try whole.export(dir)
+            }
+            #expect(FileManager.default.fileExists(
+                        atPath: dir.appendingPathComponent("head").path),
+                    "a state written after a rewind has no head file")
+            let back = try InklingMetal(path: InklingTests.file,
+                                        capacity: 1024, batch: 64)
+            try back.loadHead(path: InklingTests.head, drafts: 3)
+            try back.attach(dir)
+            #expect(back.pos == ids.count)
+            let got = InklingTests.said(back, from: first, count: 48)
+            #expect(got == want)
+            #expect((back.drainSpecTurn()?.accepted ?? 0) > 0,
+                    "the head did not draft after the rewind and the park")
             try? FileManager.default.removeItem(at: dir)
         }
     }
@@ -655,7 +759,7 @@ struct InklingTests {
         }
     }
 
-    @Test func aPositionHeldBeforeTwoMoreHoldsIsStillRestorable() throws {
+    @Test func aHoldNamesTheWholeSetOfPositionsThatStay() throws {
         if FileManager.default.fileExists(atPath: InklingTests.file),
            MetalContext.supported {
             let url = URL(fileURLWithPath: #filePath)
@@ -666,17 +770,48 @@ struct InklingTests {
             let engine = try InklingMetal(path: InklingTests.file,
                                           capacity: 4096)
             _ = engine.extend(Array(all[0..<300]))
-            let outer = engine.bookmark()
+            let outer = engine.mark()
+            let outerAt = engine.bookmark()
             engine.hold([outer])
             _ = engine.extend(Array(all[300..<400]))
-            let inner = engine.bookmark()
-            engine.hold([inner])
-            engine.hold([inner])
-            engine.hold([inner])
+            let inner = engine.mark()
+            engine.hold([outer, inner])
+            engine.hold([outer, inner])
             _ = engine.extend(Array(all[400..<1700]))
             #expect(engine.restorable(inner))
             #expect(engine.restorable(outer),
-                    "a repeated hold dropped the first position")
+                    "a position of the set lost its window")
+            engine.hold([inner])
+            _ = engine.extend(Array(all[1700..<1800]))
+            #expect(engine.restorable(inner))
+            #expect(!engine.restorable(outerAt),
+                    "a position out of the set kept its window")
+        }
+    }
+
+    @Test func aDeadPositionDoesNotPushOutAHeldOne() throws {
+        if FileManager.default.fileExists(atPath: InklingTests.file),
+           MetalContext.supported {
+            let url = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("fixtures/pplit/pplit-corpus.txt")
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let all = try InklingGate.tokenize(path: InklingTests.file, text)
+            let engine = try InklingMetal(path: InklingTests.file,
+                                          capacity: 4096)
+            _ = engine.extend(Array(all[0..<300]))
+            let outer = engine.mark()
+            engine.hold([outer])
+            for _ in 0..<3 {
+                _ = engine.extend(Array(all[300..<340]))
+                let asked = engine.mark()
+                _ = engine.extend(Array(all[340..<380]))
+                engine.hold([outer, asked, engine.mark()])
+                engine.back(outer)
+            }
+            _ = engine.extend(Array(all[300..<1700]))
+            #expect(engine.restorable(outer),
+                    "dead positions pushed out a held one")
         }
     }
 
@@ -753,6 +888,44 @@ struct InklingTests {
             _ = try await backend.extend(Array(all[350..<1750]))
             #expect(!chat.engine.restorable(lost),
                     "a position with no window is not restorable")
+        }
+    }
+
+    static func full(_ run: () async throws -> Int32) async -> Bool {
+        var out = false
+        do {
+            _ = try await run()
+        } catch EngineError.contextFull {
+            out = true
+        } catch {
+            out = false
+        }
+        return out
+    }
+
+    @Test func aLayPastTheCapacityIsRefusedWithNothingLaid() async throws {
+        if FileManager.default.fileExists(atPath: InklingTests.file),
+           MetalContext.supported {
+            let ids = Array(try InklingTests.copyPrompt().prefix(40))
+            let chat = try InklingChat(ggufPath: InklingTests.file,
+                                       capacity: 32)
+            let backend = chat.backend()
+            backend.useSpeculation(false)
+            _ = try await backend.extend(Array(ids[0..<24]))
+            let over = await InklingTests.full {
+                try await backend.extend(Array(ids[24..<40]))
+            }
+            #expect(over, "a lay past the capacity was not refused")
+            #expect(chat.engine.pos == 24, "a refused lay laid rows")
+            var next = try await backend.extend(Array(ids[24..<31]))
+            next = try await backend.decode(next)
+            #expect(chat.engine.pos == chat.engine.capacity)
+            let last = next
+            let ended = await InklingTests.full {
+                try await backend.decode(last)
+            }
+            #expect(ended, "a decode at the capacity was not refused")
+            #expect(chat.engine.pos == chat.engine.capacity)
         }
     }
 

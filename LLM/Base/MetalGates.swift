@@ -125,7 +125,9 @@ public final class GPUGate: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.25)
             waited += 0.25
         }
-        if hot { Thread.sleep(forTimeInterval: 0.02) }
+        if hot && Thermal.hotPause > 0 {
+            Thread.sleep(forTimeInterval: Thermal.hotPause)
+        }
     }
 
     func verdict(_ buffers: [MTLCommandBuffer], _ tag: String) -> Bool {
@@ -149,6 +151,21 @@ public final class GPUGate: @unchecked Sendable {
         return verdict([cb], tag)
     }
 
+    func submit(_ cb: MTLCommandBuffer, _ tag: String, _ ctx: MetalContext,
+                touching pools: [Int: MetalKVPool], timing: Bool) -> Bool {
+        let t0 = Date()
+        let ok = submit(cb, tag)
+        ctx.clock.add(cb)
+        for (_, pool) in pools { pool.touch() }
+        if timing {
+            let wall = Date().timeIntervalSince(t0) * 1000
+            let gpu = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+            FileHandle.standardError.write(Data(
+                "\(tag) gpu=\(Int(gpu))ms wall=\(Int(wall))ms\n".utf8))
+        }
+        return ok
+    }
+
     func backoff(_ attempt: Int) {
         Thread.sleep(forTimeInterval: 0.1 * pow(2, Double(attempt)))
     }
@@ -162,6 +179,22 @@ public final class GPUGate: @unchecked Sendable {
             attempt += 1
         }
         return ok
+    }
+
+    static func encoded(_ ctx: MetalContext,
+                        _ body: (MetalEnc) -> Void) -> MTLCommandBuffer {
+        let cb = ctx.queue.makeCommandBuffer()!
+        let enc = cb.makeComputeCommandEncoder()!
+        body(MetalEnc(ctx: ctx, e: enc))
+        enc.endEncoding()
+        return cb
+    }
+
+    func pass(_ tag: String, what: String, _ ctx: MetalContext,
+              _ body: (MetalEnc) -> Void) throws {
+        if !run(tag, { GPUGate.encoded(ctx, body) }) {
+            throw GPUFault(description: what + " did not run")
+        }
     }
 
     func layers(_ tag: String, what: String, count: Int, state: MTLBuffer,

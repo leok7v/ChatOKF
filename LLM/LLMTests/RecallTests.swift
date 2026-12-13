@@ -187,10 +187,11 @@ import XCTest
         try? FileManager.default.removeItem(at: store.root)
     }
 
-    private func hit(_ id: String, _ relevance: Float, _ at: String) -> Hit {
+    private func hit(_ id: String, _ relevance: Float, _ at: String,
+                     type: String = "Note") -> Hit {
         Hit(concept: Concept(
                 id: id, path: URL(fileURLWithPath: "/" + id + ".md"),
-                type: "Note", title: id, description: "", tags: [],
+                type: type, title: id, description: "", tags: [],
                 status: "", staleAfter: nil, generatedBy: "", verifiers: [],
                 generatedAt: Store.iso.date(from: at), extraFrontmatter: [],
                 body: "", links: [], hash: 0),
@@ -207,5 +208,15 @@ import XCTest
         XCTAssertEqual(Memories.freshestFirst(undated)
                            .map { h in h.concept.id }, ["a", "b"])
         XCTAssertEqual(Memories.freshestFirst([]).count, 0)
+    }
+
+    func testAFactRidesBeforeAConversationThatEchoesTheQuestion() {
+        let chat = ConversationNote.type
+        let hits = [hit("chat/a", 0.90, "", type: chat),
+                    hit("chat/b", 0.85, "", type: chat),
+                    hit("money/fund", 0.60, ""),
+                    hit("pets/pickle", 0.40, "")]
+        XCTAssertEqual(Memories.factsFirst(hits).map { h in h.concept.id },
+                       ["money/fund", "pets/pickle", "chat/a"])
     }
 }

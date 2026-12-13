@@ -1,0 +1,1 @@
+Sporiaci účet začína s 1 000 dolármi a každý rok prináša úrok 5 %, takže sa zostatok každý rok násobí číslom 1,05. Vypočítaj na kalkulačke zostatok po 22 rokoch.

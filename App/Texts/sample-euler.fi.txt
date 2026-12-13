@@ -1,0 +1,1 @@
+Tutki Eulerin kaavan e^(ix) = cos(x) + i*sin(x) ja laskimesi avulla seuraavia: e^i (yksi radiaani yksikköympyrää pitkin), Eulerin identiteetti e^(i*pi) + 1 = 0, i^i, sqrt(i) ja ln(-1). Laske jokainen ja selitä lyhyesti, mitä se tarkoittaa geometrisesti.

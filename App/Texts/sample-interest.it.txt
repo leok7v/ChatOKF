@@ -1,0 +1,1 @@
+Un conto di risparmio parte da 1.000 dollari e rende il 5% di interessi all'anno, quindi ogni anno il saldo si moltiplica per 1,05. Usa la calcolatrice per trovare il saldo dopo 22 anni.

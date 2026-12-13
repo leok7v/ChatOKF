@@ -6,6 +6,35 @@ struct TopK {
     static let k = 64
     static let magic: UInt32 = 0x444C_4B31
     static let stride = 8 + k * 8
+
+    static var header: Data {
+        var out = Data()
+        out.append(contentsOf: withUnsafeBytes(of: magic) { b in Array(b) })
+        out.append(contentsOf: withUnsafeBytes(of: UInt32(k)) { b in
+            Array(b)
+        })
+        return out
+    }
+
+    static func teacher(_ path: String?) throws -> Data {
+        var out = Data()
+        if let path { out = try Data(contentsOf: URL(fileURLWithPath: path)) }
+        return out
+    }
+
+    static func misread(_ path: String?, _ teacher: Data) -> Bool {
+        path != nil && teacher.prefix(8) != header
+    }
+}
+
+func scorePosition(_ tally: inout Divergence, _ sink: inout Data,
+                   _ teacher: Data, _ lp: UnsafePointer<Float>,
+                   _ vocab: Int, _ want: Int32) {
+    let top = rank(lp, vocab)
+    if !sink.isEmpty { append(&sink, want, lp, top, vocab) }
+    if !teacher.isEmpty { tally.add(lp, vocab, teacher, top, want: want) }
+    tally.tokens += 1
+    tally.cost += cost(lp, vocab, want)
 }
 
 func runDivergence(_ path: String, _ args: CommandArgs) throws {
@@ -26,42 +55,19 @@ func runDivergence(_ path: String, _ args: CommandArgs) throws {
     let chunks = min(ids.count / ctx, cap)
     let vocab = chat.tokenizer.vocabCount
     let first = ctx / 2
-    var teacher = Data()
-    if let against {
-        teacher = try Data(contentsOf: URL(fileURLWithPath: against))
-        let head = teacher.withUnsafeBytes { raw in
-            (raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self),
-             raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
-        }
-        if head.0 != TopK.magic || Int(head.1) != TopK.k {
-            err("[kld] \(against) is not a top-\(TopK.k) dump\n")
-            exit(2)
-        }
+    let teacher = try TopK.teacher(against)
+    if TopK.misread(against, teacher) {
+        err("[kld] \(against ?? "") is not a top-\(TopK.k) dump\n")
+        exit(2)
     }
-    var sink = Data()
-    if dump != nil {
-        sink.append(contentsOf: withUnsafeBytes(of: TopK.magic) { b in
-            Array(b)
-        })
-        sink.append(contentsOf: withUnsafeBytes(of: UInt32(TopK.k)) { b in
-            Array(b)
-        })
-    }
+    var sink = dump == nil ? Data() : TopK.header
     var tally = Divergence()
     let t0 = Date()
     for c in 0..<chunks {
         let base = c * ctx
         chat.engine.chunkCost(Array(ids[base..<(base + ctx)]),
                               from: first) { _, want, lp in
-            let top = rank(lp, vocab)
-            if dump != nil {
-                append(&sink, want, lp, top, vocab)
-            }
-            if against != nil {
-                tally.add(lp, vocab, teacher, top)
-            }
-            tally.tokens += 1
-            tally.cost += cost(lp, vocab, want)
+            scorePosition(&tally, &sink, teacher, lp, vocab, want)
         }
         err(String(format: "\r[kld] chunk %d/%d  %.0f%%   ", c + 1, chunks,
                    100 * Double(c + 1) / Double(chunks)))
@@ -90,19 +96,35 @@ struct Divergence {
     var peak = 0.0
     var covered = 0.0
     var at = 0
+    var scored = 0
+    var missed = 0
 
     var line: String {
-        let n = Double(max(tokens, 1))
+        let n = Double(max(scored, 1))
         return String(format: "   kl %.5f  top1 %.2f%%  top5 %.2f%%  "
-            + "tau %.4f  maxdp %.4f  cover %.3f", kl / n,
+            + "tau %.4f  maxdp %.4f  cover %.3f  missed %d", kl / n,
             100 * Double(top1) / n, 100 * Double(top5) / (5 * n), tau / n,
-            peak, covered / n)
+            peak, covered / n, missed)
     }
 
     mutating func add(_ lp: UnsafePointer<Float>, _ vocab: Int,
-                      _ teacher: Data, _ mine: [Int32]) {
+                      _ teacher: Data, _ mine: [Int32], want: Int32) {
         let off = 8 + at * TopK.stride
         at += 1
+        let whole = off + TopK.stride <= teacher.count
+        let same = whole && teacher.withUnsafeBytes { raw in
+            raw.loadUnaligned(fromByteOffset: off, as: Int32.self)
+        } == want
+        if same {
+            score(lp, vocab, teacher, mine, at: off)
+        } else {
+            missed += 1
+        }
+    }
+
+    private mutating func score(_ lp: UnsafePointer<Float>, _ vocab: Int,
+                                _ teacher: Data, _ mine: [Int32], at off: Int) {
+        scored += 1
         var ids = [Int32](repeating: 0, count: TopK.k)
         var logits = [Float](repeating: 0, count: TopK.k)
         var lse = Float(0)
@@ -188,17 +210,8 @@ func append(_ sink: inout Data, _ want: Int32,
 }
 
 func logSumExp(_ logits: UnsafePointer<Float>, _ len: Int) -> Float {
-    var peak: Float = 0
-    let n = vDSP_Length(len)
-    vDSP_maxv(logits, 1, &peak, n)
-    var shifted = [Float](repeating: 0, count: len)
-    var minus = -peak
-    vDSP_vsadd(logits, 1, &minus, &shifted, 1, n)
-    var count = Int32(len)
-    vvexpf(&shifted, shifted, &count)
-    var sum: Float = 0
-    vDSP_sve(shifted, 1, &sum, n)
-    return peak + log(sum)
+    let s = peakSum(logits, len)
+    return s.peak + log(s.sum)
 }
 
 struct PplitTurn {
@@ -338,23 +351,13 @@ func pplitScore(_ s: PplitScorer, _ convs: [[PplitTurn]], ctx: Int, cap: Int,
                 dump: String?, against: String?,
                 progress: (Int, Int, Double) -> Void) throws
     -> (PplitTotals, Divergence?) {
-    var teacher = Data()
-    if let against {
-        teacher = try Data(contentsOf: URL(fileURLWithPath: against))
-        let head = teacher.withUnsafeBytes { raw in
-            (raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self),
-             raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
-        }
-        if head.0 != TopK.magic || Int(head.1) != TopK.k {
-            throw NSError(domain: "pplit", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "\(against) is not a top-\(TopK.k) dump"])
-        }
+    let teacher = try TopK.teacher(against)
+    if TopK.misread(against, teacher) {
+        throw NSError(domain: "pplit", code: 2, userInfo: [
+            NSLocalizedDescriptionKey:
+                "\(against ?? "") is not a top-\(TopK.k) dump"])
     }
-    var sink = Data()
-    if dump != nil {
-        sink.append(contentsOf: withUnsafeBytes(of: TopK.magic) { b in Array(b) })
-        sink.append(contentsOf: withUnsafeBytes(of: UInt32(TopK.k)) { b in Array(b) })
-    }
+    var sink = dump == nil ? Data() : TopK.header
     var totals = PplitTotals()
     var tally = Divergence()
     for (c, conv) in convs.enumerated() {
@@ -373,7 +376,7 @@ func pplitScore(_ s: PplitScorer, _ convs: [[PplitTurn]], ctx: Int, cap: Int,
                         let top = rank(lp, s.vocab)
                         if dump != nil { append(&sink, want, lp, top, s.vocab) }
                         if against != nil {
-                            tally.add(lp, s.vocab, teacher, top)
+                            tally.add(lp, s.vocab, teacher, top, want: want)
                             tally.tokens += 1
                         }
                     }

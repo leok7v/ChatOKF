@@ -75,7 +75,7 @@ public struct ClipAttachment: Identifiable, Sendable {
         self.thumbnail = thumbnail
     }
 
-    public func attached(_ media: any MediaEncoder, budget: Int,
+    public func attached(_ media: any Senses, budget: Int,
                          onFrame: (@Sendable (VideoPeek) -> Void)? = nil)
         async throws -> Attached {
         var out = Attached()

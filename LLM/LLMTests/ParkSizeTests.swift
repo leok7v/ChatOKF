@@ -2,30 +2,29 @@ import Foundation
 import Testing
 @testable import LLM
 
-private final class HeldState: AgentBackend, @unchecked Sendable {
-    let eos: Int32 = -1
-    let held: Int
+private final class HeldState: Loom, Tokenizing, @unchecked Sendable {
+    let eosId: Int32 = -1
+    var eosIds: Set<Int32> { [eosId] }
+    var bosToken: String { "" }
+    var vocabCount: Int { 1 }
+    let stateBytes: Int
+    let pos = 0
+    var sampler: Sampler?
 
-    init(held: Int) { self.held = held }
+    init(held: Int) { stateBytes = held }
 
-    func encode(_ text: String) -> [Int32] {
+    func encode(_ text: String, addSpecial: Bool) -> [Int32] {
         text.utf8.map { byte in Int32(byte) }
     }
 
-    func tokenBytes(_ id: Int32) -> [UInt8] { [] }
-    func text(_ ids: [Int32]) -> String { "" }
-    var position: Int { get async { 0 } }
-    var stateBytes: Int { get async { held } }
-    func reset() async {}
-    func useSampler(_ s: Sampler?) async {}
-    func extend(_ ids: [Int32]) async throws -> Int32 { eos }
-    func mark() async throws {}
-    func rewind() async throws {}
-    func decode(_ token: Int32) async throws -> Int32 { eos }
+    func decodeBytes(_ ids: [Int32]) -> [UInt8] { [] }
+    func decode(_ ids: [Int32]) -> String { "" }
+    func reset() {}
+    func extend(_ ids: [Int32]) -> Int32 { eosId }
+    func decode(_ token: Int32) -> Int32 { eosId }
 
-    struct State: BackendState {}
-    func saveState() async throws -> any BackendState { State() }
-    func loadState(_ state: any BackendState) async throws {}
+    func mark() -> Int { 0 }
+    func back(_ slot: Int) {}
 }
 
 struct ParkSizeTests {

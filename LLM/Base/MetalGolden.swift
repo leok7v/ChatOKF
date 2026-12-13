@@ -2,7 +2,7 @@ import Foundation
 import Metal
 
 public enum MetalGolden {
-    private static func fill(_ n: Int, seed: UInt64) -> [Float] {
+    static func fill(_ n: Int, seed: UInt64) -> [Float] {
         var out = [Float](repeating: 0, count: n)
         var s = seed &+ 0x9E37_79B9_7F4A_7C15
         for i in 0..<n {

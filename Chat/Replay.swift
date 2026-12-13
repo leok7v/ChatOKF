@@ -173,7 +173,7 @@ extension Session {
     }
 
     nonisolated static func materialized(
-        _ turns: [PlannedTurn], _ media: (any MediaEncoder)?,
+        _ turns: [PlannedTurn], _ media: (any Senses)?,
         _ budget: Int) throws -> [ChatSession.ReplayTurn] {
         var out: [ChatSession.ReplayTurn] = []
         for turn in turns {

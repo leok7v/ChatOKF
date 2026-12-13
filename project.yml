@@ -183,6 +183,10 @@ targets:
       # IQTables/IQKernels are #included by Kernels.metal; compiled on their
       # own they see no codebook and fail.
       - path: LLM/metal
+        excludes:
+          - KQuants.h
+      - path: LLM/metal/KQuants.h
+        buildPhase: resources
       - path: MD/Resources/highlights.ini
         buildPhase: resources
       - path: MD/Resources/STIXTwoMath.otf
@@ -239,6 +243,12 @@ targets:
           - Info.plist
           - words
       - path: LLM/metal
+        excludes:
+          - KQuants.h
+      - path: LLM/metal/KQuants.h
+        buildPhase:
+          copyFiles:
+            destination: productsDirectory
     dependencies:
       - target: LLM
       - target: TTS
@@ -301,6 +311,10 @@ targets:
       # The Metal kernel tests need a default.metallib of their own -- see
       # the LLM target comment; the same trap applies to a test bundle.
       - path: LLM/metal
+        excludes:
+          - KQuants.h
+      - path: LLM/metal/KQuants.h
+        buildPhase: resources
     dependencies:
       - target: LLM
       - target: XET

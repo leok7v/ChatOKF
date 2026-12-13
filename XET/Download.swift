@@ -1,5 +1,25 @@
 import Foundation
 
+public enum Offer<Item> {
+    case item(Item)
+    case wait
+    case done
+
+    public static func taken(_ offer: () -> Offer<Item>)
+        async throws -> Item? {
+        try Task.checkCancellation()
+        var offered = offer()
+        while case .wait = offered {
+            try await Task.sleep(for: .milliseconds(100))
+            try Task.checkCancellation()
+            offered = offer()
+        }
+        var out: Item? = nil
+        if case .item(let item) = offered { out = item }
+        return out
+    }
+}
+
 final class Jobs: @unchecked Sendable {
     private let lock = NSLock()
     private let all: [Job]
@@ -16,23 +36,17 @@ final class Jobs: @unchecked Sendable {
         self.landed = landed
     }
 
-    private enum Offer {
-        case job(Job)
-        case wait
-        case done
-    }
-
-    private func offer() -> Offer {
+    private func offer() -> Offer<Job> {
         lock.lock()
         defer { lock.unlock() }
-        var out = Offer.done
+        var out = Offer<Job>.done
         if next < all.count {
             let job = all[next]
             let start = job.slices.map { s in s.offset }.min() ?? 0
             if let lead, start > have + lead {
                 out = .wait
             } else {
-                out = .job(job)
+                out = .item(job)
                 next += 1
             }
         }
@@ -40,21 +54,7 @@ final class Jobs: @unchecked Sendable {
     }
 
     func take() async throws -> Job? {
-        var out: Job? = nil
-        var wait = true
-        while wait {
-            try Task.checkCancellation()
-            switch offer() {
-            case .job(let job):
-                out = job
-                wait = false
-            case .done:
-                wait = false
-            case .wait:
-                try await Task.sleep(for: .milliseconds(100))
-            }
-        }
-        return out
+        try await Offer.taken { offer() }
     }
 
     func land(_ job: Job) throws {
@@ -73,6 +73,45 @@ final class Jobs: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return have
+    }
+}
+
+public final class LaneSessions: @unchecked Sendable {
+    private let lock = NSLock()
+    private let configuration: URLSessionConfiguration
+    private let recycle: Int
+    private var live: [Int: URLSession] = [:]
+    private var served: [Int: Int] = [:]
+
+    public init(configuration: URLSessionConfiguration, recycle: Int) {
+        self.configuration = configuration
+        self.recycle = recycle
+    }
+
+    public func session(_ lane: Int,
+                        delegate: URLSessionDelegate) -> URLSession {
+        lock.lock()
+        let n = (served[lane] ?? 0) + 1
+        var s = live[lane]
+        if n > recycle {
+            s?.finishTasksAndInvalidate()
+            s = nil
+        }
+        let out = s ?? URLSession(configuration: configuration,
+                                  delegate: delegate, delegateQueue: nil)
+        served[lane] = s == nil ? 1 : n
+        live[lane] = out
+        lock.unlock()
+        return out
+    }
+
+    public func drop() -> [URLSession] {
+        lock.lock()
+        let all = Array(live.values)
+        live.removeAll()
+        served.removeAll()
+        lock.unlock()
+        return all
     }
 }
 
@@ -168,15 +207,14 @@ public final class Downloader: NSObject, URLSessionDataDelegate,
         }
     }
 
-    private let configuration: URLSessionConfiguration
+    private let sessions: LaneSessions
     private let lock = NSLock()
     private var waiters: [Int: Lane] = [:]
-    private var live: [Int: URLSession] = [:]
-    private var served: [Int: Int] = [:]
     private var seq = 0
 
     public init(configuration: URLSessionConfiguration = .ephemeral) {
-        self.configuration = configuration
+        sessions = LaneSessions(configuration: configuration,
+                                recycle: Downloader.recycle)
         super.init()
     }
 
@@ -283,29 +321,8 @@ public final class Downloader: NSObject, URLSessionDataDelegate,
         }
     }
 
-    private func session(_ lane: Int) -> URLSession {
-        lock.lock()
-        let n = (served[lane] ?? 0) + 1
-        var s = live[lane]
-        if n > Downloader.recycle {
-            s?.finishTasksAndInvalidate()
-            s = nil
-        }
-        let out = s ?? URLSession(configuration: configuration,
-                                  delegate: self, delegateQueue: nil)
-        served[lane] = s == nil ? 1 : n
-        live[lane] = out
-        lock.unlock()
-        return out
-    }
-
     public func done() {
-        lock.lock()
-        let all = Array(live.values)
-        live.removeAll()
-        served.removeAll()
-        lock.unlock()
-        for s in all {
+        for s in sessions.drop() {
             s.finishTasksAndInvalidate()
         }
     }
@@ -336,7 +353,7 @@ public final class Downloader: NSObject, URLSessionDataDelegate,
         async throws {
         var req = URLRequest(url: job.fetch.url)
         req.setValue(job.fetch.range, forHTTPHeaderField: "Range")
-        let s = session(lane)
+        let s = sessions.session(lane, delegate: self)
         let task = s.dataTask(with: req)
         _ = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {

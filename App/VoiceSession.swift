@@ -47,8 +47,13 @@ import TTS
             let reasoning = d.object(forKey: "speakReasoning") as? Bool ?? false
             result = spoken ? (reasoning ? .everything : .replies) : .off
         }
-        return VoicePack.onDisk && VoiceTerms.accepted ? result! : .off
+        let speaks = VoicePack.onDisk && VoiceTerms.accepted
+            && !VoiceSession.testHost
+        return speaks ? result! : .off
     }
+
+    private static let testHost = ProcessInfo.processInfo
+        .environment["XCTestConfigurationFilePath"] != nil
 
     var enabled: Bool { mode != .off || demoVoice != nil }
 

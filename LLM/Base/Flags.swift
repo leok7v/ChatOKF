@@ -159,10 +159,44 @@ public enum Flags {
             "the memory store; --no-memories runs a turn on the context "
             + "alone, neither recalling nor writing a note",
             scope: .engine, defaultValue: "1"),
+        Knob(name: "memory-writes", takesValue: false, help:
+            "a turn may write notes; --no-memory-writes recalls and writes "
+            + "no fact, no conversation note and no caption, so a scripted "
+            + "run of questions leaves the notes as it found them",
+            scope: .diagnostic, defaultValue: "1"),
         Knob(name: "note-tools", takesValue: false, help:
             "offer the model the tools that write, replace and retire "
             + "notes; off, the extraction turn is the only writer",
             scope: .experiment, defaultValue: ""),
+        Knob(name: "memory-lines", takesValue: false, help:
+            "the extraction keeps events and changes as well as lasting "
+            + "facts, and a note keeps each write as a dated line in its "
+            + "body; off, a write replaces the note", scope: .engine,
+            defaultValue: "1"),
+        Knob(name: "ground-meaning", takesValue: false, help:
+            "a draft note is kept when the encoder's cosine of the note and "
+            + "the message clears a cut and its digits are in the message; "
+            + "off, the note's words must appear in the message",
+            scope: .experiment, defaultValue: "0"),
+        Knob(name: "ground-cut", takesValue: true, help:
+            "the least encoder cosine of a draft note and the message that "
+            + "ground-meaning keeps", scope: .experiment, defaultValue: "0.35"),
+        Knob(name: "recall-tokens", takesValue: false, help:
+            "a recall ranks every note by MaxSim over the encoder's token "
+            + "states of the message and of the note, with no word pass; "
+            + "a note under recall-floor stays out", scope: .experiment,
+            defaultValue: "0"),
+        Knob(name: "recall-floor", takesValue: true, help:
+            "the least MaxSim a note needs to ride a recall under "
+            + "recall-tokens; under it the judge decides", scope: .experiment,
+            defaultValue: "0.35"),
+        Knob(name: "recall-notes", takesValue: true, help:
+            "the most notes a silent recall sends with a turn",
+            scope: .experiment, defaultValue: "3"),
+        Knob(name: "memory-dated", takesValue: false, help:
+            "a recalled note of dated lines rides as those lines, each "
+            + "with its age in days, with no title and no noted date",
+            scope: .experiment, defaultValue: "0"),
         Knob(name: "about-you", takesValue: true, help:
             "the line that introduces the user in the first turn, in place "
             + "of the one built from Settings, System",
@@ -300,6 +334,14 @@ public enum Flags {
             + "Download button, for a scripted run; terms that a model "
             + "asks for still wait for a person", scope: .diagnostic,
             defaultValue: "0"),
+        Knob(name: "fetch", takesValue: true, help:
+            "a catalog name whose download starts behind the chat after "
+            + "the launch model loads, with no tap; repeatable",
+            scope: .diagnostic, defaultValue: ""),
+        Knob(name: "erase", takesValue: true, help:
+            "a catalog name the app deletes from this device after the "
+            + "launch model loads, before a fetch; repeatable",
+            scope: .diagnostic, defaultValue: ""),
         Knob(name: "thermal", takesValue: true, help:
             "nominal | fair | serious | critical: the thermal state the GPU "
             + "gate paces by, in place of the device's",
@@ -332,6 +374,10 @@ public enum Flags {
         Knob(name: "unsupported-gpu", takesValue: false, help:
             "treat this GPU as below Apple family 6, to see the screen an "
             + "A12 device gets", scope: .diagnostic, defaultValue: "0"),
+        Knob(name: "wipe", takesValue: false, help:
+            "erase at launch every chat, note, park and attachment under "
+            + "Application Support; the models and the voice and encoder "
+            + "packs stay", scope: .diagnostic, defaultValue: "0"),
         Knob(name: "first-run", takesValue: false, help:
             "show the first-run screens at launch as if no model were on "
             + "this device; nothing is erased", scope: .diagnostic,
@@ -340,6 +386,24 @@ public enum Flags {
             "the fraction of command buffers reported as failed, drawn from "
             + "the --seed generator, to drive the retry and the cancel on a "
             + "cool device; 0 off, 1 fails every one",
+            scope: .diagnostic, defaultValue: "0"),
+        Knob(name: "q4-floor", takesValue: true, help:
+            "the least softmax share of a token that the draft head of "
+            + "Qwen4 drafts; the walk of a draft stops below it",
+            scope: .diagnostic, defaultValue: "0.5"),
+        Knob(name: "q4-at", takesValue: true, help:
+            "tokens that --q4-profile lays before the chunk it profiles",
+            scope: .diagnostic, defaultValue: "5"),
+        Knob(name: "q4-loop", takesValue: false, help:
+            "run the experts of a Qwen4 prompt one expert a product in "
+            + "--q4-prefill, in place of the grouped tiles",
+            scope: .diagnostic, defaultValue: "0"),
+        Knob(name: "rounds", takesValue: true, help:
+            "times that --q4-prefill repeats its prompt in one process",
+            scope: .diagnostic, defaultValue: "1"),
+        Knob(name: "wide-experts", takesValue: false, help:
+            "run a product of 64 rows or fewer through the wide tensor "
+            + "tile in the bench of Inkling, in place of the narrow one",
             scope: .diagnostic, defaultValue: "0"),
     ]
 
@@ -402,7 +466,7 @@ public enum Flags {
 
     public static let launched = Date()
 
-    public static let today: Date? = Flags.value("today").flatMap { text in
+    public static func day(_ text: String) -> Date? {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone.current
@@ -413,9 +477,33 @@ public enum Flags {
         }.first
     }
 
+    public static let today: Date? = Flags.value("today").flatMap { text in
+        Flags.day(text)
+    }
+
+    private final class Moved: @unchecked Sendable {
+        private let lock = NSLock()
+        private var start: (day: Date, at: Date)? = nil
+        func set(_ day: Date) {
+            lock.lock()
+            start = (day, Date())
+            lock.unlock()
+        }
+        var value: (day: Date, at: Date)? {
+            lock.lock()
+            defer { lock.unlock() }
+            return start
+        }
+    }
+
+    private static let moved = Moved()
+
+    public static func moveToday(to day: Date) { moved.set(day) }
+
     public static func now() -> Date {
-        today.map { day in
-            day.addingTimeInterval(Date().timeIntervalSince(launched))
+        let start = moved.value ?? today.map { day in (day, launched) }
+        return start.map { day, at in
+            day.addingTimeInterval(Date().timeIntervalSince(at))
         } ?? Date()
     }
 

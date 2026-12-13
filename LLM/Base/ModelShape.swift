@@ -116,11 +116,16 @@ extension ModelShape {
         return out
     }
 
+    static func drafter(_ tensor: String) -> Bool {
+        tensor.hasPrefix("assist.") || tensor.contains(".nextn.")
+            || tensor.hasPrefix("dflash.")
+    }
+
     static func textWeights(_ g: GGUF) -> Int {
         g.tensors.values.filter { t in
             ModelShape.tower(of: t.name) == "text" && t.dims.count >= 2
                 && !t.name.contains("token_embd") && t.name != "output.weight"
-                && !t.name.hasPrefix("assist.") && !t.name.contains(".nextn.")
+                && !ModelShape.drafter(t.name)
         }.reduce(0) { sum, t in sum + t.count }
     }
 

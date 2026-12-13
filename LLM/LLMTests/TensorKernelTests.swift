@@ -19,6 +19,11 @@ struct TensorKernelTests {
             .filter { part in !part.isEmpty }
     }
 
+    @Test func aBundleWithNoHeaderGivesNoKQuantDecoder() {
+        #expect(TensorKernels.kquants(Bundle.main) == nil)
+        #expect(TensorKernels.kquants(Bundle(for: MetalContext.self)) != nil)
+    }
+
     @Test func everyDecoderIsTheBuildTimeDecoderVerbatim() throws {
         let built = try TensorKernelTests.metal("Kernels.metal")
             + TensorKernelTests.metal("PTQ1.h")
@@ -42,7 +47,12 @@ struct TensorKernelTests {
                 TensorKernels.source.contains("GEMM_TENSOR_KERNEL(" + n + ",")
             } == true, "\(type)")
         }
-        #expect(TensorKernels.name(.q5k) == nil)
+        #expect(TensorKernels.name(.iq2_xxs) == nil)
+        let full = TensorKernels.source(kquants: "")
+        for type in TensorKernels.kquantTypes {
+            let name = TensorKernels.name(type) ?? "none"
+            #expect(full.contains("GEMM_TENSOR_KERNEL(" + name + ","))
+        }
     }
 
     @Test func theTileGeometryFitsOneThreadPerChunk() {
@@ -50,26 +60,6 @@ struct TensorKernelTests {
         #expect(chunks % (32 * TensorKernels.simdgroups) == 0)
         #expect(TensorKernels.threadgroupBytes
                 == TensorKernels.rows * TensorKernels.depth * 2)
-    }
-
-    private static func activations(_ n: Int) -> [Float] {
-        var out = [Float](repeating: 0, count: n)
-        var s: UInt64 = 0x9E3779B97F4A7C15
-        for i in 0 ..< n {
-            s = s &* 6364136223846793005 &+ 1442695040888963407
-            out[i] = Float(Int32(truncatingIfNeeded: s >> 33)) / Float(1 << 30)
-        }
-        return out
-    }
-
-    private static func cosine(_ a: [Float], _ b: [Float]) -> Double {
-        var dot = 0.0, na = 0.0, nb = 0.0
-        for i in 0 ..< min(a.count, b.count) {
-            dot += Double(a[i]) * Double(b[i])
-            na += Double(a[i]) * Double(a[i])
-            nb += Double(b[i]) * Double(b[i])
-        }
-        return dot / ((na.squareRoot() * nb.squareRoot()) + 1e-30)
     }
 
     private static func gemm(_ ctx: MetalContext, _ g: GGUF, _ t: GGUFTensor,
@@ -87,28 +77,21 @@ struct TensorKernelTests {
         return Array(ob.f32(n * t.dims[1]))
     }
 
-    private static func want(_ t: GGUFTensor, _ x: [Float],
-                             n: Int) -> [Float] {
-        let k = t.dims[0], m = t.dims[1]
-        var out = [Float](repeating: 0, count: n * m)
-        var one = [Float](repeating: 0, count: m)
-        for r in 0 ..< n {
-            GQ.matvec(t, x: Array(x[(r * k) ..< ((r + 1) * k)]), out: &one)
-            for i in 0 ..< m { out[r * m + i] = one[i] }
-        }
-        return out
-    }
-
     static let widths = [33, 64, 127, 128, 129, 200, 300]
 
     private static func check(_ path: String, _ types: [GGUFType]) throws {
         let g = try GGUF(path: path)
         let ctx = try MetalContext(g)
         let plain = try MetalContext(g, tensor: false)
+        for type in types {
+            #expect(ctx.tensorTile(type) != nil
+                        || !TensorKernels.wanted(ctx.device),
+                    "no tensor tile for \(type) on a GPU that wants one")
+        }
         for type in types where ctx.tensorTile(type) != nil {
             let found = g.tensors.values
                 .filter { t in
-                    t.type == type && t.dims.count == 2 && t.dims[1] >= 130
+                    t.type == type && t.dims.count >= 2 && t.dims[1] >= 130
                         && !t.name.hasPrefix("v.") && !t.name.hasPrefix("a.")
                 }
                 .min { a, b in a.count < b.count }
@@ -121,12 +104,12 @@ struct TensorKernelTests {
                                    base: w.base, byteCount: m * rowBytes)
                 for n in widths {
                     let fed = Array(x.prefix(n * k))
-                    let ref = want(t, fed, n: n)
+                    let ref = matvecRows(t, fed, n: n)
                     let got = gemm(ctx, g, t, fed, n: n)
                     let old = gemm(plain, g, t, fed, n: n)
-                    #expect(cosine(ref, got) >= 0.9999,
-                            "\(type) M \(m) N \(n): \(cosine(ref, got))")
-                    #expect(cosine(old, got) >= 0.9999,
+                    let cos = Vectors.cosine(ref, got)
+                    #expect(cos >= 0.9999, "\(type) M \(m) N \(n): \(cos)")
+                    #expect(Vectors.cosine(old, got) >= 0.9999,
                             "\(type) M \(m) N \(n) against the simdgroup tile")
                 }
             }
@@ -143,9 +126,30 @@ struct TensorKernelTests {
         try TensorKernelTests.check(gemmaGgufPath!, [.q4_0, .q2_0])
     }
 
+    static func found(_ path: String) -> String? {
+        let full = NSHomeDirectory() + "/huggingface.co/unsloth/" + path
+        return FileManager.default.fileExists(atPath: full) ? full : nil
+    }
+
+    static let qwen35 = found("Qwen3.5-2B-GGUF/Qwen3.5-2B-Q4_K_M.gguf")
+    static let qwen4 = found(
+        "Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_M-ALL.ggxf")
+
+    @Test(.enabled(if: TensorKernelTests.qwen35 != nil))
+    func theKQuantTensorTilesMatchTheOracle() throws {
+        try TensorKernelTests.check(TensorKernelTests.qwen35!,
+                                    [.q4k, .q5k, .q6k])
+    }
+
+    @Test(.enabled(if: TensorKernelTests.qwen4 != nil))
+    func theIQ4XSTensorTileMatchesTheOracle() throws {
+        try TensorKernelTests.check(TensorKernelTests.qwen4!, [.iq4_xs])
+    }
+
     @Test func aGPUBelowApple10HasNoTensorTile() throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
-        let made = TensorKernels.build(device, wanted: false)
+        let made = TensorKernels.build(device, wanted: false,
+                                       bundle: Bundle.main)
         #expect(made.isEmpty)
         if !device.supportsFamily(.apple10) {
             #expect(!TensorKernels.wanted(device))

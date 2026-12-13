@@ -46,12 +46,9 @@ public struct MarkdownTextView: View, Equatable {
                 findId: UUID? = nil,
                 scrolls: Bool = true,
                 speaking: String? = nil) {
-        self.document = Markdown.parse(source, math: style.renderMath)
-        self.style = style
-        self.find = find
-        self.findId = findId
-        self.scrolls = scrolls
-        self.speaking = speaking
+        self.init(Markdown.parse(source, math: style.renderMath),
+                  style: style, find: find, findId: findId,
+                  scrolls: scrolls, speaking: speaking)
     }
 
     public var body: some View {

@@ -1,21 +1,5 @@
 import Foundation
 
-public final class InklingBackend: EngineBackend<InklingMetal, Tokenizer>,
-    @unchecked Sendable {
-
-    public override func supportsSoftTokens() async -> Bool {
-        engine.ctx.matrixUnits
-    }
-
-    public override func extendSoft(_ ids: [Int32],
-                                    spans: [SoftSpan]) async throws -> Int32 {
-        let feed = SoftFeed(spans)
-        let out = engine.extend(ids, softAt: { id in feed.row(id) })
-        if engine.shouldStop() { throw EngineError.stopped }
-        return out
-    }
-}
-
 public struct InklingChat {
     public let engine: InklingMetal
     public let tokenizer: Tokenizer
@@ -25,7 +9,6 @@ public struct InklingChat {
     public let headed: Bool
 
     public static let least = 8192
-    public static let reserve = 8 << 30
     public static let margin = 64
     public static let drafts = 30
     public static let headDrafts = 3
@@ -37,19 +20,12 @@ public struct InklingChat {
     }
 
     public static func room(_ path: String) throws -> Int {
-        let c = try InklingModel(path: path).cfg
-        let whole = (0..<c.slots).filter { slot in
-            c.full[slot < c.nLayer ? slot
-                : c.loopStart + (slot - c.nLayer) % c.core]
-        }.count
-        let each = whole * c.kvDim * 2 * (InklingChat.half ? 2 : 4)
+        let c = try InklingModel.config(try GGUF(path: path))
         let file = (try? FileManager.default.attributesOfItem(
             atPath: path)[.size] as? Int) ?? 0
-        let ram = Int(ProcessInfo.processInfo.physicalMemory)
-        let spare = max(0, ram - file - InklingChat.reserve) / 2
-        var out = InklingChat.least
-        while out * 2 * each <= spare { out *= 2 }
-        return out
+        return InklingMetal.cost(c, half: InklingChat.half).capacity(
+            ram: Int(ProcessInfo.processInfo.physicalMemory), file: file,
+            least: InklingChat.least)
     }
 
     public var vocabCount: Int { tokenizer.vocabCount }
@@ -87,13 +63,27 @@ public struct InklingChat {
         }
         let head = Flags.on("inkling-head") && engine.ctx.inklingLookup
             ? InklingChat.head(of: ggufPath) : nil
-        if let head {
-            try engine.loadHead(path: head, drafts: InklingChat.headDrafts)
+        let made = engine
+        headed = try head.map { file in
+            try InklingChat.armed(made, head: file, own: file == ggufPath)
+        } ?? false
+        drafting = looks || headed
+    }
+
+    static func armed(_ engine: InklingMetal, head file: String,
+                      own: Bool) throws -> Bool {
+        var out = false
+        do {
+            try engine.loadHead(path: file, drafts: InklingChat.headDrafts)
             engine.head?.floor = InklingChat.headFloor
             engine.narrowed = MetalEnc.narrowMax
+            out = true
+        } catch let error where !own {
+            Diag.shared.report("[inkling] the head file \(file) beside the "
+                + "model does not load, the model runs with no head: "
+                + "\(error)")
         }
-        drafting = looks || head != nil
-        headed = head != nil
+        return out
     }
 
     public static func head(of path: String) -> String? {
@@ -114,8 +104,8 @@ public struct InklingChat {
         return found.first
     }
 
-    public func backend() -> InklingBackend {
-        InklingBackend(engine: engine, tokenizer: tokenizer)
+    public func backend() -> Lane {
+        Lane(engine: engine, tokenizer: tokenizer)
     }
 
     public func media() -> InklingMedia? {

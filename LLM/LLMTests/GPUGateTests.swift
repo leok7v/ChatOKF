@@ -23,6 +23,17 @@ final class GPUGateTests: XCTestCase {
         XCTAssertTrue(gate.hot)
     }
 
+    func testAHotDeviceTakesThePauseOfItsPlatform() {
+        let gate = GPUGate.shared
+        gate.simulate(thermal: .serious, faultRate: 0)
+        let began = Date()
+        for _ in 0..<20 { gate.pace() }
+        let took = Date().timeIntervalSince(began)
+        let paused = 20 * Thermal.hotPause
+        XCTAssertGreaterThanOrEqual(took, paused)
+        XCTAssertLessThan(took, 2 * paused + 0.2)
+    }
+
     func testTheStagedRateFailsThatFractionAndReplaysFromTheSeed() {
         let gate = GPUGate.shared
         gate.simulate(thermal: nil, faultRate: 1)

@@ -27,23 +27,13 @@ public final class QwenEngine {
     public func extend(_ ids: [Int32]) -> Int32 {
         var hidden = [Float]()
         for id in ids { hidden = forward(token: Int(id), pos: pos); pos += 1 }
-        return pick(logits(hidden))
+        return sampled(logits(hidden))
     }
 
     public func decode(_ token: Int32) -> Int32 {
         let hidden = forward(token: Int(token), pos: pos)
         pos += 1
-        return pick(logits(hidden))
-    }
-
-    func pick(_ logits: [Float]) -> Int32 {
-        if sampler != nil {
-            var work = logits
-            let picked = sampler!.sample(&work)
-            sampler!.accept(picked)
-            return picked
-        }
-        return Int32(Vectors.argmax(logits))
+        return sampled(logits(hidden))
     }
 
     public struct Bookmark: @unchecked Sendable {
@@ -65,6 +55,20 @@ public final class QwenEngine {
         for (il, s) in b.gdn { gdn[il]!.conv = s.conv; gdn[il]!.rec = s.rec }
         for (il, s) in b.kv { kvc[il]!.restore(s) }
     }
+
+    private var slots = Slots<Bookmark>()
+
+    public func mark() -> Int { slots.put(bookmark()) }
+
+    public func back(_ slot: Int) {
+        if let b = slots.get(slot) { restore(b) }
+    }
+
+    public func hold(_ kept: [Int]) { slots.keep(kept) }
+
+    public func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
+
+    public func drop(_ slot: Int) { slots.drop(slot) }
 
     func embed(_ token: Int) -> [Float] {
         var out = [Float](repeating: 0, count: cfg.nEmbd)
@@ -127,6 +131,4 @@ public final class QwenEngine {
 
 }
 
-extension QwenEngine.Bookmark: BackendState {}
-
-extension QwenEngine: TextEngine {}
+extension QwenEngine: Loom {}

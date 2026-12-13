@@ -17,6 +17,13 @@ final class ExportAndHighlightTests: XCTestCase {
         XCTAssertFalse(out.contains("javascript"), out)
     }
 
+    func testAQuoteWithACombiningMarkIsEscapedInAnAttribute() {
+        let out = html("```x\"\u{301}/onmouseover=y\ncode\n```")
+        XCTAssertTrue(out.contains("language-x&quot;\u{301}/onmouseover"),
+                      out)
+        XCTAssertFalse(out.contains("x\"\u{301}"), out)
+    }
+
     func testHtmlOrderedListKeepsItsStart() {
         XCTAssertTrue(html("3. c\n4. d").contains("<ol start=\"3\""))
         XCTAssertFalse(html("1. a").contains("start="))

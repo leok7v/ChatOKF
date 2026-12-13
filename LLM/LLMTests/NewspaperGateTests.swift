@@ -42,14 +42,19 @@ struct NewspaperGateTests {
     static let inkling = TestWeights.find("Inkling-2-Mini")
     static let e2b = TestWeights.find("gemma-4-E2B")
     static let bonsai = TestWeights.find("Ternary-Bonsai-2-2B")
+    static let qwen4: String? = {
+        let path = NSHomeDirectory() + "/huggingface.co/unsloth/"
+            + "Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_M-DFLASH.ggxf"
+        return FileManager.default.fileExists(atPath: path) ? path : nil
+    }()
 
     static func answered(_ q: Question, _ text: String) -> Bool {
         let low = text.lowercased()
         return q.keys.allSatisfy { key in low.contains(key) }
     }
 
-    private func ask(_ backend: any AgentBackend, template: String,
-                     vocab: Int, media: (any MediaEncoder)?) async throws
+    private func ask(_ backend: Lane, template: String,
+                     vocab: Int, media: (any Senses)?) async throws
         -> [String] {
         let encoder = try #require(media, "the model has no vision")
         let dir = URL(fileURLWithPath: TestWeights.repoRoot)
@@ -92,32 +97,40 @@ struct NewspaperGateTests {
         #expect(missed == 0, "\(report)")
     }
 
+    private func check(_ backend: Lane, _ template: String, _ vocab: Int,
+                       _ media: (any Senses)?, strict: Bool) async throws {
+        let answers = try await ask(backend, template: template, vocab: vocab,
+                                    media: media)
+        score(answers, strict: strict)
+    }
+
     @Test(.enabled(if: NewspaperGateTests.inkling != nil))
     func inklingAnswersEveryQuestion() async throws {
         let c = try InklingChat(ggufPath: NewspaperGateTests.inkling!)
-        let answers = try await ask(c.backend(), template: c.chatTemplate,
-                                    vocab: c.vocabCount, media: c.media())
-        score(answers, strict: true)
+        try await check(c.backend(), c.chatTemplate, c.vocabCount, c.media(),
+                        strict: true)
     }
 
     @Test(.enabled(if: NewspaperGateTests.e2b != nil))
     func gemmaE2BAnswersThePlainQuestions() async throws {
         let c = try GemmaChat(ggufPath: NewspaperGateTests.e2b!)
-        let gpu = try c.metalBackend()
-        let answers = try await ask(gpu, template: c.chatTemplate,
-                                    vocab: c.vocabCount,
-                                    media: c.media(ctx: gpu.ctx))
-        score(answers, strict: false)
+        let gpu = try Gemma4MetalEngine(c.model)
+        try await check(c.backend(gpu), c.chatTemplate, c.vocabCount,
+                        c.media(ctx: gpu.ctx), strict: false)
     }
 
     @Test(.enabled(if: NewspaperGateTests.bonsai != nil))
     func bonsai2BAnswersThePlainQuestions() async throws {
         let c = try QwenMetalChat(ggufPath: NewspaperGateTests.bonsai!)
-        let backend = c.backend()
-        let answers = try await ask(backend, template: c.chatTemplate,
-                                    vocab: c.tokenizer.vocabCount,
-                                    media: backend.media())
-        score(answers, strict: false)
+        try await check(c.backend(), c.chatTemplate, c.tokenizer.vocabCount,
+                        c.media(), strict: false)
+    }
+
+    @Test(.enabled(if: NewspaperGateTests.qwen4 != nil))
+    func qwen4AnswersThePlainQuestions() async throws {
+        let c = try Qwen4Chat(ggufPath: NewspaperGateTests.qwen4!)
+        try await check(c.backend(), c.chatTemplate, c.tokenizer.vocabCount,
+                        c.media(), strict: false)
     }
 
     @Test

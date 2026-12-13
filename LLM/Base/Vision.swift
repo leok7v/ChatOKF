@@ -8,14 +8,12 @@ public enum VisionError: Error { case decode }
 public enum VisionPreprocess {
     static let maxDecodePx = 4096
 
-    // Scales down at decode time, so the full bitmap is never materialized. No
-    // EXIF transform: the tower path matches HF's raw pixel order.
     static func decodeCapped(_ data: Data) -> CGImage? {
-        decode(data, maxPx: maxDecodePx, transform: false)
+        decode(data, maxPx: maxDecodePx)
     }
 
     public static func thumbnail(_ data: Data, maxPx: Int) -> CGImage? {
-        decode(data, maxPx: maxPx, transform: true)
+        decode(data, maxPx: maxPx)
     }
 
     public static func scaled(_ cg: CGImage, maxPx: Int) -> CGImage? {
@@ -51,14 +49,13 @@ public enum VisionPreprocess {
         return out
     }
 
-    private static func decode(_ data: Data, maxPx: Int,
-                               transform: Bool) -> CGImage? {
+    private static func decode(_ data: Data, maxPx: Int) -> CGImage? {
         var result: CGImage? = nil
         if let src = CGImageSourceCreateWithData(data as CFData, nil) {
             let opts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPx,
-                kCGImageSourceCreateThumbnailWithTransform: transform,
+                kCGImageSourceCreateThumbnailWithTransform: true,
             ]
             result = CGImageSourceCreateThumbnailAtIndex(
                 src, 0, opts as CFDictionary)
@@ -89,14 +86,22 @@ public enum VisionPreprocess {
     }
 
     public static func native(_ img: CGImage, factor: Int, maxPixels: Int,
-                              minPixels: Int) throws
+                              minPixels: Int, mean: [Float],
+                              std: [Float]) throws
         -> (pixels: [Float], w: Int, h: Int) {
+        precondition(mean.count == 3 && std.count == 3,
+                     "a tower names a mean and a std for each of 3 channels")
         let size = nativeSize(width: img.width, height: img.height,
                               factor: factor, maxPixels: maxPixels,
                               minPixels: minPixels)
+        let scale = std.map { s in 255 * s }
+        let shift = zip(mean, std).map { m, s in m / s }
         var out: (pixels: [Float], w: Int, h: Int)? = nil
         if let rgb = Resample.bicubicRGB(img, size.w, size.h) {
-            out = (rgb.map { v in Float(v) / 127.5 - 1 }, size.w, size.h)
+            let pixels = rgb.indices.map { i in
+                Float(rgb[i]) / scale[i % 3] - shift[i % 3]
+            }
+            out = (pixels, size.w, size.h)
         }
         if out == nil { throw VisionError.decode }
         return out!

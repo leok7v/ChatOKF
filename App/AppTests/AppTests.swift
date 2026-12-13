@@ -60,6 +60,86 @@ final class ModelNamingTests: XCTestCase {
         XCTAssertNotNil(ModelCatalog.source(Models.inkling))
     }
 
+    func testEachCardKeepsTheNameTheTextAndTheFlagsOfItsModel() {
+        let named = [
+            "Qwen3.5-2B": "Qwen3.5 2B", "Qwen3.5-9B": "Qwen3.5 9B",
+            "Qwen3.8-27B-Q4_K_S": "Qwen3.8 27B 4-bit K",
+            "Qwen3.8-27B-IQ4_XS": "Qwen3.8 27B 4-bit IQ",
+            "Ternary-Bonsai-27B": "Bonsai 27B",
+            "Ternary-Bonsai-1.7B": "Bonsai 1.7B",
+            "Ternary-Bonsai-2-2B": "Bonsai2 2B",
+            "Ternary-Bonsai-2-27B": "Bonsai2 27B",
+            "Ternary-Bonsai-2.5-27B": "Bonsai2.5 27B",
+            "gemma-4-E2B": "Gemma E2B", "gemma-4-12B": "Gemma 12B",
+            "gemma-4-12B-MTP": "Gemma 12B MTP",
+            "Inkling-2-Mini": "Inkling", "no-such-model": "no-such-model",
+            "Qwen4-35B-A3B": "Qwen4 35B",
+            "other-MTP": "other-MTP MTP",
+        ]
+        for (name, text) in named {
+            XCTAssertEqual(Models.qualified(name), text, name)
+        }
+        for name in ModelCatalog.sources.keys {
+            XCTAssertNotEqual(Models.display(name), name, name)
+            XCTAssertEqual(Models.judges(name),
+                           !["Ternary-Bonsai-1.7B", "Qwen3.5-2B",
+                             "Ternary-Bonsai-2-2B"].contains(name), name)
+            XCTAssertEqual(Models.isSimple(name),
+                           name == "Ternary-Bonsai-1.7B", name)
+            XCTAssertEqual(Models.alwaysThinks(name), name == Models.inkling,
+                           name)
+            XCTAssertEqual(Models.blurb(name).hasPrefix("An earlier model"),
+                           !Models.shown.contains(name), name)
+        }
+        XCTAssertEqual(Models.blurb("gemma-4-E4B"),
+                       "Understands pictures, sound and video.")
+        XCTAssertEqual(Models.blurb("no-such-model"),
+                       "An earlier model, kept on this device.")
+        XCTAssertTrue(Models.judges("no-such-model"))
+    }
+
+    func testEachMemorySizeIsOfferedTheModelsOfItsTier() {
+        let b2 = "Ternary-Bonsai-2-2B", b4 = "Ternary-Bonsai-2-4B"
+        let b9 = "Ternary-Bonsai-2-9B", b27 = "Ternary-Bonsai-2.5-27B"
+        let e2 = "gemma-4-E2B", e4 = "gemma-4-E4B", g12 = "gemma-4-12B"
+        let q4 = "Qwen4-35B-A3B"
+        let phone: [Int: Set<String>] = [
+            3: [b2], 4: [e2, b2], 5: [e2], 6: [e2], 7: [e4, b4, b9],
+            8: [e4, b4, b9], 12: [e4, b4, b9],
+        ]
+        for (gb, want) in phone {
+            XCTAssertEqual(Models.band(gb: gb, phone: true), want,
+                           "an iPhone of \(gb) GB")
+        }
+        let mac: [Int: Set<String>] = [
+            4: [b2], 7: [b2], 8: [b2, b4, b9, e4],
+            9: [b2, b4, b9, e4, b27], 15: [b2, b4, b9, e4, b27],
+            16: [b2, b4, b9, e4, b27, g12],
+            23: [b2, b4, b9, e4, b27, g12],
+            24: [b2, b4, b9, e4, b27, g12, Models.inkling],
+            47: [b2, b4, b9, e4, b27, g12, Models.inkling],
+            48: [b2, b4, b9, e4, b27, g12, Models.inkling, q4],
+        ]
+        for (gb, want) in mac {
+            XCTAssertEqual(Models.band(gb: gb, phone: false), want,
+                           "a Mac of \(gb) GB")
+        }
+        XCTAssertEqual(Set(Models.known(phone: true)), [
+            e2, e4, "Qwen3.5-2B", "Qwen3.5-4B", "Ternary-Bonsai-1.7B", b2,
+            b4, b9])
+        XCTAssertEqual(Set(Models.known(phone: false)), [
+            "Qwen3.5-4B", "Qwen3.5-9B", "Qwen3.8-27B-IQ1_S",
+            "Qwen3.8-27B-IQ2_XXS", "Qwen3.8-27B-IQ3_XXS",
+            "Qwen3.8-27B-IQ4_XS", "Qwen3.8-27B-Q4_K_S",
+            "Ternary-Bonsai-27B", "Ternary-Bonsai-1.7B", b2, b4, b9,
+            "Ternary-Bonsai-2-27B", b27, Models.inkling, q4, e2, e4, g12])
+        XCTAssertEqual(Models.shown, [b27, b9, b4, b2, Models.inkling, q4,
+                                      g12, e4, e2])
+        XCTAssertEqual(Array(Models.known(phone: false).prefix(7)),
+                       [b27, b9, b4, b2, Models.inkling, q4, g12],
+                       "the shown models come first, the largest first")
+    }
+
     func testARetiredModelIsKeptOnDiskAndNeverOfferedAgain() {
         let retired = ["Qwen3.5-2B", "Qwen3.5-4B", "Qwen3.5-9B",
                        "Qwen3.8-27B-IQ1_S", "Ternary-Bonsai-2-27B",
@@ -76,7 +156,7 @@ final class ModelNamingTests: XCTestCase {
 
 }
 
-private final class Calls: @unchecked Sendable {
+final class Calls: @unchecked Sendable {
     private let lock = NSLock()
     private var n = 0
     var count: Int { lock.withLock { n } }
@@ -105,6 +185,77 @@ private final class Calls: @unchecked Sendable {
         XCTAssertEqual(second, 7, "a failed load stayed cached")
         let kept = await warmed.take { 9 }.value
         XCTAssertEqual(kept, 7, "a good load was not kept")
+    }
+
+}
+
+@MainActor final class MicOpeningTests: XCTestCase {
+
+    private func begin(_ opening: MicOpening, _ opens: Calls, _ gate: Calls,
+                       _ closes: Calls, _ opened: Calls) async {
+        opening.begin(allowed: { true }, open: {
+            opens.bump()
+            while gate.count == 0 { await Task.yield() }
+            return nil
+        }, close: { closes.bump() }, then: { outcome in
+            if outcome == .opened { opened.bump() }
+        })
+        let deadline = Date().addingTimeInterval(2)
+        while opens.count == 0 && Date() < deadline { await Task.yield() }
+    }
+
+    private func settle(_ opening: MicOpening) async {
+        let deadline = Date().addingTimeInterval(2)
+        while opening.pending && Date() < deadline { await Task.yield() }
+    }
+
+    func testASecondTapDuringTheOpenOpensOnce() async {
+        let opening = MicOpening()
+        let (opens, gate, closes, opened) = (Calls(), Calls(), Calls(),
+                                             Calls())
+        await begin(opening, opens, gate, closes, opened)
+        XCTAssertTrue(opening.pending, "the guard fell before the open ended")
+        await begin(opening, opens, gate, closes, opened)
+        gate.bump()
+        await settle(opening)
+        XCTAssertEqual(opens.count, 1, "a second tap opened a second duplex")
+        XCTAssertEqual(opened.count, 1)
+        XCTAssertEqual(closes.count, 0)
+    }
+
+    func testAWishWithdrawnDuringTheOpenClosesWhatOpened() async {
+        let opening = MicOpening()
+        let (opens, gate, closes, opened) = (Calls(), Calls(), Calls(),
+                                             Calls())
+        await begin(opening, opens, gate, closes, opened)
+        opening.withdraw()
+        XCTAssertTrue(opening.pending, "a tap can open beside this open")
+        await begin(opening, opens, gate, closes, opened)
+        gate.bump()
+        await settle(opening)
+        XCTAssertEqual(opens.count, 1)
+        XCTAssertEqual(closes.count, 1, "the withdrawn open stayed open")
+        XCTAssertEqual(opened.count, 0, "a withdrawn wish opened the mic")
+    }
+
+    func testAWishWithdrawnBeforeThePermissionNeverOpens() async {
+        let opening = MicOpening()
+        let (asked, gate, opens) = (Calls(), Calls(), Calls())
+        opening.begin(allowed: {
+            asked.bump()
+            while gate.count == 0 { await Task.yield() }
+            return true
+        }, open: {
+            opens.bump()
+            return nil
+        }, close: { }, then: { _ in })
+        let deadline = Date().addingTimeInterval(2)
+        while asked.count == 0 && Date() < deadline { await Task.yield() }
+        opening.withdraw()
+        gate.bump()
+        await settle(opening)
+        XCTAssertEqual(opens.count, 0, "a withdrawn wish opened the mic")
+        XCTAssertFalse(opening.pending)
     }
 
 }
@@ -279,194 +430,125 @@ final class AttachmentRefsTests: XCTestCase {
 
 }
 
-private final class TalkBackend: AgentBackend, @unchecked Sendable {
-    let eos: Int32 = -1
+private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
+    let eosId: Int32 = -1
+    var eosIds: Set<Int32> { [eosId] }
+    var bosToken: String { "" }
+    var vocabCount: Int { 256 }
+    var sampler: Sampler?
     private let lock = NSLock()
-    private var pos = 0
-    private var marked = 0
+    private var marks = ByteMarks()
+    private var holding = false
+    private var waiting = false
+    private let gate = DispatchSemaphore(value: 0)
+    private let parks: Bool
 
-    func encode(_ text: String) -> [Int32] {
-        text.utf8.map { byte in Int32(byte) }
-    }
+    init(parks: Bool = true) { self.parks = parks }
 
-    func tokenBytes(_ id: Int32) -> [UInt8] {
-        id >= 0 && id < 256 ? [UInt8(id)] : []
-    }
+    var held: Bool { lock.withLock { waiting } }
 
-    func text(_ ids: [Int32]) -> String {
-        String(decoding: ids.flatMap { id in tokenBytes(id) }, as: UTF8.self)
-    }
-
-    var position: Int { get async { lock.withLock { pos } } }
-
-    func reset() async { lock.withLock { pos = 0 } }
-
-    func useSampler(_ s: Sampler?) async {}
-
-    func extend(_ ids: [Int32]) async throws -> Int32 {
-        await Task.yield()
-        lock.withLock { pos += ids.count }
-        return 111
-    }
-
-    func decode(_ token: Int32) async throws -> Int32 {
-        await Task.yield()
-        lock.withLock { pos += 1 }
-        return token == 111 ? 107 : eos
-    }
-
-    func mark() async throws { lock.withLock { marked = pos } }
-
-    func rewind() async throws { lock.withLock { pos = marked } }
-
-    struct State: BackendState { let pos: Int; let mark: Int }
-
-    func saveState() async throws -> any BackendState {
-        lock.withLock { State(pos: pos, mark: marked) }
-    }
-
-    func loadState(_ state: any BackendState) async throws {
-        if let s = state as? State {
-            lock.withLock {
-                pos = s.pos
-                marked = s.mark
-            }
-        }
-    }
-
-    func attach(_ dir: URL) async throws {
-        throw EngineError.missingModel("talk")
-    }
-}
-
-private final class ParkBackend: AgentBackend, @unchecked Sendable {
-    let eos: Int32 = -1
-    private let lock = NSLock()
-    private var pos = 0
-    private var marked = 0
-    private var dir: URL?
-    private var hold = false
-    private var gate: CheckedContinuation<Void, Never>?
-
-    var held: Bool { lock.withLock { gate != nil } }
-
-    func holdNextResume() { lock.withLock { hold = true } }
+    func holdNextResume() { lock.withLock { holding = true } }
 
     func release() {
-        let waiting = lock.withLock {
-            let out = gate
-            gate = nil
+        let was = lock.withLock { () -> Bool in
+            let out = waiting
+            waiting = false
             return out
         }
-        waiting?.resume()
+        if was { gate.signal() }
     }
 
-    func encode(_ text: String) -> [Int32] {
+    func encode(_ text: String, addSpecial: Bool) -> [Int32] {
         text.utf8.map { byte in Int32(byte) }
     }
 
-    func tokenBytes(_ id: Int32) -> [UInt8] {
-        id >= 0 && id < 256 ? [UInt8(id)] : []
+    func decodeBytes(_ ids: [Int32]) -> [UInt8] {
+        ids.flatMap { id in id >= 0 && id < 256 ? [UInt8(id)] : [] }
     }
 
-    func text(_ ids: [Int32]) -> String {
-        String(decoding: ids.flatMap { id in tokenBytes(id) }, as: UTF8.self)
+    func decode(_ ids: [Int32]) -> String {
+        String(decoding: decodeBytes(ids), as: UTF8.self)
     }
 
-    var position: Int { get async { lock.withLock { pos } } }
+    var pos: Int { lock.withLock { marks.at } }
 
-    func reset() async { lock.withLock { pos = 0 } }
+    var position: Int { get async { pos } }
 
-    func useSampler(_ s: Sampler?) async {}
+    func reset() { lock.withLock { marks.at = 0 } }
 
-    func extend(_ ids: [Int32]) async throws -> Int32 {
-        await Task.yield()
-        lock.withLock { pos += ids.count }
+    func extend(_ ids: [Int32]) -> Int32 {
+        lock.withLock { marks.at += ids.count }
         return 111
     }
 
-    func decode(_ token: Int32) async throws -> Int32 {
-        await Task.yield()
-        lock.withLock { pos += 1 }
-        return token == 111 ? 107 : eos
+    func decode(_ token: Int32) -> Int32 {
+        lock.withLock { marks.at += 1 }
+        return token == 111 ? 107 : eosId
     }
 
-    func mark() async throws { lock.withLock { marked = pos } }
-
-    func rewind() async throws { lock.withLock { pos = marked } }
-
-    struct State: BackendState { let pos: Int; let mark: Int }
-
-    func saveState() async throws -> any BackendState {
-        lock.withLock { State(pos: pos, mark: marked) }
+    func bookmark() -> ByteMarks.Bookmark {
+        lock.withLock { marks.bookmark() }
     }
 
-    func loadState(_ state: any BackendState) async throws {
-        if let s = state as? State {
-            lock.withLock {
-                pos = s.pos
-                marked = s.mark
-            }
-        }
+    func retain(from position: Int) {
+        lock.withLock { marks.retain() }
     }
 
-    func attach(_ dir: URL) async throws {
-        try FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true)
-        lock.withLock { self.dir = dir }
+    func restore(_ b: ByteMarks.Bookmark) {
+        lock.withLock { marks.restore(b) }
     }
 
-    func detach() async { lock.withLock { dir = nil } }
+    private var slots = Slots<ByteMarks.Bookmark>()
 
-    func park(to dir: URL, meta: Data) async throws {
-        let from = lock.withLock { self.dir }
-        if let from {
-            try meta.write(to: from.appendingPathComponent("meta.json"))
-            if from.standardizedFileURL != dir.standardizedFileURL {
-                try? FileManager.default.removeItem(at: dir)
-                try FileManager.default.moveItem(at: from, to: dir)
-            }
-            lock.withLock { self.dir = nil }
-        }
+    func mark() -> Int {
+        let b = bookmark()
+        return lock.withLock { slots.put(b) }
     }
 
-    func resume(from dir: URL) async throws -> Data {
-        let waits = lock.withLock {
-            let out = hold
-            hold = false
+    func back(_ slot: Int) {
+        if let b = lock.withLock({ slots.get(slot) }) { restore(b) }
+    }
+
+    private func wait() {
+        let waits = lock.withLock { () -> Bool in
+            let out = holding
+            holding = false
+            waiting = out
             return out
         }
-        if waits {
-            await withCheckedContinuation {
-                (k: CheckedContinuation<Void, Never>) in
-                lock.withLock { gate = k }
-            }
-        }
-        let meta = try Data(contentsOf: dir.appendingPathComponent(
-            "meta.json"))
-        try await attach(dir)
-        return meta
+        if waits { gate.wait() }
     }
+
+    func attach(_ dir: URL) throws {
+        if parks {
+            wait()
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true)
+        } else {
+            throw EngineError.missingModel("talk")
+        }
+    }
+
+    func export(_ dir: URL) throws {
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+    }
+
+    func detach() {}
 }
 
 @MainActor final class ChatModelOrderTests: XCTestCase {
 
-    private let template = "{%- if messages[0].role == 'system' -%}"
-        + "<|im_start|>system\n{{ messages[0].content }}<|im_end|>\n"
-        + "{%- endif -%}"
-        + "{%- for m in messages -%}"
-        + "{%- if m.role != 'system' -%}"
-        + "<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
-        + "{%- endif -%}{%- endfor -%}"
-        + "{%- if add_generation_prompt -%}<|im_start|>assistant\n"
-        + "{%- endif -%}"
+    private let template = systemFirstTemplate()
 
-    private func talking(_ backend: any AgentBackend = TalkBackend())
+    private func talking(
+        _ backend: some Loom & Tokenizing = ParkBackend(parks: false))
         -> ChatModel {
         let model = ChatModel()
         model.session.modelName = "ui-order-test"
-        model.session.installBackend(backend, template: template,
-                                     vocabSize: 256, presets: .greedy)
+        model.session.installBackend(
+            Lane(engine: backend, tokenizer: backend), template: template,
+            vocabSize: 256, presets: .greedy)
         model.session.makeSession(model.sessionConfig()) { _ in }
         model.session.primeSession()
         return model
@@ -510,6 +592,22 @@ private final class ParkBackend: AgentBackend, @unchecked Sendable {
         XCTAssertFalse(model.canSend, "Send is live beside a turn")
         await settle(model)
         XCTAssertEqual(model.messages.count, 2)
+    }
+
+    func testOnlyTheFirstTypedTurnCarriesTheDate() async {
+        let model = talking()
+        await settle(model)
+        say(model, "hi")
+        await settle(model)
+        say(model, "again")
+        await settle(model)
+        let asked = model.messages.filter { m in m.fromUser }
+            .map { m in m.prompt }
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertTrue(asked.first?.hasPrefix("It is ") == true,
+                      "the first typed turn has no date: \(asked)")
+        XCTAssertFalse(asked.last?.contains("It is ") == true,
+                       "a later turn has the date: \(asked)")
     }
 
     func testAReadOnlyConversationTakesNoTurn() async {
@@ -580,6 +678,62 @@ private final class ParkBackend: AgentBackend, @unchecked Sendable {
         XCTAssertEqual(landed, [], "the open landed over the new chat")
     }
 
+    func testATurnAndAModelSwitchKeepTheHoldOfADownload() async {
+        let model = talking()
+        await settle(model)
+        let landed = Calls()
+        model.downloads.begin("ui-order-test", total: 1, fetch: { _ in
+            while landed.count == 0 {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }, discard: { }, onEnd: { name, failure, cancelled in
+            model.fetched(name, failure, cancelled)
+        })
+        say(model, "hi")
+        await settle(model)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(KeepAwake.held,
+                      "the end of a turn released the hold of a download")
+        model.downloading = false
+        XCTAssertTrue(KeepAwake.held,
+                      "a model switch released the hold of a download")
+        landed.bump()
+        let deadline = Date().addingTimeInterval(5)
+        while model.downloads.active && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(KeepAwake.held, "the hold outlived its reasons")
+    }
+
+    func testTheResumeAlertStartsNoSecondFetchOfADownload() async {
+        let model = ChatModel()
+        let name = Models.fallback
+        let landed = Calls()
+        model.downloads.begin(name, total: 1, fetch: { _ in
+            while landed.count == 0 {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }, discard: { }, onEnd: { _, _, _ in })
+        model.resumeAsk = name
+        model.downloadForResume()
+        XCTAssertNil(model.resumeAsk)
+        XCTAssertNil(model.downloadName,
+                     "the alert offered a fetch of a model on its way")
+        model.downloadName = name
+        model.confirmDownload()
+        XCTAssertFalse(model.downloading,
+                       "a second fetch began on the same part file")
+        model.abortFirst()
+        landed.bump()
+        let deadline = Date().addingTimeInterval(5)
+        while model.downloads.active && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(model.downloads.active)
+    }
+
     private static let said = String(
         repeating: "an exchange long enough to keep ", count: 8)
 
@@ -596,6 +750,15 @@ private final class ParkBackend: AgentBackend, @unchecked Sendable {
         await ConversationStore.shared.deleteForever(id)
     }
 
+    private func open(_ id: UUID, in model: ChatModel) async {
+        model.openConversation(id)
+        let deadline = Date().addingTimeInterval(5)
+        while model.currentConversationId != id && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await settle(model)
+    }
+
     func testAParkThatDoesNotResumeFallsBackToTheReplay() async throws {
         let model = talking()
         await settle(model)
@@ -609,19 +772,16 @@ private final class ParkBackend: AgentBackend, @unchecked Sendable {
             at: ChatModelOrderTests.parkDir(id),
             withIntermediateDirectories: true)
         XCTAssertTrue(model.session.hasParked(id))
-        model.openConversation(id)
-        let deadline = Date().addingTimeInterval(5)
-        while model.currentConversationId != id && Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        await settle(model)
+        await open(id, in: model)
         XCTAssertEqual(model.currentConversationId, id)
         XCTAssertFalse(model.readOnly, "a park that failed left the "
             + "conversation read only with no word: \(model.savedLabel)")
         await forget(id, model)
     }
 
-    func testAResumeTheUserLeftWritesNothingOnTheNewChat() async throws {
+    private func afterAPark(
+        _ body: (ParkBackend, ChatModel, UUID, Any?) async throws -> Void)
+        async throws {
         let defaults = UserDefaults.standard
         let resumable = defaults.object(forKey: "flag.resumable")
         let pp = defaults.object(forKey: "pp.ui-order-test")
@@ -640,21 +800,42 @@ private final class ParkBackend: AgentBackend, @unchecked Sendable {
         model.newChat()
         await settle(model)
         XCTAssertTrue(model.session.hasParked(id), "the chat did not park")
-        backend.holdNextResume()
-        model.openConversation(id)
-        let deadline = Date().addingTimeInterval(5)
-        while !backend.held && Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertTrue(backend.held, "the resume never started")
-        model.newChat()
-        backend.release()
-        await settle(model)
-        XCTAssertNil(model.currentConversationId)
-        XCTAssertNil(model.generatedTitle,
-                     "the left chat's title landed on the new chat")
-        XCTAssertEqual(model.statsLabel, "")
+        try await body(backend, model, id, pp)
         await forget(id, model)
+    }
+
+    func testAResumeTheUserLeftWritesNothingOnTheNewChat() async throws {
+        try await afterAPark { backend, model, id, _ in
+            backend.holdNextResume()
+            model.openConversation(id)
+            let deadline = Date().addingTimeInterval(5)
+            while !backend.held && Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(backend.held, "the resume never started")
+            model.newChat()
+            backend.release()
+            await settle(model)
+            XCTAssertNil(model.currentConversationId)
+            XCTAssertNil(model.generatedTitle,
+                         "the left chat's title landed on the new chat")
+            XCTAssertEqual(model.statsLabel, "")
+        }
+    }
+
+    func testAResumeOnAnEngineThatLostTheChatFallsBackToTheReplay()
+        async throws {
+        try await afterAPark { backend, model, id, pp in
+            UserDefaults.standard.set(pp, forKey: "pp.ui-order-test")
+            let fresh = await backend.position
+            await open(id, in: model)
+            XCTAssertEqual(model.currentConversationId, id)
+            XCTAssertFalse(model.readOnly)
+            let held = await backend.position
+            XCTAssertGreaterThanOrEqual(
+                held, fresh + ChatModelOrderTests.said.utf8.count,
+                "the chat reads as resumed and the engine holds a fresh chat")
+        }
     }
 
 }

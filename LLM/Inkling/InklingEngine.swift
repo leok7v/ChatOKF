@@ -68,6 +68,20 @@ public final class InklingEngine {
         slots = b.slots
     }
 
+    private var marks = Slots<Bookmark>()
+
+    public func mark() -> Int { marks.put(bookmark()) }
+
+    public func back(_ slot: Int) {
+        if let b = marks.get(slot) { restore(b) }
+    }
+
+    public func hold(_ kept: [Int]) { marks.keep(kept) }
+
+    public func restorable(_ slot: Int) -> Bool { marks.get(slot) != nil }
+
+    public func drop(_ slot: Int) { marks.drop(slot) }
+
     public func extend(_ ids: [Int32]) -> Int32 {
         stopSignal.clear()
         var hidden = [Float]()
@@ -76,24 +90,11 @@ public final class InklingEngine {
             hidden = forward(token: Int(ids[i]))
             i += 1
         }
-        return hidden.isEmpty ? 0 : pick(logits(hidden))
+        return hidden.isEmpty ? 0 : sampled(logits(hidden))
     }
 
     public func decode(_ token: Int32) -> Int32 {
-        pick(logits(forward(token: Int(token))))
-    }
-
-    func pick(_ logits: [Float]) -> Int32 {
-        var out: Int32
-        if sampler != nil {
-            var work = logits
-            let picked = sampler!.sample(&work)
-            sampler!.accept(picked)
-            out = picked
-        } else {
-            out = Int32(Vectors.argmax(logits))
-        }
-        return out
+        sampled(logits(forward(token: Int(token))))
     }
 
     static func linear(_ w: GGUFTensor, _ x: [Float]) -> [Float] {
@@ -415,6 +416,4 @@ public final class InklingEngine {
     }
 }
 
-extension InklingEngine.Bookmark: BackendState {}
-
-extension InklingEngine: TextEngine {}
+extension InklingEngine: Loom {}

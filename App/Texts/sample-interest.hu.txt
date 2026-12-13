@@ -1,0 +1,1 @@
+Egy megtakarítási számla 1000 dollárral indul, és évente 5% kamatot hoz, így az egyenlege minden évben 1,05-tel szorzódik. Számold ki a számológéppel az egyenleget 22 év után.

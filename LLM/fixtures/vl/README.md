@@ -5,7 +5,7 @@ sizes. Run via the app's [+] or a `chatokf <file.ggxf> "img:<img> <prompt>"`
 turn, which takes the model's own media encoder at `--image-budget`.
 
 The readings below are the baselines they were when taken: the Qwen3.5 and
-QwenPaw CoreML sets named in them are archived (okf/references/aneq-archive.md)
+QwenPaw CoreML sets named in them are archived (notes/references/aneq-archive.md)
 and the `--vl-*` commands went with them. Every image is now scaled to the
 token budget at its own aspect ratio on every model, so a re-run reads
 handwriting the forced 256x256 resize of that era destroyed.

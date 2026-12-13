@@ -21,7 +21,6 @@ public final class QwenMetalEngine {
 
     private var mtp: QwenMetalMTP?
     private var specN = 2
-    private var plainDecode = false
     private var bSpecPrev: MTLBuffer?
     private var specBatch: BatchScratch?
     private var specLogits: MTLBuffer?
@@ -31,17 +30,18 @@ public final class QwenMetalEngine {
     // accepting m tokens is recSlot += m and rejecting costs nothing.
     private var recSlots = 1
     private var recSlot = 0
-    private var specQueue: [Int32] = []
-    private var lookup: NgramLookup?
+    public var spool = Spool()
+    public var specTurn: SpecTurn { spool.headTurn }
+    public var lookTurn: SpecTurn { spool.lookTurn }
+    public var recovery: Recovery { .marksWhenHot }
+    public var fuses: Bool { mtp != nil && specAligned }
+    private var cycle = Cycle()
     private var lookBatch: BatchScratch?
     private var lookLogits: MTLBuffer?
     private var lookIds: MTLBuffer?
     private var lookPick: MTLBuffer?
-    private var lookStops: Set<Int32> = []
     private var shadows: [MTLBuffer] = []
     private var lookTail: LookTail?
-    private var history: [Int32] = []
-    private var historyBase = 0
     private var specAligned: Bool {
         mtp.map { d in d.end == pos } ?? false
     }
@@ -102,91 +102,56 @@ public final class QwenMetalEngine {
         }
     }
 
-    private var pools: [Int: MetalKVPool] {
+    var stores: [Int: MetalKVPool] {
         var out = kvPool
         if let d = mtp { out[-1] = d.pool }
         return out
     }
 
-    public func attach(_ dir: URL) throws {
-        var at = 0
-        var shift = 0
-        var slot = 0
-        var origin = 0
-        var lens: [Int: Int] = [:]
-        let header = dir.appendingPathComponent("state")
-        var whole = true
-        if let data = try? Data(contentsOf: header, options: .mappedIfSafe) {
-            let read: Void? = StateBytes.read(data) { r in
-                at = r.int()
-                shift = r.int()
-                slot = r.int()
-                for dict in [gdnConv, gdnRec] {
-                    let blocks = StateBytes.keyed(&r) { r in r.bytes() }
-                    for (il, b) in dict {
-                        let src = blocks[il]
-                        let fits = src?.count == b.length / recSlots
-                            || src?.count == b.length
-                        whole = whole && fits
-                        if let src, fits {
-                            _ = memcpy(b.contents(), src.baseAddress!,
-                                       src.count)
-                        }
-                    }
-                }
-                lens = StateBytes.keyed(&r) { r in r.int() }
-                origin = r.int()
-                if let prev = bSpecPrev {
-                    r.bytes(into: prev.contents(), count: prev.length)
-                } else {
-                    _ = r.bytes()
-                }
-            }
-            if read == nil || !whole {
-                at = 0; shift = 0; slot = 0; origin = 0; lens = [:]
-            }
+    public func attach(_ dir: URL) throws { try Park.attach(self, dir) }
+
+    func parkLoad(_ r: inout StateBytes.Reader) -> ParkRows? {
+        let at = r.int()
+        let shift = r.int()
+        let slot = r.int()
+        let whole = PagedStore.readSlots(&r, [gdnConv, gdnRec],
+                                         slots: recSlots)
+        let rows = PagedStore.readLens(&r)
+        let origin = r.int()
+        if let prev = bSpecPrev {
+            r.bytes(into: prev.contents(), count: prev.length)
+        } else {
+            _ = r.bytes()
         }
+        return whole
+            ? ParkRows(pos: at, rows: rows, marks: [shift, slot, origin])
+            : nil
+    }
+
+    func adopt(_ parked: ParkRows?) {
+        let marks = parked?.marks ?? [0, 0, 0]
+        let at = parked?.pos ?? 0
         if at == 0 { reset() }
-        for (il, pool) in pools {
-            try pool.attach(dir.appendingPathComponent("pool.\(il)"),
-                            len: lens[il] ?? 0)
-        }
-        mtp?.adopt(origin: origin)
+        mtp?.adopt(origin: marks[2])
         stopSignal.clear()
-        specQueue.removeAll()
+        spool.queue = []
         pos = at
-        ropeShift = shift
-        recSlot = slot
+        ropeShift = marks[0]
+        recSlot = marks[1]
         forget()
     }
 
-    public func export(_ dir: URL) throws {
-        try FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true)
-        for (il, pool) in pools {
-            pool.export(dir.appendingPathComponent("pool.\(il)"))
-        }
-        try header().write(to: dir.appendingPathComponent("state"),
-                           options: .atomic)
-    }
+    public func export(_ dir: URL) throws { try Park.export(self, dir) }
 
-    private func header() -> Data {
+    func parkHeader() -> Data {
         var out = Data()
         StateBytes.putHeader(&out)
         StateBytes.putInt(&out, pos)
         StateBytes.putInt(&out, ropeShift)
         StateBytes.putInt(&out, 0)
-        for dict in [gdnConv, gdnRec] {
-            StateBytes.putKeyed(&out, dict) { out, _, b in
-                let per = b.length / recSlots
-                StateBytes.putRaw(&out, b.contents() + recSlot * per, per)
-            }
-        }
-        var lens: [Int: Int] = [:]
-        for (il, pool) in pools { lens[il] = pool.len }
-        StateBytes.putKeyed(&out, lens) { out, _, len in
-            StateBytes.putInt(&out, len)
-        }
+        PagedStore.putSlots(&out, [gdnConv, gdnRec], slot: recSlot,
+                            slots: recSlots)
+        PagedStore.putLens(&out, stores)
         StateBytes.putInt(&out, mtp?.origin ?? 0)
         if let prev = bSpecPrev {
             StateBytes.putRaw(&out, prev.contents(), prev.length)
@@ -196,23 +161,18 @@ public final class QwenMetalEngine {
         return out
     }
 
-    public func flush(_ dir: URL) throws {
-        for (_, pool) in pools { pool.writeBack() }
-        try header().write(to: dir.appendingPathComponent("state"),
-                           options: .atomic)
-    }
+    public func flush(_ dir: URL) throws { try Park.flush(self, dir) }
 
-    public func detach() {
-        for (_, pool) in pools { pool.detach() }
-        reset()
-    }
+    public func detach() { Park.detach(self) }
+
+    func detached() { reset() }
 
     public var stateBytes: Int {
         let fixed = (Array(gdnConv.values) + Array(gdnRec.values))
             .reduce(0) { sum, b in
             sum + b.length
         }
-        return pools.values.reduce(fixed) { sum, pool in sum + pool.liveBytes }
+        return fixed + PagedStore.bytes(stores)
     }
 
     public func reset() {
@@ -223,19 +183,14 @@ public final class QwenMetalEngine {
         for (_, b) in gdnRec { memset(b.contents(), 0, b.length) }
         for (_, p) in kvPool { p.truncate(to: 0) }
         recSlot = 0
-        specQueue.removeAll()
+        spool.queue = []
         lookTail = nil
         mtp?.reset()
         if let prev = bSpecPrev { memset(prev.contents(), 0, prev.length) }
         forget()
-        lookup?.reset()
     }
 
-    private func forget() {
-        history.removeAll()
-        historyBase = pos
-        lookup?.rebase(keeping: 0)
-    }
+    private func forget() { Lookup.clear(&spool.look, at: pos) }
 
     private func foldRing() {
         if recSlot != 0 {
@@ -246,18 +201,6 @@ public final class QwenMetalEngine {
                 }
             }
             recSlot = 0
-        }
-    }
-
-    private func noteFed<S: Sequence>(_ tokens: S, at p: Int)
-        where S.Element == Int32 {
-        if lookup != nil {
-            if historyBase + history.count != p {
-                history.removeAll()
-                lookup?.rebase(keeping: 0)
-            }
-            if history.isEmpty { historyBase = p }
-            history.append(contentsOf: tokens)
         }
     }
 
@@ -367,39 +310,82 @@ public final class QwenMetalEngine {
 
     private var gpuFault = false
 
-    public func extend(_ ids: [Int32]) -> Int32 {
-        // A prior turn's Stop must not kill this one.
-        stopSignal.clear()
-        specQueue.removeAll()
+    private struct Plan {
+        var single = true
+        var vision = false
+        var cap = 0
+        var b: BatchScratch?
+        var seed: QwenMTPSeedScratch?
+        var ids: MTLBuffer?
+        var pos3: MTLBuffer?
+        var soft: SoftPlan?
+    }
+
+    private var plan = Plan()
+    private var forced: Int?
+
+    public var span: Int { forced ?? defaultChunk }
+    public var least: Int { 8 }
+
+    public func resume() { stopSignal.clear() }
+
+    public func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
         lookTail = nil
         gpuFault = false
-        let before = pos
-        let out = ids.count > 1 ? prefillBatch(ids) : prefillOne(ids)
-        if gpuFault { stopSignal.raise() }
-        noteFed(ids.prefix(max(0, pos - before)), at: before)
-        return out
+        plan = Plan()
+        plan.single = ids.count <= 1 && soft.isEmpty
+        plan.vision = !soft.isEmpty
+        if !plan.single {
+            foldRing()
+            let c = cfg
+            let wide = plan.vision ? QwenMetalEngine.prefillChunk
+                                   : GPUGate.shared.chunkCap(span)
+            plan.cap = min(wide, ids.count)
+            plan.b = BatchScratch(ctx: ctx, cfg: c, N: plan.cap)
+            plan.seed = mtp.map { _ in
+                QwenMTPSeedScratch(ctx: ctx, cfg: c, N: plan.cap)
+            }
+            plan.ids = ctx.device.makeBuffer(length: plan.cap * 4,
+                                             options: .storageModeShared)!
+        }
+        if plan.vision { place(ids, soft) }
+        return true
+    }
+
+    public func close(_ laid: ArraySlice<Int32>, at position: Int) {
+        if plan.vision { forget() }
+        plan = Plan()
+    }
+
+    public func read() -> [Float]? {
+        gpuFault ? nil : Array(bLogits.f32(cfg.nVocab))
+    }
+
+    public func lay(_ ids: [Int32], at i: Int, most: Int,
+                    row: (Int, Int32) -> [Float]?) -> Int {
+        gpuFault = false
+        var placed = 0
+        if plan.single {
+            _ = forwardLogits(token: Int(ids[i]), pos: pos, seed: true)
+            placed = 1
+        } else if plan.vision {
+            placed = min(most, plan.cap, ids.count - i)
+            visionChunk(plan.b!, plan.seed, plan.pos3!, ids, plan.soft!,
+                        from: i, N: placed)
+        } else {
+            let wide = min(most, plan.cap)
+            placed = min(forced == nil ? timedChunk(wide) : wide,
+                         ids.count - i)
+            textChunk(ids, from: i, N: placed)
+        }
+        if !gpuFault && !plan.vision { pos += placed }
+        return gpuFault ? 0 : placed
     }
 
     private var defaultChunk: Int {
         ctx.matrixUnits
             ? QwenMetalEngine.prefillChunk
             : min(QwenMetalEngine.prefillChunk, MetalEnc.narrowMax)
-    }
-
-    private func prefillOne(_ ids: [Int32]) -> Int32 {
-        var out: Int32 = 0
-        var i = 0
-        while i < ids.count && !stopSignal.raisedNow && !gpuFault {
-            if i == ids.count - 1 {
-                out = pick(forwardLogits(token: Int(ids[i]), pos: pos,
-                                         seed: true))
-            } else {
-                forward(token: Int(ids[i]), pos: pos, seed: true)
-            }
-            pos += 1
-            i += 1
-        }
-        return out
     }
 
     public func chunkCost(_ ids: [Int32], from first: Int,
@@ -456,54 +442,20 @@ public final class QwenMetalEngine {
         return out
     }
 
-    // A grammar mask cannot advance mid-cycle, so it stays on plain decode.
-    public func setSpeculation(_ on: Bool) {
-        plainDecode = !on
+    public func admit(_ rows: Int) -> Bool {
+        gpuFault = false
+        return true
     }
 
-    public func decode(_ token: Int32) -> Int32 {
-        var out: Int32 = 0
-        var attempt = 0
-        var done = false
-        while !done {
-            let mark = GPUGate.shared.hot && specQueue.isEmpty
-                ? bookmark() : nil
-            gpuFault = false
-            out = decodeOnce(token)
-            done = !gpuFault || mark == nil || attempt >= GPUGate.retries
-            if !done {
-                restore(mark!)
-                GPUGate.shared.backoff(attempt)
-                attempt += 1
-            }
-        }
-        if gpuFault { stopSignal.raise() }
-        return out
-    }
-
-    private func decodeOnce(_ token: Int32) -> Int32 {
-        let ready = mtp != nil && !plainDecode && sampler?.logitMask == nil
-        let drafts = specQueue.isEmpty ? lookupDraft(token) : []
-        let p0 = pos
-        var out: Int32
-        if !specQueue.isEmpty {
-            out = specQueue.removeFirst()
-        } else if !drafts.isEmpty {
-            specQueue = lookupCycle(token, drafts)
-            out = specQueue.removeFirst()
-        } else if ready && specAligned {
-            specQueue = specDecode(token)
-            out = specQueue.removeFirst()
-        } else if ready {
-            out = specPrime(token)
-            noteFed([token], at: p0)
+    public func single(_ token: Int32) -> [Float]? {
+        let out = forwardLogits(token: Int(token), pos: pos,
+                                seed: mtp != nil && spool.drafting)
+        if gpuFault {
+            for (_, p) in kvPool { p.truncate(to: pos) }
         } else {
-            out = pick(forwardLogits(token: Int(token), pos: pos,
-                                     seed: mtp != nil && !plainDecode))
             pos += 1
-            noteFed([token], at: p0)
         }
-        return out
+        return gpuFault ? nil : out
     }
 
     // The drafter loaded but UNUSED: a baseline MTP cannot quietly become.
@@ -512,8 +464,6 @@ public final class QwenMetalEngine {
         pos += 1
         return out
     }
-
-    public var queued: Int { max(specQueue.count - 1, 0) }
 
     private func keepPrev(_ hidden: MTLBuffer, row: Int) {
         if let prev = bSpecPrev {
@@ -544,71 +494,38 @@ public final class QwenMetalEngine {
         }
     }
 
-    func prefillBatch(_ ids: [Int32], chunk c0: Int? = nil) -> Int32 {
-        foldRing()
-        let wanted = GPUGate.shared.chunkCap(c0 ?? defaultChunk)
-        let c = cfg
-        var out: Int32 = 0
-        // One scratch set sized to the largest chunk; each chunk is its own
-        // waited command buffer, so there is no cross-chunk hazard.
-        let capN = min(wanted, ids.count)
-        let b = BatchScratch(ctx: ctx, cfg: c, N: capN)
-        let seed = mtp.map { _ in
-            QwenMTPSeedScratch(ctx: ctx, cfg: c, N: capN)
-        }
-        let idsBuf = ctx.device.makeBuffer(length: capN * 4,
-                                           options: .storageModeShared)!
-        var ceiling = capN
-        var i = 0
-        while i < ids.count && !stopSignal.raisedNow && !gpuFault {
-            let mark = bookmark()
-            var placed = 0
-            var attempt = 0
-            var chunk = c0 == nil ? timedChunk(ceiling) : ceiling
-            while placed == 0 && attempt <= GPUGate.retries
-                  && !stopSignal.raisedNow {
-                if attempt > 0 {
-                    restore(mark)
-                    GPUGate.shared.backoff(attempt - 1)
-                    chunk = max(8, chunk / 4)
-                    ceiling = chunk
-                    gpuFault = false
-                }
-                let end = min(i + chunk, ids.count)
-                let N = end - i
-                let basePos = pos
-                idsBuf.contents().withMemoryRebound(to: Int32.self,
-                                                    capacity: N) { p in
-                    for k in 0..<N { p[k] = ids[i + k] }
-                }
-                let cb = ctx.queue.makeCommandBuffer()!
-                let e = cb.makeComputeCommandEncoder(
-                    dispatchType: .concurrent)!
-                let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
-                f.embedBatch(ids: idsBuf, weightOff: off(model.tokEmbd),
-                             out: b.x, nEmbd: c.nEmbd, N: N,
-                             type: model.tokEmbd.type)
-                gathered(f, x: b.x, rows: N)
-                encodeDrafterInput(f, x: b.x, N: N, seed)
-                _ = encodeChunk(f, b, N: N, basePos: basePos, pos3: nil)
-                encodeDrafterSeed(f, hidden: b.normed, N: N, basePos: basePos,
-                                  seed)
-                e.endEncoding()
-                commitTimed(cb, "prefillBatch")
-                if !gpuFault {
-                    learn(cb, tokens: N)
-                    pos += N
-                    keepPrev(b.normed, row: N - 1)
-                    if end == ids.count {
-                        out = pick(Array(bLogits.f32(c.nVocab)))
-                    }
-                    placed = N
-                }
-                attempt += 1
-            }
-            i += placed
-        }
+    func prefillBatch(_ ids: [Int32], chunk: Int) -> Int32 {
+        forced = chunk
+        let out = Feed.run(self, ids, soft: []) { _ in nil }
+        forced = nil
         return out
+    }
+
+    private func textChunk(_ ids: [Int32], from i: Int, N: Int) {
+        let c = cfg
+        let b = plan.b!
+        let basePos = pos
+        plan.ids!.contents().withMemoryRebound(to: Int32.self,
+                                               capacity: N) { p in
+            for k in 0..<N { p[k] = ids[i + k] }
+        }
+        let cb = ctx.queue.makeCommandBuffer()!
+        let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
+        let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
+        f.embedBatch(ids: plan.ids!, weightOff: off(model.tokEmbd),
+                     out: b.x, nEmbd: c.nEmbd, N: N,
+                     type: model.tokEmbd.type)
+        gathered(f, x: b.x, rows: N)
+        encodeDrafterInput(f, x: b.x, N: N, plan.seed)
+        _ = encodeChunk(f, b, N: N, basePos: basePos, pos3: nil)
+        encodeDrafterSeed(f, hidden: b.normed, N: N, basePos: basePos,
+                          plan.seed)
+        e.endEncoding()
+        commitTimed(cb, "prefillBatch")
+        if !gpuFault {
+            learn(cb, tokens: N)
+            keepPrev(b.normed, row: N - 1)
+        }
     }
 
     private func encodeChunk(_ f: MetalEnc, _ b: BatchScratch, N: Int,
@@ -663,78 +580,39 @@ public final class QwenMetalEngine {
         return fed
     }
 
-    // The <|image_pad|> rows are replaced CPU-side, so no splice kernel exists.
-    public func extendVision(_ ids: [Int32], feats: [[Float]],
-                             spans: [(start: Int, gh: Int, gw: Int)])
-        -> Int32 {
-        stopSignal.clear()
-        foldRing()
-        let c = cfg
-        let base = pos
-        let plan = VisionPositions.visionPositionsMulti(
-            ids.count, spans, startScalar: base + ropeShift)
-        ropeShift = plan.next - (base + ids.count)
-        let chunk = QwenMetalEngine.prefillChunk
-        let capN = min(chunk, ids.count)
-        let b = BatchScratch(ctx: ctx, cfg: c, N: capN)
-        let seed = mtp.map { _ in
-            QwenMTPSeedScratch(ctx: ctx, cfg: c, N: capN)
-        }
-        let pos3Buf = ctx.device.makeBuffer(length: capN * 3 * 4,
-                                            options: .storageModeShared)!
-        var width = GPUGate.shared.chunkCap(chunk)
-        var out: Int32 = 0
-        var i = 0
-        while i < ids.count && !stopSignal.raisedNow && !gpuFault {
-            let mark = bookmark()
-            var placed = 0
-            var attempt = 0
-            while placed == 0 && attempt <= GPUGate.retries
-                  && !stopSignal.raisedNow {
-                if attempt > 0 {
-                    restore(mark)
-                    GPUGate.shared.backoff(attempt - 1)
-                    width = max(8, width / 4)
-                    gpuFault = false
-                }
-                let N = min(width, ids.count - i)
-                visionChunk(b, seed, pos3Buf, ids, feats, spans, plan.pos,
-                            from: i, N: N)
-                if !gpuFault {
-                    if i + N == ids.count {
-                        out = pick(Array(bLogits.f32(c.nVocab)))
-                    }
-                    placed = N
-                }
-                attempt += 1
-            }
-            i += placed
-        }
-        if gpuFault { stopSignal.raise() }
-        forget()
-        return out
+    public var visionMerge: Int?
+
+    public var softTokens: Bool { visionMerge != nil && batched }
+
+    public func extend(_ ids: [Int32], softAt: (Int32) -> [Float]?) -> Int32 {
+        precondition(false, "a Qwen soft row needs the grid of its span")
+        return extend(ids)
+    }
+
+    public func extend(_ ids: [Int32], soft: [SoftSpan]) -> Int32 {
+        Feed.run(self, ids, soft: soft) { _ in nil }
+    }
+
+    private func place(_ ids: [Int32], _ soft: [SoftSpan]) {
+        let made = SoftPlan(ids, soft, merge: visionMerge ?? 1, base: pos,
+                            shift: ropeShift)
+        plan.soft = made
+        ropeShift = made.shift
+        plan.pos3 = ctx.device.makeBuffer(length: plan.cap * 3 * 4,
+                                          options: .storageModeShared)!
     }
 
     private func visionChunk(_ b: BatchScratch, _ seed: QwenMTPSeedScratch?,
                              _ pos3Buf: MTLBuffer, _ ids: [Int32],
-                             _ feats: [[Float]],
-                             _ spans: [(start: Int, gh: Int, gw: Int)],
-                             _ plan: [(Int32, Int32, Int32)],
-                             from i: Int, N: Int) {
+                             _ plan: SoftPlan, from i: Int, N: Int) {
         let c = cfg
         let basePos = pos
         let xp = b.x.contents().assumingMemoryBound(to: Float.self)
         for k in 0..<N {
             let g = i + k
-            var img = -1
-            for (j, s) in spans.enumerated()
-            where g >= s.start
-                && g < s.start + feats[j].count / c.nEmbd { img = j }
-            if img >= 0 {
-                feats[img].withUnsafeBufferPointer { fp in
-                    _ = memcpy(xp + k * c.nEmbd,
-                               fp.baseAddress!
-                                   + (g - spans[img].start) * c.nEmbd,
+            if let row = plan.feature(g, width: c.nEmbd) {
+                row.withUnsafeBufferPointer { fp in
+                    _ = memcpy(xp + k * c.nEmbd, fp.baseAddress!,
                                c.nEmbd * 4)
                 }
             } else {
@@ -751,7 +629,7 @@ public final class QwenMetalEngine {
         }
         let pp = pos3Buf.contents().assumingMemoryBound(to: Int32.self)
         for k in 0..<N {
-            let p = plan[i + k]
+            let p = plan.places[i + k]
             pp[k * 3] = p.0
             pp[k * 3 + 1] = p.1
             pp[k * 3 + 2] = p.2
@@ -922,7 +800,15 @@ public final class QwenMetalEngine {
         f.kvAppendBatch(kCurN: b.k1, vCurN: b.v1, kAddr: pool.kAddr,
                         vAddr: pool.vAddr, pages: pool.residentPages,
                         kvDim: kvDim, basePos: basePos, P: pool.P, N: N)
-        if QwenMetalEngine.runs("attn") {
+        let narrow = N <= MetalEnc.narrowMax
+        if narrow && QwenMetalEngine.runs("attn") {
+            f.attnRows(qN: b.q, kAddr: pool.kAddr, vAddr: pool.vAddr,
+                       pages: pool.residentPages, gateN: b.gate,
+                       outN: b.attnOut, hd: c.headDim, nH: c.nHead,
+                       nKV: c.nHeadKV, kvDim: kvDim, P: pool.P,
+                       scale: 1 / Float(c.headDim).squareRoot(),
+                       basePos: basePos, N: N, gated: c.dense ? 0 : 1)
+        } else if QwenMetalEngine.runs("attn") {
             f.attnBatch(qN: b.q, kAddr: pool.kAddr, vAddr: pool.vAddr,
                         pages: pool.residentPages, gateN: b.gate,
                         outN: b.attnOut, hd: c.headDim, nH: c.nHead,
@@ -964,7 +850,7 @@ public final class QwenMetalEngine {
         pos = b.pos
         ropeShift = b.ropeShift
         recSlot = b.recSlot
-        specQueue.removeAll()
+        spool.queue = []
         lookTail = nil
         for (il, a) in b.conv { copyIn(a, gdnConv[il]!) }
         for (il, a) in b.rec { copyIn(a, gdnRec[il]!) }
@@ -983,16 +869,33 @@ public final class QwenMetalEngine {
                 memset(prev.contents(), 0, prev.length)
             }
         }
-        if b.pos < historyBase {
-            forget()
-        } else if b.pos - historyBase < history.count {
-            history.removeLast(history.count - (b.pos - historyBase))
-            lookup?.rebase(keeping: history.count)
+        Lookup.rewind(&spool.look, to: b.pos)
+    }
+
+    private var slots = Slots<Bookmark>()
+
+    public func mark() -> Int { slots.put(bookmark()) }
+
+    public func back(_ slot: Int) {
+        if let b = slots.get(slot) { restore(b) }
+    }
+
+    public func hold(_ kept: [Int]) { slots.keep(kept) }
+
+    public func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
+
+    public func drop(_ slot: Int) { slots.drop(slot) }
+
+    public func shifted(_ slot: Int, keep: Int, count: Int) -> Bool {
+        let moved = slots.get(slot).flatMap { b in
+            shifted(b, keep: keep, count: count)
         }
+        if let moved { slots.set(slot, moved) }
+        return moved != nil
     }
 
     public func shift(keep: Int, count: Int) -> Bool {
-        let fits = ropeShift == 0 && specQueue.isEmpty && count > 0
+        let fits = ropeShift == 0 && spool.queue.isEmpty && count > 0
             && keep >= 0 && keep + count <= pos
         return fits && moveRows(keep: keep, count: count)
     }
@@ -1059,19 +962,8 @@ public final class QwenMetalEngine {
         return out
     }
 
-    func pick(_ logits: [Float]) -> Int32 {
-        var out: Int32 = 0
-        if gpuFault {
-            out = 0
-        } else if sampler != nil {
-            var work = logits
-            let picked = sampler!.sample(&work)
-            sampler!.accept(picked)
-            out = picked
-        } else {
-            out = Int32(Vectors.argmax(logits))
-        }
-        return out
+    public func pick(_ logits: [Float]) -> Int32 {
+        gpuFault ? 0 : sampled(logits)
     }
 
     // Debug knob: cap the layer count to bisect a GPU hang (0 = embed + norm).
@@ -1266,16 +1158,9 @@ public final class QwenMetalEngine {
     }
 
     private func commitTimed(_ cb: MTLCommandBuffer, _ tag: String) {
-        let t0 = Date()
-        let ok = GPUGate.shared.submit(cb, tag)
-        ctx.clock.add(cb)
-        for (_, pool) in pools { pool.touch() }
-        if !ok { gpuFault = true }
-        if QwenMetalEngine.timing {
-            let wall = Date().timeIntervalSince(t0) * 1000
-            let gpu = (cb.gpuEndTime - cb.gpuStartTime) * 1000
-            FileHandle.standardError.write(Data(
-                "\(tag) gpu=\(Int(gpu))ms wall=\(Int(wall))ms\n".utf8))
+        if !GPUGate.shared.submit(cb, tag, ctx, touching: stores,
+                                  timing: QwenMetalEngine.timing) {
+            gpuFault = true
         }
     }
 
@@ -1373,30 +1258,10 @@ public final class QwenMetalEngine {
         f.gemv(L.wo!, x: bAttnOut, out: bContrib, off: off(L.wo!))
     }
 
-    public private(set) var specCycles = 0
-    public private(set) var specCommitted = 0
-    public private(set) var specDrafted = 0
-    public private(set) var specAccepted = 0
-
     public var mtpReady: Bool { mtp != nil }
 
     public func drainGPUSeconds() -> Double { ctx.clock.drain() }
     public var gpuSeconds: Double { ctx.clock.elapsed }
-
-    public func drainSpecTurn() -> SpecTurn? {
-        var out: SpecTurn? = nil
-        if specCycles > 0 {
-            out = SpecTurn(cycles: specCycles,
-                                  committed: specCommitted,
-                                  drafted: specDrafted,
-                                  accepted: specAccepted)
-        }
-        specCycles = 0
-        specCommitted = 0
-        specDrafted = 0
-        specAccepted = 0
-        return out
-    }
 
     // The ring is (drafts + 2) copies of every recurrent state, so the check
     // is against THIS machine: a phone declines what a Mac takes.
@@ -1454,32 +1319,24 @@ public final class QwenMetalEngine {
         return Double(ringBytes(drafts)) < have * QwenMetalEngine.ringShare
     }
 
-    public func specPrime(_ token: Int32) -> Int32 {
-        let out = pick(forwardLogits(token: Int(token), pos: pos, seed: true))
-        pos += 1
-        return out
+    private struct Cycle {
+        var p0 = 0
+        var fed: [Int32] = []
+        var fused = false
+        var slot0 = 0
+        var mtpBase = 0
     }
 
-    public func specDecode(_ token: Int32) -> [Int32] {
-        var out: [Int32] = []
-        if let d = mtp, let prev = bSpecPrev,
-           let b = specBatch, let lg = specLogits, let idsBuf = specIds {
-            out = specCycleOne(d, prev, b, lg, idsBuf, token)
-        } else {
-            out = [specPrime(token)]
-        }
-        return out
-    }
-
-    private func specCycleOne(_ d: QwenMetalMTP, _ prev: MTLBuffer,
-                              _ b: BatchScratch, _ lg: MTLBuffer,
-                              _ idsBuf: MTLBuffer,
-                              _ token: Int32) -> [Int32] {
+    private func fused(_ token: Int32) {
         let c = cfg
+        let d = mtp!
+        let b = specBatch!
+        let idsBuf = specIds!
         let p0 = pos
-        let mtpBase = d.cached
         let width = specN + 1
         let four = MemoryLayout<Int32>.stride
+        cycle = Cycle(p0: p0, fed: [], fused: true, slot0: recSlot,
+                      mtpBase: d.cached)
         fillIds(idsBuf, [token] + [Int32](repeating: 0, count: specN))
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
@@ -1487,7 +1344,7 @@ public final class QwenMetalEngine {
         var i = 0
         while i < specN {
             d.encodeStep(f, token: Int(token),
-                         hidden: i == 0 ? prev : d.bHidden,
+                         hidden: i == 0 ? bSpecPrev! : d.bHidden,
                          hiddenOffBytes: 0, ropePos: p0 + i, head: true,
                          tokenAt: i == 0 ? nil : (idsBuf, i * four))
             f.argmaxRows(x: d.bLogits, out: idsBuf, n: c.nVocab, rows: 1,
@@ -1501,53 +1358,66 @@ public final class QwenMetalEngine {
                                head: false,
                                ring: StateRing(slot0: recSlot, slots: recSlots))
         let rot = input(f, last, model.output, into: b.rot, rows: width)
-        f.gemm(model.output, X: rot, out: lg, off: off(model.output),
-               N: width)
-        f.argmaxRows(x: lg, out: specPick!, n: c.nVocab, rows: width)
+        f.gemm(model.output, X: rot, out: specLogits!,
+               off: off(model.output), N: width)
+        f.argmaxRows(x: specLogits!, out: specPick!, n: c.nVocab,
+                     rows: width)
         e.endEncoding()
         commitTimed(cb, "spec.fused")
         let ip = idsBuf.contents().assumingMemoryBound(to: Int32.self)
-        let fed = (0..<width).map { k in ip[k] }
-        return finishCycle(d, prev, b, lg, fed, Array(fed.dropFirst()),
-                           at: p0, from: mtpBase)
+        cycle.fed = (0..<width).map { k in ip[k] }
     }
 
-    private func finishCycle(_ d: QwenMetalMTP, _ prev: MTLBuffer,
-                             _ b: BatchScratch, _ lg: MTLBuffer,
-                             _ fed: [Int32], _ drafts: [Int32], at p0: Int,
-                             from mtpBase: Int) -> [Int32] {
-        let width = fed.count
-        let (accepted, bonus) = acceptScan(lg, specPick!, drafts)
-        let m = accepted + 1
-        recSlot = (recSlot + m) % recSlots
-        if m < width {
-            for (_, p) in kvPool { p.truncate(to: p0 + m) }
+    public func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
+        if drafts.isEmpty {
+            fused(token)
+        } else {
+            looked(token, drafts)
         }
-        pos = p0 + m
-        noteFed(fed.prefix(m), at: p0)
-        maintainMTP(d, prev, b, fed, from: mtpBase, at: p0, count: m)
-        keepPrev(b.normed, row: m - 1)
-        specCycles += 1
-        specCommitted += m
-        specDrafted += drafts.count
-        specAccepted += accepted
-        var out = Array(drafts.prefix(accepted))
-        out.append(bonus)
-        return out
+        if gpuFault {
+            for (_, p) in kvPool { p.truncate(to: cycle.p0) }
+        }
+        return gpuFault ? nil : Array(cycle.fed.dropFirst())
     }
 
-    private func acceptScan(_ logits: MTLBuffer, _ picks: MTLBuffer,
-                            _ drafts: [Int32])
-        -> (accepted: Int, bonus: Int32) {
-        let lp = logits.contents().assumingMemoryBound(to: Float.self)
+    public func picked(_ k: Int) -> Int32 {
+        let lg = cycle.fused ? specLogits! : lookLogits!
+        let picks = cycle.fused ? specPick! : lookPick!
+        let lp = lg.contents().assumingMemoryBound(to: Float.self)
         let gp = picks.contents().assumingMemoryBound(to: Int32.self)
-        var accepted = 0
-        var row = pickRow(lp, gpu: gp[0])
-        while accepted < drafts.count && row == drafts[accepted] {
-            accepted += 1
-            row = pickRow(lp + accepted * cfg.nVocab, gpu: gp[accepted])
+        return pickRow(lp + k * cfg.nVocab, gpu: gp[k])
+    }
+
+    public func keep(_ m: Int) {
+        let p0 = cycle.p0
+        let fed = cycle.fed
+        let width = fed.count
+        if cycle.fused {
+            recSlot = (recSlot + m) % recSlots
+            if m < width {
+                for (_, p) in kvPool { p.truncate(to: p0 + m) }
+            }
+            pos = p0 + m
+            maintainMTP(mtp!, bSpecPrev!, specBatch!, fed,
+                        from: cycle.mtpBase, at: p0, count: m)
+            keepPrev(specBatch!.normed, row: m - 1)
+            lookTail = LookTail(p0: p0, fed: Array(fed.prefix(m)),
+                                slot: cycle.slot0, fused: true)
+        } else {
+            if m < width {
+                rollBack(Array(fed.prefix(m)), at: p0, slot: cycle.slot0)
+            } else {
+                recSlot = (recSlot + width) % recSlots
+                pos = p0 + width
+            }
+            if let d = mtp, let prev = bSpecPrev {
+                redraft(d, prev, lookBatch!, fed, from: cycle.mtpBase,
+                        at: p0, count: m)
+            }
+            keepPrev(lookBatch!.normed, row: m - 1)
+            lookTail = LookTail(p0: p0, fed: Array(fed.prefix(m)),
+                                slot: cycle.slot0, fused: false)
         }
-        return (accepted, row)
     }
 
     // Rebuilds the drafter's KV over the committed tokens from the BASE
@@ -1572,18 +1442,13 @@ public final class QwenMetalEngine {
         }
     }
 
-    public private(set) var lookCycles = 0
-    public private(set) var lookCommitted = 0
-    public private(set) var lookDrafted = 0
-    public private(set) var lookAccepted = 0
-
-    public var lookupReady: Bool { lookup != nil }
+    public var lookupReady: Bool { spool.look.lookup != nil }
 
     public func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
         if batched {
             let width = l.longest + 1
-            lookup = l
-            lookStops = stops
+            spool.look.lookup = l
+            spool.look.stops = stops
             lookBatch = BatchScratch(ctx: ctx, cfg: cfg, N: width)
             lookLogits = ctx.makeF32(width * cfg.nVocab)
             lookIds = ctx.device.makeBuffer(length: width * 4,
@@ -1597,67 +1462,33 @@ public final class QwenMetalEngine {
         }
     }
 
-    private func lookupDraft(_ token: Int32) -> [Int32] {
-        var out: [Int32] = []
-        if let l = lookup, !plainDecode, sampler?.logitMask == nil,
-           historyBase + history.count == pos {
-            l.learn(history)
-            let whole = l.draft(history, next: token)
-            let cut = whole.prefix { t in !lookStops.contains(t) }
-            out = cut.count == whole.count || cut.count >= l.shortest
-                ? Array(cut) : []
-        }
-        return out
-    }
-
-    private func lookupCycle(_ token: Int32, _ drafts: [Int32]) -> [Int32] {
+    private func looked(_ token: Int32, _ drafts: [Int32]) {
         let c = cfg
         let p0 = pos
         let fed = [token] + drafts
         let width = fed.count
         let b = lookBatch!
-        let lg = lookLogits!
-        let idsBuf = lookIds!
-        let picks = lookPick!
-        let mtpBase = mtp?.cached ?? 0
         let slot0 = recSlot
-        fillIds(idsBuf, fed)
+        cycle = Cycle(p0: p0, fed: fed, fused: false, slot0: slot0,
+                      mtpBase: mtp?.cached ?? 0)
+        fillIds(lookIds!, fed)
         let cb = ctx.queue.makeCommandBuffer()!
         encodeShadow(cb, slot: slot0, saving: true)
         let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
         let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
-        f.embedBatch(ids: idsBuf, weightOff: off(model.tokEmbd), out: b.x,
+        f.embedBatch(ids: lookIds!, weightOff: off(model.tokEmbd), out: b.x,
                      nEmbd: c.nEmbd, N: width, type: model.tokEmbd.type)
         gathered(f, x: b.x, rows: width)
         let ring = StateRing(slot0: slot0, slots: recSlots)
         let last = encodeChunk(f, b, N: width, basePos: p0, pos3: nil,
                                head: false, ring: ring)
         let rot = input(f, last, model.output, into: b.rot, rows: width)
-        f.gemm(model.output, X: rot, out: lg, off: off(model.output),
-               N: width)
-        f.argmaxRows(x: lg, out: picks, n: c.nVocab, rows: width)
+        f.gemm(model.output, X: rot, out: lookLogits!,
+               off: off(model.output), N: width)
+        f.argmaxRows(x: lookLogits!, out: lookPick!, n: c.nVocab,
+                     rows: width)
         e.endEncoding()
         commitTimed(cb, "lookup.verify")
-        let (accepted, bonus) = acceptScan(lg, picks, drafts)
-        let m = accepted + 1
-        if m < width {
-            rollBack(Array(fed.prefix(m)), at: p0, slot: slot0)
-        } else {
-            recSlot = (recSlot + width) % recSlots
-            pos = p0 + width
-        }
-        if let d = mtp, let prev = bSpecPrev {
-            redraft(d, prev, b, fed, from: mtpBase, at: p0, count: m)
-        }
-        keepPrev(b.normed, row: m - 1)
-        noteFed(fed.prefix(m), at: p0)
-        lookTail = LookTail(p0: p0, fed: Array(fed.prefix(m)), slot: slot0)
-        lookup!.accepted(accepted, of: drafts.count)
-        lookCycles += 1
-        lookCommitted += m
-        lookDrafted += drafts.count
-        lookAccepted += accepted
-        return Array(drafts.prefix(accepted)) + [bonus]
     }
 
     private func redraft(_ d: QwenMetalMTP, _ prev: MTLBuffer,
@@ -1698,18 +1529,31 @@ public final class QwenMetalEngine {
         replayChunk(ids, lookBatch!, lookIds!, at: p0)
     }
 
-    public func dropQueued() {
-        let extra = max(specQueue.count - 1, 0)
-        if let t = lookTail, extra > 0, t.p0 + t.fed.count == pos {
-            let keep = t.fed.count - extra
-            rollBack(Array(t.fed.prefix(keep)), at: t.p0, slot: t.slot)
-            keepPrev(lookBatch!.normed, row: keep - 1)
-            if let d = mtp { d.truncate(to: max(0, d.cached - extra)) }
-            history.removeLast(min(extra, history.count))
-            lookup?.rebase(keeping: history.count)
-            specQueue.removeAll()
+    private func unwind(_ t: LookTail, keep: Int) {
+        for (_, p) in kvPool { p.truncate(to: t.p0 + keep) }
+        recSlot = (t.slot + keep) % recSlots
+        pos = t.p0 + keep
+        keepPrev(specBatch!.normed, row: keep - 1)
+    }
+
+    public func retract(queued: Int, taken: Int) -> Bool {
+        var cleared = false
+        if let t = lookTail, queued > 0, queued < t.fed.count,
+           t.p0 + t.fed.count == pos {
+            let keep = t.fed.count - queued
+            if t.fused {
+                unwind(t, keep: keep)
+            } else {
+                rollBack(Array(t.fed.prefix(keep)), at: t.p0, slot: t.slot)
+                keepPrev(lookBatch!.normed, row: keep - 1)
+            }
+            if let d = mtp { d.truncate(to: max(0, d.cached - queued)) }
+            Lookup.rewind(&spool.look,
+                          to: max(spool.look.base, spool.look.end - queued))
+            cleared = true
         }
         lookTail = nil
+        return cleared
     }
 
     private func shadowsFit() -> [MTLBuffer] {
@@ -1785,6 +1629,7 @@ private struct LookTail {
     let p0: Int
     let fed: [Int32]
     let slot: Int
+    let fused: Bool
 }
 
 struct Fed {
@@ -1846,6 +1691,6 @@ private struct BatchScratch {
     }
 }
 
-extension QwenMetalEngine.Bookmark: BackendState {}
+extension QwenMetalEngine: Steps {}
 
-extension QwenMetalEngine: TextEngine {}
+extension QwenMetalEngine: Parked {}

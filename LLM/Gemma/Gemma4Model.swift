@@ -119,34 +119,35 @@ public struct Gemma4Config {
     }
 
     init(_ g: GGUF) throws {
-        func i(_ k: String) -> Int { g.int("gemma4." + k)! }
-        func f(_ k: String) -> Float { Float(g.double("gemma4." + k)!) }
-        nEmbd = i("embedding_length")
-        nLayer = i("block_count")
-        nHead = i("attention.head_count")
-        nHeadKV = i("attention.head_count_kv")
+        let i = { (k: String) in try HeaderKey.int(g, "gemma4." + k) }
+        let f = { (k: String) in try HeaderKey.real(g, "gemma4." + k) }
+        nEmbd = try i("embedding_length")
+        nLayer = try i("block_count")
+        nHead = try i("attention.head_count")
+        nHeadKV = try i("attention.head_count_kv")
         // Both are absent from the mobile checkpoints, where the full layers
         // share the sliding kv-head count and every layer owns a value.
         nHeadKVFull = g.int("gemma4.attention.global_head_count_kv")
-            ?? i("attention.head_count_kv")
+            ?? nHeadKV
         kEqV = g.bool("gemma4.attention.k_eq_v") ?? false
         // NOT READABLE BY UPSTREAM llama.cpp: key_length means the global width
         // there.
-        headDimSliding = i("attention.key_length")
-        headDimFull = i("attention.global_key_length")
-        eps = f("attention.layer_norm_rms_epsilon")
-        perLayerDim = i("per_layer_dim")
-        slidingWindow = i("attention.sliding_window")
-        kvSharedLayers = i("attention.kv_shared_layers")
-        logitSoftcap = f("logit_softcap")
-        embedScale = f("embed_scale")
-        perLayerEmbedScale = f("per_layer_embed_scale")
-        ropeBaseSliding = f("rope.freq_base_sliding")
-        ropeBaseFull = f("rope.freq_base_full")
-        let pf = Double(f("rope.partial_factor_full"))
+        headDimSliding = try i("attention.key_length")
+        headDimFull = try i("attention.global_key_length")
+        eps = try f("attention.layer_norm_rms_epsilon")
+        perLayerDim = try i("per_layer_dim")
+        slidingWindow = try i("attention.sliding_window")
+        kvSharedLayers = try i("attention.kv_shared_layers")
+        logitSoftcap = try f("logit_softcap")
+        embedScale = try f("embed_scale")
+        perLayerEmbedScale = try f("per_layer_embed_scale")
+        ropeBaseSliding = try f("rope.freq_base_sliding")
+        ropeBaseFull = try f("rope.freq_base_full")
+        let pf = Double(try f("rope.partial_factor_full"))
         rotatedPairsFull = Int(pf * Double(headDimFull) / 2)
         rotatedPairsSliding = headDimSliding / 2
-        layerFull = g.ints("gemma4.layer_types")!.map { t in t == 1 }
+        layerFull = try HeaderKey.ints(g, "gemma4.layer_types")
+            .map { t in t == 1 }
         activation = try GemmaActivation.read(g, "gemma4.activation")
         // The dedicated key wins; a file emitted before it existed still
         // carries its origin config.json verbatim and answers from there.
@@ -269,21 +270,28 @@ public struct Gemma4Assist {
 
     func isFull(_ il: Int) -> Bool { layerFull[il] }
 
-    static func read(_ g: GGUF, _ trunk: Gemma4Config) -> Gemma4Assist? {
+    static func read(_ g: GGUF,
+                     _ trunk: Gemma4Config) throws -> Gemma4Assist? {
         var out: Gemma4Assist? = nil
         let n = g.int("gemma4.assist.block_count") ?? 0
         if n > 0, g.maybe("assist.pre_proj.weight") != nil {
-            out = Gemma4Assist(g, n, trunk)
+            out = try Gemma4Assist(g, n, trunk)
         }
         return out
     }
 
-    private init(_ g: GGUF, _ n: Int, _ trunk: Gemma4Config) {
+    private static func fits(_ holds: Bool, _ what: String) throws {
+        if !holds { throw GGUFErr.parse(what) }
+    }
+
+    private init(_ g: GGUF, _ n: Int, _ trunk: Gemma4Config) throws {
+        let a = "gemma4.assist."
         nLayer = n
-        nEmbd = g.int("gemma4.assist.embedding_length")!
-        backbone = g.int("gemma4.assist.backbone_length")!
-        nHead = g.int("gemma4.assist.attention.head_count")!
-        layerFull = g.ints("gemma4.assist.layer_types")!.map { t in t == 1 }
+        nEmbd = try HeaderKey.int(g, a + "embedding_length")
+        backbone = try HeaderKey.int(g, a + "backbone_length")
+        nHead = try HeaderKey.int(g, a + "attention.head_count")
+        layerFull = try HeaderKey.ints(g, a + "layer_types")
+            .map { t in t == 1 }
         layers = (0..<n).map { il in Gemma4AssistLayer(g, il) }
         preProj = g.tensor("assist.pre_proj.weight")
         postProj = g.tensor("assist.post_proj.weight")
@@ -291,23 +299,25 @@ public struct Gemma4Assist {
         output = g.tensor("assist.token_embd.weight")
         centroids = g.maybe("assist.centroids.weight")
         tokenOrdering = g.maybe("assist.token_ordering")
-        precondition(backbone == trunk.nEmbd,
-                     "assist head fits a \(backbone)-wide trunk, this one "
-                     + "is \(trunk.nEmbd)")
-        precondition(preProj.dims[0] == 2 * backbone,
-                     "assist pre_proj reads \(preProj.dims[0]), expected "
-                     + "\(2 * backbone)")
-        precondition(g.int("gemma4.assist.attention.head_count_kv")
-                     == trunk.nHeadKV
-                     && g.int("gemma4.assist.attention.global_head_count_kv")
-                     == trunk.nHeadKVFull,
-                     "assist kv-head counts must match the trunk's: it "
-                     + "reads the trunk's pools")
-        precondition(g.int("gemma4.assist.attention.key_length")
-                     == trunk.headDimSliding
-                     && g.int("gemma4.assist.attention.global_key_length")
-                     == trunk.headDimFull,
-                     "assist head widths must match the trunk's")
+        try Gemma4Assist.fits(
+            backbone == trunk.nEmbd,
+            "assist head fits a \(backbone)-wide trunk, this one is "
+                + "\(trunk.nEmbd)")
+        try Gemma4Assist.fits(
+            preProj.dims[0] == 2 * backbone,
+            "assist pre_proj reads \(preProj.dims[0]), expected "
+                + "\(2 * backbone)")
+        try Gemma4Assist.fits(
+            g.int(a + "attention.head_count_kv") == trunk.nHeadKV
+                && g.int(a + "attention.global_head_count_kv")
+                    == trunk.nHeadKVFull,
+            "assist kv-head counts must match the trunk's: it reads the "
+                + "trunk's pools")
+        try Gemma4Assist.fits(
+            g.int(a + "attention.key_length") == trunk.headDimSliding
+                && g.int(a + "attention.global_key_length")
+                    == trunk.headDimFull,
+            "assist head widths must match the trunk's")
     }
 }
 
@@ -335,7 +345,7 @@ public final class Gemma4Model {
         output = gguf.maybe("output.weight") ?? tokEmbd
         let g = gguf, c = cfg
         layers = (0..<c.nLayer).map { il in Gemma4Layer(g, il, c) }
-        assist = Gemma4Assist.read(g, c)
+        assist = try Gemma4Assist.read(g, c)
     }
 
     // A UNIFIED checkpoint records zero and means it: its images and audio go
@@ -347,10 +357,12 @@ public final class Gemma4Model {
         (gguf.int("gemma4.audio.block_count") ?? 0) > 0
     }
 
+    static let architecture = "gemma4"
+
     public static func isGemma4(path: String) -> Bool {
         var result = false
         if let g = try? GGUF(path: path) {
-            result = g.string("general.architecture") == "gemma4"
+            result = g.string("general.architecture") == architecture
         }
         return result
     }
@@ -367,7 +379,8 @@ public struct GemmaChat {
         model = try Gemma4Model(path: ggufPath)
         engine = Gemma4Engine(model)
         tokenizer = try GemmaTokenizer(gguf: model.gguf)
-        chatTemplate = model.gguf.string("tokenizer.chat_template") ?? ""
+        chatTemplate = try HeaderKey.text(model.gguf,
+                                          "tokenizer.chat_template")
         samplingPresets = SamplingPresets.require(gguf: model.gguf,
                                                   path: ggufPath)
     }
@@ -390,8 +403,8 @@ public struct GemmaChat {
         WeightWarm(model.gguf, drafting: drafting)
     }
 
-    public func backend() -> Gemma4Backend {
-        Gemma4Backend(engine: engine, tokenizer: tokenizer)
+    public func backend() -> Lane {
+        Lane(engine: engine, tokenizer: tokenizer)
     }
 
     public func audioWire() throws -> Gemma4AudioWire {
@@ -414,8 +427,11 @@ public struct GemmaChat {
         Gemma4Media(self, ctx: ctx)
     }
 
-    public func metalBackend() throws -> Gemma4MetalBackend {
-        Gemma4MetalBackend(engine: try Gemma4MetalEngine(model),
-                           tokenizer: tokenizer)
+    public func metalBackend() throws -> Lane {
+        backend(try Gemma4MetalEngine(model))
+    }
+
+    public func backend(_ gpu: Gemma4MetalEngine) -> Lane {
+        Lane(engine: gpu, tokenizer: tokenizer)
     }
 }

@@ -105,7 +105,7 @@ actor ConversationFiles {
     private func write(_ convo: ConversationStore.Convo, to url: URL) -> Bool {
         var wrote = false
         if let data = try? JSONEncoder().encode(convo) {
-            wrote = (try? data.write(to: url)) != nil
+            wrote = (try? data.write(to: url, options: .atomic)) != nil
         }
         return wrote
     }

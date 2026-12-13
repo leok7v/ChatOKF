@@ -1,0 +1,1 @@
+Pomocou Eulerovho vzorca e^(ix) = cos(x) + i*sin(x) a kalkulačky preskúmaj: e^i (jeden radián po jednotkovej kružnici), Eulerovu identitu e^(i*pi) + 1 = 0, i^i, sqrt(i) a ln(-1). Každý výraz vypočítaj a stručne vysvetli, čo znamená geometricky.

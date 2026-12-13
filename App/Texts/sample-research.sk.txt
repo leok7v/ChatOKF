@@ -1,0 +1,8 @@
+Ako hlavný zdroj použi stránku Wikipedia a preskúmaj tmavú hmotu a tmavú energiu.
+
+Poskytni čo najvecnejšie štruktúrované zhrnutie súčasného stavu poznania v tejto oblasti, rozdelené na:
+1. Základné definície
+2. Kľúčové rozdiely
+3. Súčasné vedecké dôkazy
+
+Píš jednoducho a priamo, bez úvodu a záveru.

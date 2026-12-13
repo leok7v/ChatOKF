@@ -814,14 +814,12 @@ struct SettingsView: View {
                 card { totalRecallRow }
             }
             card {
-                if model.canSuggestFollowups {
-                    switchRow("Suggest follow-up questions",
-                              "Suggests a next question as a hint. "
-                              + (isOS ? "Swipe right to ask it."
-                                      : "Press Tab to ask it."),
-                              $model.suggestFollowups)
-                    hairline
-                }
+                switchRow("Suggest follow-up questions",
+                          "Suggests a next question as a hint. "
+                          + (isOS ? "Swipe right to ask it."
+                                  : "Press Tab to ask it."),
+                          $model.suggestFollowups)
+                hairline
                 webAccessRow
             }
             heading("Attachments")

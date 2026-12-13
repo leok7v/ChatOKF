@@ -1,50 +1,73 @@
 // Q4_0: 32 weights / 18 bytes {f16 d; u8 qs[16]}, byte j -> elements j (low)
 // and j+16 (high), w = (q - 8) * d. Q8_0: 34 bytes {f16 d; i8 qs[32]}.
+import Accelerate
 import Foundation
 
-enum IQ4_NL {
+protocol NibbleBook {
+    static func value(_ nibble: UInt8) -> Float
+}
+
+enum NibbleBlock {
     static let qk = 32
     static let blockBytes = 18
-    static let kvalues: [Float] = [
-        -127, -104, -83, -65, -49, -35, -22, -10,
-        1, 13, 25, 38, 53, 69, 89, 113,
-    ]
 
-    static func dequant(_ base: UnsafeRawPointer, count n: Int,
-                        into out: UnsafeMutablePointer<Float>) {
+    static func dequant<Book: NibbleBook>(
+        _ book: Book.Type, _ base: UnsafeRawPointer, count n: Int,
+        into out: UnsafeMutablePointer<Float>) {
         var p = base
         var o = 0
         for _ in 0..<(n / qk) {
             let d = Float(p.loadUnaligned(as: Float16.self))
             for j in 0..<16 {
                 let b = p.load(fromByteOffset: 2 + j, as: UInt8.self)
-                out[o + j] = kvalues[Int(b & 0x0F)] * d
-                out[o + j + 16] = kvalues[Int(b >> 4)] * d
+                out[o + j] = Book.value(b & 0x0F) * d
+                out[o + j + 16] = Book.value(b >> 4) * d
             }
             p += blockBytes
             o += qk
         }
     }
+
+    static func dot<Book: NibbleBook>(_ book: Book.Type,
+                                      _ p: UnsafeRawPointer,
+                                      _ xp: UnsafePointer<Float>,
+                                      _ k: Int) -> Float {
+        var acc: Float = 0
+        let d = Float(p.loadUnaligned(as: Float16.self))
+        for j in 0..<16 {
+            let b = p.load(fromByteOffset: 2 + j, as: UInt8.self)
+            acc += Book.value(b & 0x0F) * xp[k + j]
+            acc += Book.value(b >> 4) * xp[k + j + 16]
+        }
+        return acc * d
+    }
 }
 
-enum Q4_0 {
-    static let qk = 32
-    static let blockBytes = 18
+enum IQ4_NL: NibbleBook {
+    static let qk = NibbleBlock.qk
+    static let blockBytes = NibbleBlock.blockBytes
+    static let kvalues: [Float] = [
+        -127, -104, -83, -65, -49, -35, -22, -10,
+        1, 13, 25, 38, 53, 69, 89, 113,
+    ]
+
+    static func value(_ nibble: UInt8) -> Float { kvalues[Int(nibble)] }
 
     static func dequant(_ base: UnsafeRawPointer, count n: Int,
                         into out: UnsafeMutablePointer<Float>) {
-        var p = base
-        var o = 0
-        for _ in 0..<(n / qk) {
-            let d = Float(p.loadUnaligned(as: Float16.self))
-            for j in 0..<16 {
-                let b = p.load(fromByteOffset: 2 + j, as: UInt8.self)
-                out[o + j] = (Float(b & 0x0F) - 8) * d
-                out[o + j + 16] = (Float(b >> 4) - 8) * d
-            }
-            p += blockBytes
-            o += qk
-        }
+        NibbleBlock.dequant(IQ4_NL.self, base, count: n, into: out)
+    }
+}
+
+enum Q4_0: NibbleBook {
+    static let qk = NibbleBlock.qk
+    static let blockBytes = NibbleBlock.blockBytes
+
+    static func value(_ nibble: UInt8) -> Float { Float(nibble) - 8 }
+
+    static func dequant(_ base: UnsafeRawPointer, count n: Int,
+                        into out: UnsafeMutablePointer<Float>) {
+        NibbleBlock.dequant(Q4_0.self, base, count: n, into: out)
     }
 }
 
@@ -103,25 +126,11 @@ enum GQ {
             }
         case .q4_0:
             rowParallel(w, x: x, out: &out) { p, xp, k in
-                var acc: Float = 0
-                let d = Float(p.loadUnaligned(as: Float16.self))
-                for j in 0..<16 {
-                    let b = p.load(fromByteOffset: 2 + j, as: UInt8.self)
-                    acc += (Float(b & 0x0F) - 8) * xp[k + j]
-                    acc += (Float(b >> 4) - 8) * xp[k + j + 16]
-                }
-                return acc * d
+                NibbleBlock.dot(Q4_0.self, p, xp, k)
             }
         case .iq4_nl:
             rowParallel(w, x: x, out: &out) { p, xp, k in
-                var acc: Float = 0
-                let d = Float(p.loadUnaligned(as: Float16.self))
-                for j in 0..<16 {
-                    let b = p.load(fromByteOffset: 2 + j, as: UInt8.self)
-                    acc += IQ4_NL.kvalues[Int(b & 0x0F)] * xp[k + j]
-                    acc += IQ4_NL.kvalues[Int(b >> 4)] * xp[k + j + 16]
-                }
-                return acc * d
+                NibbleBlock.dot(IQ4_NL.self, p, xp, k)
             }
         case .q8_0:
             rowParallel(w, x: x, out: &out) { p, xp, k in
@@ -412,6 +421,17 @@ struct SRQ {
         let site = weight.replacingOccurrences(of: ".weight", with: "")
         input = SRQ.side(g, site, "in")
         output = SRQ.side(g, site, "out")
+    }
+
+    func dense(_ w: GGUFTensor, _ x: [Float], _ n: Int, _ inDim: Int,
+               _ outDim: Int) -> [Float] {
+        var h = x
+        SRQ.apply(&h, input)
+        var out = [Float](repeating: 0, count: n * outDim)
+        vDSP_mmul(h, 1, Dense.transposedFloats(w, inDim, outDim), 1, &out, 1,
+                  vDSP_Length(n), vDSP_Length(outDim), vDSP_Length(inDim))
+        SRQ.apply(&out, output)
+        return out
     }
 
     private static func side(_ g: GGUF, _ site: String,

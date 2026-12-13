@@ -26,47 +26,9 @@ struct SafetensorsEntry {
 
 final class Safetensors {
 
-    private final class Shard {
-        let base: UnsafeRawPointer
-        let size: Int
-        private let fd: Int32
-
-        init(path: String) throws {
-            let opened = open(path, O_RDONLY)
-            var st = stat()
-            var pages: UnsafeMutableRawPointer? = nil
-            var failure = ""
-            if opened < 0 {
-                failure = "open \(path)"
-            } else if fstat(opened, &st) != 0 {
-                failure = "fstat \(path)"
-            } else {
-                pages = mmap(nil, Int(st.st_size), PROT_READ, MAP_PRIVATE,
-                             opened, 0)
-                if pages == nil || pages == MAP_FAILED {
-                    pages = nil
-                    failure = "mmap \(path)"
-                }
-            }
-            if let pages {
-                fd = opened
-                size = Int(st.st_size)
-                base = UnsafeRawPointer(pages)
-            } else {
-                if opened >= 0 { close(opened) }
-                throw SafetensorsErr.io(failure)
-            }
-        }
-
-        deinit {
-            munmap(UnsafeMutableRawPointer(mutating: base), size)
-            close(fd)
-        }
-    }
-
     static let widths = ["F32": 4, "F16": 2, "BF16": 2, "F8_E4M3": 1]
 
-    private let shards: [Shard]
+    private let shards: [MappedFile]
     private let dataStart: [Int]
     let entries: [String: SafetensorsEntry]
     let shardNames: [String]
@@ -81,11 +43,13 @@ final class Safetensors {
         if listing.isEmpty {
             throw SafetensorsErr.io("no .safetensors under \(dir)")
         }
-        var opened: [Shard] = []
+        var opened: [MappedFile] = []
         var starts: [Int] = []
         var found: [String: SafetensorsEntry] = [:]
         for (i, file) in listing.enumerated() {
-            let shard = try Shard(path: dir + "/" + file)
+            let shard = try MappedFile(path: dir + "/" + file) { failure in
+                SafetensorsErr.io(failure)
+            }
             let n = Int(shard.base.loadUnaligned(as: UInt64.self))
             if n <= 0 || n + 8 > shard.size {
                 throw SafetensorsErr.parse("\(file): header length \(n)")

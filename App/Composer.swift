@@ -343,12 +343,20 @@ struct Composer: View {
     }
 
     private func imageChip(_ img: ImageAttachment) -> some View {
-        HStack(spacing: 6) {
+        removableChip(remove: { model.clearImage(img.id) }) {
             thumb(img.thumbnail, or: "photo")
             Text(img.name)
             chipFile(img.file)
+        }
+    }
+
+    private func removableChip<Lead: View>(
+        remove: @escaping () -> Void,
+        @ViewBuilder _ lead: () -> Lead) -> some View {
+        HStack(spacing: 6) {
+            lead()
             Spacer()
-            Button { model.clearImage(img.id) } label: {
+            Button(action: remove) {
                 Image(systemName: "xmark.circle.fill")
             }
             .buttonStyle(.plain)
@@ -390,18 +398,11 @@ struct Composer: View {
     }
 
     private func clipChip(_ clip: ClipAttachment) -> some View {
-        HStack(spacing: 6) {
+        removableChip(remove: { model.clearClip(clip.id) }) {
             thumb(clip.thumbnail, or: clip.isVideo ? "film" : "waveform")
             Text(clip.name)
             chipFile(clip.file)
-            Spacer()
-            Button { model.clearClip(clip.id) } label: {
-                Image(systemName: "xmark.circle.fill")
-            }
-            .buttonStyle(.plain)
         }
-        .appFont(.caption)
-        .foregroundStyle(.secondary)
     }
 
     private var rememberedNotes: some View {
@@ -429,19 +430,12 @@ struct Composer: View {
     }
 
     private func docChip(_ doc: Doc) -> some View {
-        HStack(spacing: 6) {
+        removableChip(remove: { model.clearDoc(doc.id) }) {
             Image(systemName: "doc.text").frame(width: 24, height: 24)
             Text(doc.name).lineLimit(1).truncationMode(.middle)
             Text(ChatModel.readCost(model.readSeconds(doc)))
                 .foregroundStyle(.tertiary)
-            Spacer()
-            Button { model.clearDoc(doc.id) } label: {
-                Image(systemName: "xmark.circle.fill")
-            }
-            .buttonStyle(.plain)
         }
-        .appFont(.caption)
-        .foregroundStyle(.secondary)
     }
 
     // No .keyboardShortcut(.defaultAction): it would register a second

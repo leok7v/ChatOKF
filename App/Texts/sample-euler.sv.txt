@@ -1,0 +1,1 @@
+Använd Eulers formel e^(ix) = cos(x) + i*sin(x) och din räknare och utforska: e^i (en radian runt enhetscirkeln), Eulers identitet e^(i*pi) + 1 = 0, i^i, sqrt(i) och ln(-1). Beräkna vart och ett och förklara kort vad det betyder geometriskt.

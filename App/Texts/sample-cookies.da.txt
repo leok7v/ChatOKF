@@ -1,0 +1,1 @@
+Bagere angiver hver ingrediens som en procentdel af melets vægt. I min opskrift på småkager udgør smørret 65% af melet. Jeg har 350 gram mel. Brug lommeregneren til at finde ud af, hvor mange gram smør jeg skal bruge.

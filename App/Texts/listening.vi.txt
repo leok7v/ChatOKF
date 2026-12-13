@@ -1,0 +1,16 @@
+👂 Đang lắng nghe 👂
+🎧 Đang dò sóng 🎧
+🔊 Đang bắt từng lời 🔊
+🎙️ Đang ghé sát lại 🎙️
+📻 Đang bắt tín hiệu 📻
+🗣️ Đang theo dõi mạch lời 🗣️
+👂 Đang dỏng tai 👂
+🎵 Đang phân tích giai điệu lời nói 🎵
+🔉 Đang tăng độ khuếch đại 🔉
+🎤 Đang nuốt từng lời 🎤
+📡 Đang thu nhận 📡
+🐕 Đang tỉnh cả người 🐕
+🌊 Đang lướt trên sóng âm 🌊
+🎼 Đang nghe khoảng lặng trong phòng 🎼
+🔍 Đang tách giọng nói khỏi tiếng quạt 🔍
+🕰️ Đang chờ khoảng ngừng 🕰️

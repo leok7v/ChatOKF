@@ -1,0 +1,1 @@
+A pékek minden hozzávalót a liszt tömegének százalékában mérnek. A kekszreceptemben a vaj a liszt 65%-a. 350 gramm lisztem van. Számold ki a számológéppel, hány gramm vajra van szükségem.

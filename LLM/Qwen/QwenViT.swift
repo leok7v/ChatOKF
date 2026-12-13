@@ -358,7 +358,7 @@ public final class QwenViT {
             matmul(q, kT, n, n, d, &scores)
             var sc = scale
             vDSP_vsmul(scores, 1, &sc, &scores, 1, vDSP_Length(n * n))
-            softmaxRows(&scores, n)
+            Vectors.softmaxRows(&scores, n)
             var o = [Float](repeating: 0, count: n * d)
             matmul(scores, v, n, d, n, &o)
             for s in 0..<n {
@@ -447,23 +447,5 @@ public final class QwenViT {
         var cnt = Int32(n)
         vvtanhf(&t, t, &cnt)
         for i in 0..<n { x[i] = 0.5 * x[i] * (1 + t[i]) }
-    }
-
-    private func softmaxRows(_ x: inout [Float], _ n: Int) {
-        for r in 0..<n {
-            var mx: Float = 0
-            var sum: Float = 0
-            x.withUnsafeMutableBufferPointer { xp in
-                let row = xp.baseAddress! + r * n
-                vDSP_maxv(row, 1, &mx, vDSP_Length(n))
-                mx = -mx
-                vDSP_vsadd(row, 1, &mx, row, 1, vDSP_Length(n))
-                var cnt = Int32(n)
-                vvexpf(row, row, &cnt)
-                vDSP_sve(row, 1, &sum, vDSP_Length(n))
-                var inv = 1 / sum
-                vDSP_vsmul(row, 1, &inv, row, 1, vDSP_Length(n))
-            }
-        }
     }
 }

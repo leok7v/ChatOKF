@@ -127,22 +127,34 @@ enum GemmaCLIError: Error, CustomStringConvertible {
         }
         exit(0)
     }
-    let backend: any AgentBackend
-    var ctx: MetalContext? = nil
+    let out: LoadedChat
     if useGPU {
-        let gpu = try chat.metalBackend()
-        ctx = gpu.ctx
-        backend = gpu
+        let loaded = try Family.gemma(chat)
+        var attached = Attachments()
+        if let media = loaded.media as? Gemma4Media {
+            attached = try await gemmaAttachments(chat, args, media)
+        } else {
+            let named = ["--image", "--clip", "--film"].filter { name in
+                args.value(name) != nil
+            }
+            if !named.isEmpty {
+                err("[chat] \(named.joined(separator: ", ")) not read: "
+                    + "this GPU has no matrix units, so the model answers "
+                    + "the text alone\n")
+            }
+        }
+        out = LoadedChat(loaded, attached)
     } else {
-        backend = chat.backend()
+        let media = chat.media(ctx: nil)
+        out = LoadedChat(backend: chat.backend(),
+                         template: chat.chatTemplate,
+                         vocabCount: chat.vocabCount,
+                         presets: chat.samplingPresets,
+                         attachments: try await gemmaAttachments(chat, args,
+                                                                 media),
+                         media: media)
     }
-    let media = chat.media(ctx: ctx)
-    return LoadedChat(backend: backend, template: chat.chatTemplate,
-                      vocabCount: chat.vocabCount,
-                      presets: chat.samplingPresets,
-                      attachments: try await gemmaAttachments(chat, args,
-                                                              media),
-                      media: media)
+    return out
 }
 
 // In that order, so a turn can carry several modalities at once; the markup
@@ -192,12 +204,7 @@ enum GemmaCLIError: Error, CustomStringConvertible {
 // with it token for token proves the GPU port and costs no Python.
 @MainActor private func gemmaMetalGate(_ chat: GemmaChat,
                                        _ dir: String) throws {
-    let base = URL(fileURLWithPath: dir)
-    let raw = try Data(
-        contentsOf: base.appendingPathComponent("manifest.json"))
-    let man = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
-    let text = man["text"] as! [String: Any]
-    let ids = (text["input_ids"] as! [Int]).map { id in Int32(id) }
+    let ids = try manifestIds(URL(fileURLWithPath: dir))
     err("[metal-gate] replaying \(ids.count) reference tokens\n")
     let gpu = try Gemma4MetalEngine(chat.model)
     let cpu = chat.engine
@@ -472,14 +479,20 @@ enum GemmaCLIError: Error, CustomStringConvertible {
     let drive = gemmaDrive(chat, gpu)
     let p0 = Date()
     let feed = SoftFeed(spans)
-    var next = drive.prefill(ids) { id in feed.row(id) }
+    let next = drive.prefill(ids) { id in feed.row(id) }
     err(String(format: "[say] prefill %d tokens (%d soft) in %.1fs on %@\n",
                ids.count, soft, Date().timeIntervalSince(p0),
                metal ? "Metal" : "SIMD"))
+    printReply(chat, drive.step, next, question, cap: cap ?? 128)
+}
+
+private func printReply(_ chat: GemmaChat, _ step: (Int32) -> Int32,
+                        _ first: Int32, _ question: String, cap: Int) {
+    var next = first
     var out: [Int32] = []
-    while out.count < (cap ?? 128) && !chat.eosIds.contains(next) {
+    while out.count < cap && !chat.eosIds.contains(next) {
         out.append(next)
-        next = drive.step(next)
+        next = step(next)
     }
     print("ASKED: \(question)")
     print("MODEL: \(chat.decode(out))")
@@ -539,14 +552,8 @@ enum GemmaCLIError: Error, CustomStringConvertible {
     let ids = try softTurnIds(chat, question, parts, spans)
     let drive = gemmaDrive(chat, gpu)
     let feed = SoftFeed(spans)
-    var next = drive.prefill(ids) { id in feed.row(id) }
-    var out: [Int32] = []
-    while out.count < (cap ?? 200) && !chat.eosIds.contains(next) {
-        out.append(next)
-        next = drive.step(next)
-    }
-    print("ASKED: \(question)")
-    print("MODEL: \(chat.decode(out))")
+    let next = drive.prefill(ids) { id in feed.row(id) }
+    printReply(chat, drive.step, next, question, cap: cap ?? 200)
 }
 
 // Utterances arrive on the audio thread and are read on the main one.
@@ -643,13 +650,7 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
                                     _ parts: [ContentPart],
                                     _ expand: [Int32: [Int32]])
     throws -> [Int32] {
-    let prompt = try renderPrompt(
-        template: chat.chatTemplate,
-        messages: [AgentMessage(role: "user", content: question,
-                                contentParts: Gemma4Media.ordered(
-                                    parts, around: .text(question)))],
-        tools: [], addGenerationPrompt: true, enableThinking: false,
-        bosToken: chat.bosToken)
+    let prompt = try softTurnPrompt(chat, question, parts)
     var ids: [Int32] = []
     for id in chat.encode(prompt) {
         if let replacement = expand[id] {
@@ -666,14 +667,20 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
 @MainActor private func softTurnIds(_ chat: GemmaChat, _ question: String,
                                     _ parts: [ContentPart],
                                     _ spans: [SoftSpan]) throws -> [Int32] {
-    let prompt = try renderPrompt(
+    let prompt = try softTurnPrompt(chat, question, parts)
+    return Continuation.expandSpans(chat.encode(prompt), spans)
+}
+
+@MainActor private func softTurnPrompt(_ chat: GemmaChat, _ question: String,
+                                       _ parts: [ContentPart]) throws
+    -> String {
+    try renderPrompt(
         template: chat.chatTemplate,
         messages: [AgentMessage(role: "user", content: question,
                                 contentParts: Gemma4Media.ordered(
                                     parts, around: .text(question)))],
         tools: [], addGenerationPrompt: true, enableThinking: false,
         bosToken: chat.bosToken)
-    return Continuation.expandSpans(chat.encode(prompt), spans)
 }
 
 // The count comes from the TOWER, not a constant: it follows the aspect ratio.
@@ -729,7 +736,7 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
     let audioToken = try? chat.audioWire().token
     var seenN = 0
     var heardN = 0
-    var next = drive.prefill(ids) { id in
+    let next = drive.prefill(ids) { id in
         var out: [Float]? = nil
         if id == wire.token {
             out = Array(got.proj[(seenN * embd)..<((seenN + 1) * embd)])
@@ -743,13 +750,7 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
     err(String(format: "[see] prefill %d tokens (%d + %d soft) in %.1fs\n",
                ids.count, got.count, heardCount,
                Date().timeIntervalSince(p0)))
-    var out: [Int32] = []
-    while out.count < (cap ?? 128) && !chat.eosIds.contains(next) {
-        out.append(next)
-        next = drive.step(next)
-    }
-    print("ASKED: \(question)")
-    print("MODEL: \(chat.decode(out))")
+    printReply(chat, drive.step, next, question, cap: cap ?? 128)
 }
 
 // There are no video WEIGHTS: the tower over sampled frames, on the frame
@@ -824,7 +825,7 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
     var seen = 0
     var hear = 0
     let p0 = Date()
-    var next = drive.prefill(ids) { id in
+    let next = drive.prefill(ids) { id in
         var out: [Float]? = nil
         if id == vw {
             out = Array(feats[(seen * embd)..<((seen + 1) * embd)])
@@ -837,13 +838,7 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
     }
     err(String(format: "[film] prefill %d tokens (%d soft) in %.1fs\n",
                ids.count, seen + hear, Date().timeIntervalSince(p0)))
-    var out: [Int32] = []
-    while out.count < (cap ?? 128) && !chat.eosIds.contains(next) {
-        out.append(next)
-        next = drive.step(next)
-    }
-    print("ASKED: \(question)")
-    print("MODEL: \(chat.decode(out))")
+    printReply(chat, drive.step, next, question, cap: cap ?? 128)
 }
 
 
@@ -1189,7 +1184,7 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
 // same next token WITHOUT a forward pass, in disk-read time.
 @MainActor private func gemmaParkGate(_ chat: GemmaChat,
                                       _ metal: Bool) async throws {
-    let backend: any AgentBackend = metal ? try chat.metalBackend()
+    let backend: Lane = metal ? try chat.metalBackend()
                                           : chat.backend()
     let ids = chat.encode(String(repeating: "The quarterly logistics review "
         + "covered warehouse throughput and pallet rotation. ", count: 40))
@@ -1264,11 +1259,7 @@ private func npy(_ url: URL) throws -> (values: [Float], shape: [Int]) {
 // One flat f32 blob per array, so the Python side needs no Swift parsing.
 @MainActor private func gemmaGate(_ chat: GemmaChat, _ dir: String) throws {
     let base = URL(fileURLWithPath: dir)
-    let raw = try Data(
-        contentsOf: base.appendingPathComponent("manifest.json"))
-    let man = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
-    let text = man["text"] as! [String: Any]
-    let ids = (text["input_ids"] as! [Int]).map { id in Int32(id) }
+    let ids = try manifestIds(base)
     err("[gate] replaying \(ids.count) reference tokens\n")
 
     let eng = chat.engine
@@ -1301,6 +1292,14 @@ private func npy(_ url: URL) throws -> (values: [Float], shape: [Int]) {
     err("[gate] wrote \(hidden.count) hidden + final + logits to \(dir)\n")
 }
 
+private func manifestIds(_ base: URL) throws -> [Int32] {
+    let raw = try Data(
+        contentsOf: base.appendingPathComponent("manifest.json"))
+    let man = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
+    let text = man["text"] as! [String: Any]
+    return (text["input_ids"] as! [Int]).map { id in Int32(id) }
+}
+
 private func writeF32(_ a: [Float], _ url: URL) throws {
     try a.withUnsafeBytes { raw in try Data(raw).write(to: url) }
 }
@@ -1310,11 +1309,7 @@ private func writeF32(_ a: [Float], _ url: URL) throws {
 @MainActor private func gemmaBatchGate(_ chat: GemmaChat,
                                        _ dir: String) throws {
     let base = URL(fileURLWithPath: dir)
-    let raw = try Data(
-        contentsOf: base.appendingPathComponent("manifest.json"))
-    let man = try JSONSerialization.jsonObject(with: raw) as! [String: Any]
-    let text = man["text"] as! [String: Any]
-    let ids = (text["input_ids"] as! [Int]).map { id in Int32(id) }
+    let ids = try manifestIds(base)
     // The chunk scratch is sized at INIT from defaultBatch; a larger `batch`
     // wrote off every chunk buffer. err + exit: release strips messages.
     if Gemma4MetalEngine.defaultBatch < 2 {

@@ -97,13 +97,13 @@ public final class Gemma4Engine {
         }
         // A stop before the first token leaves no hidden; the caller throws
         // either way.
-        return hidden.isEmpty ? 0 : pick(logits(hidden))
+        return hidden.isEmpty ? 0 : sampled(logits(hidden))
     }
 
     public func decode(_ token: Int32) -> Int32 {
         let hidden = forward(token: Int(token), pos: pos)
         pos += 1
-        return pick(logits(hidden))
+        return sampled(logits(hidden))
     }
 
     public func extend(_ ids: [Int32],
@@ -144,23 +144,12 @@ public final class Gemma4Engine {
             pos += n
             i += n
         }
-        return hidden.isEmpty ? 0 : pick(logits(hidden))
+        return hidden.isEmpty ? 0 : sampled(logits(hidden))
     }
 
     static let batch = max(1, Flags.int("gemma-batch") ?? 128)
 
-    func pick(_ logits: [Float]) -> Int32 {
-        var out: Int32
-        if sampler != nil {
-            var work = logits
-            let picked = sampler!.sample(&work)
-            sampler!.accept(picked)
-            out = picked
-        } else {
-            out = Int32(Vectors.argmax(logits))
-        }
-        return out
-    }
+    public var softTokens: Bool { true }
 
     public struct Bookmark: @unchecked Sendable {
         let pos: Int
@@ -177,6 +166,20 @@ public final class Gemma4Engine {
         pos = b.pos
         for (il, s) in b.kv { kv[il]!.restore(s) }
     }
+
+    private var slots = Slots<Bookmark>()
+
+    public func mark() -> Int { slots.put(bookmark()) }
+
+    public func back(_ slot: Int) {
+        if let b = slots.get(slot) { restore(b) }
+    }
+
+    public func hold(_ kept: [Int]) { slots.keep(kept) }
+
+    public func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
+
+    public func drop(_ slot: Int) { slots.drop(slot) }
 
     // Every quantized projection routes through here, so a site cannot skip
     // the clamp: the shapes are identical either way, only the answer changes.
@@ -483,6 +486,4 @@ public final class Gemma4Engine {
     }
 }
 
-extension Gemma4Engine.Bookmark: BackendState {}
-
-extension Gemma4Engine: TextEngine {}
+extension Gemma4Engine: Loom {}

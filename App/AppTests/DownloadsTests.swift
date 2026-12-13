@@ -74,17 +74,91 @@ import XCTest
         try? fm.removeItem(at: root)
     }
 
-    func testTheClockRestartsWithNothingDownloadingAndWithOne() {
+    private func wait(_ done: @MainActor () -> Bool) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !done() && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func testTheClockRestartsWithNothingDownloadingAndWithOne() async {
         let downloads = Downloads()
         downloads.restartClock()
         XCTAssertFalse(downloads.active)
-        let model = ChatModel()
-        downloads.start("Ternary-Bonsai-2-2B", with: model.session) {
-            _, _, _ in
-        }
+        let (landed, dropped) = (Calls(), Calls())
+        downloads.begin("clock-test", total: 100, fetch: { report in
+            report(HubFetch.Status(file: "f", done: 10, total: 100))
+            try? await Task.sleep(for: .milliseconds(300))
+            report(HubFetch.Status(file: "f", done: 60, total: 100))
+            while landed.count == 0 {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }, discard: { dropped.bump() }, onEnd: { _, _, _ in })
+        await wait { downloads.timeLeft("clock-test") != nil }
+        XCTAssertNotNil(downloads.timeLeft("clock-test"))
         downloads.restartClock()
-        XCTAssertNil(downloads.timeLeft("Ternary-Bonsai-2-2B"))
-        downloads.cancel("Ternary-Bonsai-2-2B")
+        XCTAssertNil(downloads.timeLeft("clock-test"),
+                     "the clock kept the share of before the restart")
+        landed.bump()
+        await wait { !downloads.active }
+        XCTAssertFalse(downloads.active)
+        XCTAssertEqual(dropped.count, 0, "a finished download was discarded")
+    }
+
+    func testARunningDownloadIsStoredUntilItEnds() async {
+        let suite = "downloads-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let downloads = Downloads(defaults: defaults)
+        let landed = Calls()
+        downloads.begin("stored-test", total: 1, fetch: { _ in
+            while landed.count == 0 {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }, discard: {}, onEnd: { _, _, _ in })
+        XCTAssertEqual(Downloads(defaults: defaults).stored, ["stored-test"],
+                       "a second launch does not see the download")
+        landed.bump()
+        await wait { !downloads.active }
+        XCTAssertEqual(Downloads(defaults: defaults).stored, [])
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testACancelledDownloadRunsUntilItsUnfinishedFilesAreGone() async {
+        let downloads = Downloads()
+        let (dropping, dropped, ended) = (Calls(), Calls(), Calls())
+        downloads.begin("cancel-test", total: 1, fetch: { _ in
+            while !Task.isCancelled { await Task.yield() }
+            return "cancelled"
+        }, discard: {
+            dropping.bump()
+            while dropped.count == 0 { await Task.yield() }
+        }, onEnd: { _, _, cancelled in
+            if cancelled { ended.bump() }
+        })
+        downloads.cancel("cancel-test")
+        await wait { dropping.count > 0 }
+        XCTAssertEqual(dropping.count, 1, "a cancel kept the unfinished files")
+        XCTAssertTrue(downloads.running("cancel-test"),
+                      "a new download can start under the discard")
+        XCTAssertEqual(ended.count, 0)
+        dropped.bump()
+        await wait { !downloads.active }
+        XCTAssertEqual(ended.count, 1)
+        XCTAssertNil(downloads.failures["cancel-test"])
+    }
+
+    func testAPruneKeepsTheModelToLoadAndEachRunningDownload() {
+        let found = ["offered", "loading", "running", "stray"]
+        XCTAssertEqual(Session.unavailable(
+            found, offered: ["offered"], keeping: ["loading", "running"]),
+            ["stray"])
+        XCTAssertEqual(Session.unavailable(
+            found, offered: ["offered"], keeping: []),
+            ["loading", "running", "stray"])
+        XCTAssertEqual(Session.unavailable(found, offered: [], keeping: []),
+                       [])
     }
 
     func testTheTimeLeftIsSaidInSecondsThenMinutes() {

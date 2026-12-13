@@ -29,35 +29,29 @@ private struct MetalHarness {
         #expect(cb.error == nil)
         return []
     }
+
+    func gemvBesideSIMD(_ w: GGUFTensor) -> (want: [Float], got: [Float]) {
+        let K = w.dims[0], M = w.dims[1]
+        let x = activations(K)
+        var want = [Float](repeating: 0, count: M)
+        GQ.matvec(w, x: x, out: &want)
+        let xb = ctx.makeF32(x)
+        let ob = ctx.makeF32(M)
+        _ = run(M) { f in
+            f.gemv(w, x: xb, out: ob, off: off(w))
+        }
+        return (want, Array(ob.f32(M)))
+    }
 }
 
-// Cosine of two equal-length vectors; 1.0 is identical direction.
 private func cosine(_ a: [Float], _ b: [Float]) -> Double {
-    var dot = 0.0, na = 0.0, nb = 0.0
-    for i in 0..<min(a.count, b.count) {
-        dot += Double(a[i]) * Double(b[i])
-        na += Double(a[i]) * Double(a[i])
-        nb += Double(b[i]) * Double(b[i])
-    }
-    return dot / ((na.squareRoot() * nb.squareRoot()) + 1e-30)
+    Vectors.cosine(a, b)
 }
 
 private func maxAbsDiff(_ a: [Float], _ b: [Float]) -> Float {
     var m: Float = 0
     for i in 0..<min(a.count, b.count) { m = max(m, abs(a[i] - b[i])) }
     return m
-}
-
-// A deterministic activation vector: the kernels are linear in x, so a fixed
-// pseudo-random spread exercises every sign and magnitude a real hidden does.
-private func activations(_ n: Int) -> [Float] {
-    var out = [Float](repeating: 0, count: n)
-    var s: UInt64 = 0x9E3779B97F4A7C15
-    for i in 0..<n {
-        s = s &* 6364136223846793005 &+ 1442695040888963407
-        out[i] = Float(Int32(truncatingIfNeeded: s >> 33)) / Float(1 << 30)
-    }
-    return out
 }
 
 struct GemmaMetalKernelTests {
@@ -67,17 +61,7 @@ struct GemmaMetalKernelTests {
         let h = try MetalHarness(path)
         let w = h.model.layers[0].wq
         #expect(w.type == .q4_0)
-        let K = w.dims[0], M = w.dims[1]
-        let x = activations(K)
-        var want = [Float](repeating: 0, count: M)
-        GQ.matvec(w, x: x, out: &want)
-
-        let xb = h.ctx.makeF32(x)
-        let ob = h.ctx.makeF32(M)
-        _ = h.run(M) { f in
-            f.gemv(w, x: xb, out: ob, off: h.off(w))
-        }
-        let got = Array(ob.f32(M))
+        let (want, got) = h.gemvBesideSIMD(w)
         let cos = cosine(want, got)
         #expect(cos >= 0.99999,
                 "q4_0_gemv cosine \(cos), maxAbs \(maxAbsDiff(want, got))")
@@ -91,17 +75,7 @@ struct GemmaMetalKernelTests {
         #expect([GGUFType.q2_0, .q4_0].contains(w.type),
                 "unknown MLP bit plan \(w.type)")
         if w.type == .q2_0 {
-            let K = w.dims[0], M = w.dims[1]
-            let x = activations(K)
-            var want = [Float](repeating: 0, count: M)
-            GQ.matvec(w, x: x, out: &want)
-
-            let xb = h.ctx.makeF32(x)
-            let ob = h.ctx.makeF32(M)
-            _ = h.run(M) { f in
-                f.gemv(w, x: xb, out: ob, off: h.off(w))
-            }
-            let got = Array(ob.f32(M))
+            let (want, got) = h.gemvBesideSIMD(w)
             let cos = cosine(want, got)
             #expect(cos >= 0.99999, "q2_0_gemv cosine \(cos)")
         }
@@ -280,24 +254,44 @@ struct GemmaMetalKernelTests {
     static let small = NSHomeDirectory()
         + "/huggingface.co/leok7v/gemma-4-e2b-it-qat/gemma-4-e2b-it-qat.ggxf"
 
-    static func rolled(_ chat: GemmaChat, _ all: [Int32], back: Bool)
+    static func reopened(_ e: Gemma4MetalEngine, _ first: Int32,
+                         from dir: URL?) throws -> [Int32] {
+        if let dir {
+            e.detach()
+            try e.attach(dir)
+        }
+        var out: [Int32] = [first]
+        while out.count < 16 { out.append(e.decode(out.last!)) }
+        return out
+    }
+
+    @Test func aParkedStateOpensWhereItStopped() throws {
+        let file = GemmaMetalKernelTests.small
+        if FileManager.default.fileExists(atPath: file) {
+            let chat = try GemmaChat(ggufPath: file)
+            let e = try Gemma4MetalEngine(chat.model)
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gemma-park-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let first = e.extend(chat.encode(
+                "Name the planets of the solar system in order."))
+            let at = e.pos
+            try e.export(dir)
+            let plain = try GemmaMetalKernelTests.reopened(e, first, from: nil)
+            let back = try GemmaMetalKernelTests.reopened(e, first, from: dir)
+            #expect(e.pos == at + 15, "the parked state was thrown away")
+            #expect(back == plain)
+        }
+    }
+
+    static func written(_ chat: GemmaChat, _ all: [Int32], _ tag: String,
+                        _ holds: (Lane) async throws -> Void)
         async throws -> [Int32] {
         let backend = try chat.metalBackend()
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("gemma-rolled-\(UUID().uuidString)")
+            .appendingPathComponent("gemma-\(tag)-\(UUID().uuidString)")
         try await backend.attach(dir)
-        _ = try await backend.extend(Array(all[0..<1200]))
-        try await backend.mark()
-        if back {
-            _ = try await backend.extend(Array(all[1200..<1250]))
-            let turn = try await backend.checkpoint()
-            _ = try await backend.extend(Array(all[1250..<2400]))
-            try await backend.mark()
-            var next = try await backend.extend(Array(all[2400..<2500]))
-            for _ in 0..<8 { next = try await backend.decode(next) }
-            try await backend.rollback(turn)
-            try await backend.rewind()
-        }
+        try await holds(backend)
         var next = try await backend.extend(Array(all[3000..<3020]))
         var out: [Int32] = []
         for _ in 0..<24 {
@@ -309,8 +303,10 @@ struct GemmaMetalKernelTests {
         return out
     }
 
-    @Test func aTurnRolledBackAfterAMarkKeepsTheWindowOfTheOldMark()
-        async throws {
+    static func both(
+        _ run: (GemmaChat, [Int32], Bool) async throws -> [Int32])
+        async throws -> (plain: [Int32], back: [Int32]) {
+        var out: (plain: [Int32], back: [Int32]) = ([], [])
         let file = GemmaMetalKernelTests.small
         if FileManager.default.fileExists(atPath: file) {
             let url = URL(fileURLWithPath: #filePath)
@@ -319,51 +315,164 @@ struct GemmaMetalKernelTests {
             let text = try String(contentsOf: url, encoding: .utf8)
             let chat = try GemmaChat(ggufPath: file)
             let all = chat.encodeRaw(text)
-            let plain = try await GemmaMetalKernelTests.rolled(
-                chat, all, back: false)
-            let back = try await GemmaMetalKernelTests.rolled(
-                chat, all, back: true)
-            #expect(back == plain)
+            out = (try await run(chat, all, false),
+                   try await run(chat, all, true))
         }
+        return out
+    }
+
+    static func rolled(_ chat: GemmaChat, _ all: [Int32], back: Bool)
+        async throws -> [Int32] {
+        try await written(chat, all, "rolled") { backend in
+            _ = try await backend.extend(Array(all[0..<1200]))
+            try await backend.mark()
+            if back {
+                _ = try await backend.extend(Array(all[1200..<1250]))
+                let turn = try await backend.checkpoint()
+                _ = try await backend.extend(Array(all[1250..<2400]))
+                try await backend.mark()
+                var next = try await backend.extend(Array(all[2400..<2500]))
+                for _ in 0..<8 { next = try await backend.decode(next) }
+                try await backend.rollback(turn)
+                try await backend.rewind()
+            }
+        }
+    }
+
+    @Test func aTurnRolledBackAfterAMarkKeepsTheWindowOfTheOldMark()
+        async throws {
+        let got = try await GemmaMetalKernelTests.both(
+            GemmaMetalKernelTests.rolled)
+        #expect(got.back == got.plain)
+    }
+
+    static func judged(_ chat: GemmaChat, _ all: [Int32], back: Bool)
+        async throws -> [Int32] {
+        try await written(chat, all, "judged") { backend in
+            _ = try await backend.extend(Array(all[0..<300]))
+            try await backend.mark()
+            _ = try await backend.extend(Array(all[300..<1500]))
+            if back {
+                let outer = try await backend.checkpoint()
+                _ = try await backend.extend(Array(all[1500..<1560]))
+                var rest = try await backend.checkpoint()
+                for tail in [1560..<1600, 1600..<1640] {
+                    _ = try await backend.extend(Array(all[tail]))
+                    try await backend.rollback(rest)
+                    rest = try await backend.checkpoint()
+                }
+                try await backend.rollback(outer)
+            }
+        }
+    }
+
+    @Test func aCheckpointKeepsItsWindowThroughThreeLaterHolds()
+        async throws {
+        let got = try await GemmaMetalKernelTests.both(
+            GemmaMetalKernelTests.judged)
+        #expect(got.back == got.plain)
+    }
+
+    @Test func gemmaDraftsOnlyOnAnApple10GPUWithAHead() {
+        #expect(Gemma4MetalEngine.draftWidth(apple10: true, head: true)
+                == Gemma4MetalEngine.earnedWidth)
+        #expect(Gemma4MetalEngine.earnedWidth == 2)
+        #expect(Gemma4MetalEngine.draftWidth(apple10: false, head: true)
+                == 1)
+        #expect(Gemma4MetalEngine.draftWidth(apple10: true, head: false)
+                == 1)
     }
 
     @Test(needsGemmaMTPWeights) func adapterReachesTheEngineLevers() async throws {
         let path = try #require(gemmaMTPGgufPath)
-        let backend = try GemmaChat(ggufPath: path).metalBackend()
+        let chat = try GemmaChat(ggufPath: path)
+        let gpu = try Gemma4MetalEngine(chat.model)
+        let backend = chat.backend(gpu)
         backend.requestStop()
         #expect(backend.shouldStop())
         await backend.reset()
         #expect(!backend.shouldStop())
         #expect(await backend.queuedCount() == 0)
-        #expect(await backend.supportsSoftTokens() == backend.ctx.matrixUnits)
+        #expect(await backend.supportsSoftTokens() == gpu.ctx.matrixUnits)
     }
 
     @Test(needsGemmaMTPWeights) func extendDropsTheSpeculativeQueue() throws {
         let path = try #require(gemmaMTPGgufPath)
         let model = try Gemma4Model(path: path)
-        let eng = try Gemma4MetalEngine(
-            model, drafts: Gemma4MetalEngine.earnedDraftWidth(model.gguf))
+        let eng = try Gemma4MetalEngine(model, drafts: 3)
         #expect(eng.hasAssist)
         eng.reset()
         var next = eng.extend([2, 106, 1645, 236764, 1653])
         var steps = 0
         while eng.queued == 0 && steps < 64 {
-            let cycles = eng.specCycles
-            let accepted = eng.specAccepted
+            let before = eng.specTurn
             next = eng.decode(next)
-            if eng.specCycles == cycles + 1 {
-                #expect(eng.queued == max(eng.specAccepted - accepted - 1, 0),
+            let after = eng.specTurn
+            if after.cycles == before.cycles + 1 {
+                #expect(eng.queued
+                            == max(after.accepted - before.accepted - 1, 0),
                         "the bonus token is counted as committed")
             }
             steps += 1
         }
         #expect(eng.queued > 0, "no cycle accepted a draft in \(steps) steps")
         let held = eng.pos
-        let cycles = eng.specCycles
+        let cycles = eng.specTurn.cycles
         _ = eng.extend([1645, 236764, 1653])
         #expect(eng.queued == 0, "the queue survived an extend")
         #expect(eng.pos == held + 3)
-        #expect(eng.specCycles == cycles, "the extend ran a spec cycle")
+        #expect(eng.specTurn.cycles == cycles,
+                "the extend ran a spec cycle")
+    }
+
+    static func wrote(_ eng: Gemma4MetalEngine, count: Int,
+                      drop: Bool) -> (tokens: [Int32], dropped: Bool) {
+        eng.reset()
+        var next = eng.extend([2, 106, 1645, 236764, 1653])
+        var out: [Int32] = []
+        var dropped = false
+        while out.count < count {
+            out.append(next)
+            next = eng.decode(next)
+            if drop, !dropped, eng.queued > 0 {
+                eng.dropQueued()
+                dropped = eng.queued == 0 && eng.pos == 5 + out.count
+            }
+        }
+        return (out, dropped)
+    }
+
+    @Test(needsGemmaMTPWeights)
+    func aDroppedQueueEndsTheContextAtTheLastTokenGiven() throws {
+        let path = try #require(gemmaMTPGgufPath)
+        let model = try Gemma4Model(path: path)
+        let plain = try Gemma4MetalEngine(model, drafts: 1)
+        let want = GemmaMetalKernelTests.wrote(plain, count: 48, drop: false)
+        let eng = try Gemma4MetalEngine(model, drafts: 3)
+        let got = GemmaMetalKernelTests.wrote(eng, count: 48, drop: true)
+        #expect(got.dropped, "no queue was dropped at the token given")
+        #expect(got.tokens == want.tokens,
+                "a dropped queue moved the decode")
+    }
+
+    @Test(needsGemmaMTPWeights)
+    func aCycleCutBackKeepsTheWindowBelowItsStart() throws {
+        let path = try #require(gemmaMTPGgufPath)
+        let model = try Gemma4Model(path: path)
+        let at = model.cfg.slidingWindow + 509
+        let ids = (0..<at).map { i in Int32(1000 + (i * 37) % 9000) }
+        let plain = try Gemma4MetalEngine(model, drafts: 1)
+        let next = plain.decodePlain(plain.extend(ids))
+        let want = try #require(plain.single(next))
+        let eng = try Gemma4MetalEngine(model, drafts: 3)
+        let first = eng.extend(ids)
+        #expect(eng.verify(first, [7, 8]) != nil)
+        eng.keep(1)
+        #expect(eng.pos == at + 1)
+        let got = try #require(eng.single(eng.picked(0)))
+        #expect(Vectors.argmax(got) == Vectors.argmax(want))
+        #expect(cosine(got, want) >= 0.999,
+                "the token after the cut read a released page")
     }
 
     // The batched GEMM per weight type, against the SIMD matvec row by row.
@@ -382,13 +491,7 @@ struct GemmaMetalKernelTests {
             let K = w.dims[0], M = w.dims[1]
             let rows = 8
             let x = activations(rows * K)
-            var want = [Float](repeating: 0, count: rows * M)
-            var one = [Float](repeating: 0, count: M)
-            for r in 0..<rows {
-                let slice = Array(x[(r * K)..<((r + 1) * K)])
-                GQ.matvec(w, x: slice, out: &one)
-                for m in 0..<M { want[r * M + m] = one[m] }
-            }
+            let want = matvecRows(w, x, n: rows)
             let xb = h.ctx.makeF32(x)
             let ob = h.ctx.makeF32(rows * M)
             _ = h.run(rows * M) { f in

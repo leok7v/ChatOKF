@@ -1,0 +1,15 @@
+🧽 Uzsūcu kontekstu 🧽
+👄 Košļāju zilbes 👄
+🍽️ Patērēju pieprasījumu 🍽️
+🕵️ Atšifrēju taustiņsitienus 🕵️
+👽 Dekodēju cilvēku valodu 👽
+🧲 Izvelku nodomu 🧲
+⛽ Uzpildos ar tekstu ⛽
+🪙 Uzņemu tokenus 🪙
+🌳 Parsēju gramatiku 🌳
+🧠 Lasu domas 🧠
+📡 Skenēju ievadi 📡
+🐍 Noriju sintaksi 🐍
+🤷 Tulkoju drukas kļūdas 🤷
+🧶 Atpinu vārdus 🧶
+🌪️ Putekļsūcu rakstzīmes 🌪️

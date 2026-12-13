@@ -54,9 +54,27 @@ final class KVCache {
     }
 }
 
+struct AttnWeights {
+    let wq: GGUFTensor
+    let wk: GGUFTensor
+    let wv: GGUFTensor
+    let wo: GGUFTensor
+    let qNorm: GGUFTensor
+    let kNorm: GGUFTensor
+}
+
 enum Attn {
     static func step(_ n: [Float], _ L: QwenLayer, _ kv: KVCache, pos: Int,
-                     _ cfg: QwenConfig, _ fold: HadamardFold? = nil) -> [Float] {
+                     _ cfg: QwenConfig,
+                     _ fold: HadamardFold? = nil) -> [Float] {
+        step(n, AttnWeights(wq: L.wq!, wk: L.wk!, wv: L.wv!, wo: L.wo!,
+                            qNorm: L.qNorm!, kNorm: L.kNorm!),
+             kv, pos: pos, cfg, fold)
+    }
+
+    static func step(_ n: [Float], _ L: AttnWeights, _ kv: KVCache, pos: Int,
+                     _ cfg: QwenConfig, _ fold: HadamardFold? = nil,
+                     cells: [Int]? = nil) -> [Float] {
         let hd = cfg.headDim, nH = cfg.nHead, nKV = cfg.nHeadKV
         let group = nH / nKV
 
@@ -65,10 +83,10 @@ enum Attn {
         var q = [Float](repeating: 0, count: hd * nH)
         var gate: [Float] = []
         if cfg.dense {
-            QB.matvec(L.wq!, x: Hadamard.input(n, L.wq!, fold), out: &q)
+            QB.matvec(L.wq, x: Hadamard.input(n, L.wq, fold), out: &q)
         } else {
             var qFull = [Float](repeating: 0, count: hd * 2 * nH)
-            QB.matvec(L.wq!, x: Hadamard.input(n, L.wq!, fold), out: &qFull)
+            QB.matvec(L.wq, x: Hadamard.input(n, L.wq, fold), out: &qFull)
             gate = [Float](repeating: 0, count: hd * nH)
             for h in 0..<nH {
                 let src = h * hd * 2
@@ -79,11 +97,11 @@ enum Attn {
             }
         }
         var kCur = [Float](repeating: 0, count: hd * nKV)
-        QB.matvec(L.wk!, x: Hadamard.input(n, L.wk!, fold), out: &kCur)
+        QB.matvec(L.wk, x: Hadamard.input(n, L.wk, fold), out: &kCur)
         var vCur = [Float](repeating: 0, count: hd * nKV)
-        QB.matvec(L.wv!, x: Hadamard.input(n, L.wv!, fold), out: &vCur)
+        QB.matvec(L.wv, x: Hadamard.input(n, L.wv, fold), out: &vCur)
 
-        let qn = F32T.ptr(L.qNorm!), kn = F32T.ptr(L.kNorm!)
+        let qn = F32T.ptr(L.qNorm), kn = F32T.ptr(L.kNorm)
         Kern.rmsnormRows(&q, d: hd, rows: nH, w: qn, eps: cfg.eps)
         Kern.rmsnormRows(&kCur, d: hd, rows: nKV, w: kn, eps: cfg.eps)
 
@@ -91,7 +109,8 @@ enum Attn {
         Kern.ropeNeox(&kCur, headDim: hd, nHead: nKV, nRot: cfg.nRot, base: cfg.ropeBase, pos: pos)
 
         kv.append(kCur, vCur)
-        let T = kv.len
+        let keys = cells ?? Array(0..<kv.len)
+        let T = keys.count
         let scale = 1 / Float(hd).squareRoot()
 
         var attnOut = [Float](repeating: 0, count: hd * nH)
@@ -99,16 +118,16 @@ enum Attn {
             let kvh = h / group
             let qh = h * hd
             var scores = [Float](repeating: 0, count: T)
-            for t in 0..<T {
+            for (j, t) in keys.enumerated() {
                 var s: Float = 0
                 for (i, kti) in kv.kBase(t, kvh, hd).enumerated() {
                     s += q[qh + i] * kti
                 }
-                scores[t] = s * scale
+                scores[j] = s * scale
             }
             Kern.softmaxInPlace(&scores, T)
-            for t in 0..<T {
-                let w = scores[t]
+            for (j, t) in keys.enumerated() {
+                let w = scores[j]
                 for (i, vti) in kv.vBase(t, kvh, hd).enumerated() {
                     attnOut[qh + i] += w * vti
                 }
@@ -120,7 +139,7 @@ enum Attn {
         }
 
         var out = [Float](repeating: 0, count: cfg.nEmbd)
-        QB.matvec(L.wo!, x: Hadamard.input(attnOut, L.wo!, fold), out: &out)
+        QB.matvec(L.wo, x: Hadamard.input(attnOut, L.wo, fold), out: &out)
         return out
     }
 }

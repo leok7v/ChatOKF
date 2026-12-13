@@ -1,0 +1,1 @@
+Ein Sparkonto startet mit 1.000 Dollar und bringt jedes Jahr 5% Zinsen, sodass sich der Kontostand jedes Jahr mit 1,05 multipliziert. Berechne mit dem Taschenrechner den Kontostand nach 22 Jahren.

@@ -1,0 +1,1 @@
+Az Euler-féle e^(ix) = cos(x) + i*sin(x) képlet és a számológéped segítségével vizsgáld meg ezeket: e^i (egy radián az egységkörön), az Euler-azonosság e^(i*pi) + 1 = 0, i^i, sqrt(i) és ln(-1). Számold ki mindegyiket, és röviden magyarázd el, mit jelent geometriailag.

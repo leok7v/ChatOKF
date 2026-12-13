@@ -155,6 +155,35 @@ public struct HubFetch: Sendable {
         return out
     }
 
+    public static func completePath(_ file: URL) -> String? {
+        let whole = ModelCatalog.isComplete(file.deletingLastPathComponent())
+            && FileManager.default.fileExists(atPath: file.path)
+        return whole ? file.path : nil
+    }
+
+    public static func fetchFailure(
+        repo: String, into home: URL, revision: String, file: String,
+        background: Bool, tag: String,
+        report: @escaping @Sendable (Status) -> Void
+    ) async -> String? {
+        var failure: String? = "download failed, check your connection"
+        do {
+            _ = try await fetch(
+                repo: repo, into: home, revision: revision,
+                files: [file], excludeFromBackup: true,
+                background: background, report: report)
+            failure = nil
+        } catch HubError.digest {
+            failure = "download failed verification, try again"
+        } catch HubError.space(let needed, let free, let freeable) {
+            failure = spaceMessage(needed: needed, free: free,
+                                   freeable: freeable)
+        } catch {
+            Diag.shared.report(.net, "[\(tag)] fetch failed: \(error)")
+        }
+        return failure
+    }
+
     static func prune(_ dest: URL, keep sha: String) {
         let fm = FileManager.default
         let kids = (try? fm.contentsOfDirectory(at: dest,
@@ -299,6 +328,11 @@ public struct HubFetch: Sendable {
         Diag.memoryDetail?("fetch moved \(e.path)")
     }
 
+    static func accepts(_ code: Int, range: String?) -> Bool {
+        code == 206 || (code == 200 && (range ?? "bytes=0-")
+            .hasPrefix("bytes=0-"))
+    }
+
     static func fatal(_ error: Error) -> Bool {
         var out = error is CancellationError
         if case HubError.space = error { out = true }
@@ -326,14 +360,8 @@ public struct HubFetch: Sendable {
                        _ configuration: URLSessionConfiguration,
                        _ onBytes: @escaping @Sendable (Int64) -> Void)
         async throws {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: part.path) {
-            fm.createFile(atPath: part.path, contents: nil)
-        }
-        let have = try assemble(part)
+        let have = try await claimed(part, e.size)
         if have < e.size {
-            try await reserve(part, e.size)
-            try commit(part, have)
             let refresh = try need(Hub.refresh(for: url), url.absoluteString)
             let token = try await Hub.token(refresh,
                                             configuration: configuration)
@@ -354,14 +382,8 @@ public struct HubFetch: Sendable {
                      _ onBytes: @escaping @Sendable (Int64) -> Void,
                      span: Int64 = HubFetch.span)
         async throws {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: part.path) {
-            fm.createFile(atPath: part.path, contents: nil)
-        }
-        let have = try assemble(part)
+        let have = try await claimed(part, e.size)
         if have < e.size {
-            try await reserve(part, e.size)
-            try commit(part, have)
             let ledger = Ledger(part, have, e.size, span, onBytes)
             try await withTaskCancellationHandler {
                 try await withThrowingTaskGroup(of: Void.self) { group in
@@ -376,6 +398,19 @@ public struct HubFetch: Sendable {
                 pump.abort()
             }
         }
+    }
+
+    static func claimed(_ part: URL, _ size: Int64) async throws -> Int64 {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: part.path) {
+            fm.createFile(atPath: part.path, contents: nil)
+        }
+        let have = try assemble(part)
+        if have < size {
+            try await reserve(part, size)
+            try commit(part, have)
+        }
+        return have
     }
 
     static func run(_ lane: Int, _ url: URL, _ pump: Pump,
@@ -485,8 +520,13 @@ public struct HubFetch: Sendable {
     }
 
     static func sha256(_ file: URL) throws -> String {
+        try digest(file, SHA256())
+    }
+
+    static func digest<H: HashFunction>(_ file: URL,
+                                        _ seeded: H) throws -> String {
         let h = try FileHandle(forReadingFrom: file)
-        var d = SHA256()
+        var d = seeded
         // FileHandle.read returns autoreleased NSData and a tight loop has no
         // pool, so without one per chunk a multi-GB file lives to the end.
         var more = true
@@ -508,23 +548,9 @@ public struct HubFetch: Sendable {
         let fm = FileManager.default
         let attrs = try fm.attributesOfItem(atPath: file.path)
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let h = try FileHandle(forReadingFrom: file)
         var d = Insecure.SHA1()
         d.update(data: Data("blob \(size)\0".utf8))
-        // Same pool, same reason -- see sha256 above.
-        var more = true
-        while more {
-            try autoreleasepool {
-                let c = try h.read(upToCount: chunk)
-                if let c, !c.isEmpty {
-                    d.update(data: c)
-                } else {
-                    more = false
-                }
-            }
-        }
-        try h.close()
-        return hex(d.finalize())
+        return try digest(file, d)
     }
 
     static func page(_ url: String) async throws -> (Data, String?) {
@@ -628,41 +654,21 @@ final class Ledger: @unchecked Sendable {
         self.next = have
     }
 
-    private enum Offer {
-        case piece(Int64)
-        case wait
-        case done
-    }
-
-    private func offer() -> Offer {
+    private func offer() -> Offer<Int64> {
         lock.lock()
         defer { lock.unlock() }
-        var out = Offer.wait
+        var out = Offer<Int64>.wait
         if next >= size || BackgroundGate.shared.parked {
             out = .done
         } else if next < have + span * Int64(HubFetch.lead) {
-            out = .piece(next)
+            out = .item(next)
             next += span
         }
         return out
     }
 
     func take() async throws -> Int64? {
-        var out: Int64? = nil
-        var wait = true
-        while wait {
-            try Task.checkCancellation()
-            switch offer() {
-            case .piece(let at):
-                out = at
-                wait = false
-            case .done:
-                wait = false
-            case .wait:
-                try await Task.sleep(for: .milliseconds(100))
-            }
-        }
-        return out
+        try await Offer.taken { offer() }
     }
 
     func live(_ lane: Int, _ n: Int64) {
@@ -718,52 +724,28 @@ final class Pump: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let recycle = 8
 
     let configuration: URLSessionConfiguration
+    private let sessions: LaneSessions
     private let lock = NSLock()
     private var waiters: [Int: Waiter] = [:]
-    private var live: [Int: URLSession] = [:]
-    private var served: [Int: Int] = [:]
     private var seq = 0
 
     init(configuration: URLSessionConfiguration = .default) {
         self.configuration = configuration
+        sessions = LaneSessions(configuration: configuration,
+                                recycle: Pump.recycle)
         super.init()
     }
 
-    private func session(_ lane: Int) -> URLSession {
-        lock.lock()
-        let n = (served[lane] ?? 0) + 1
-        var s = live[lane]
-        if n > Pump.recycle {
-            s?.finishTasksAndInvalidate()
-            s = nil
-        }
-        let out = s ?? URLSession(configuration: configuration,
-                                  delegate: self, delegateQueue: nil)
-        served[lane] = s == nil ? 1 : n
-        live[lane] = out
-        lock.unlock()
-        return out
-    }
-
     func done() {
-        for s in drop() {
+        for s in sessions.drop() {
             s.finishTasksAndInvalidate()
         }
     }
 
     func abort() {
-        for s in drop() {
+        for s in sessions.drop() {
             s.invalidateAndCancel()
         }
-    }
-
-    private func drop() -> [URLSession] {
-        lock.lock()
-        let all = Array(live.values)
-        live.removeAll()
-        served.removeAll()
-        lock.unlock()
-        return all
     }
 
     private func take(_ task: URLSessionTask) -> Waiter? {
@@ -794,7 +776,7 @@ final class Pump: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let sink = try FileHandle(forWritingTo: part)
         try sink.seek(toOffset: UInt64(offset))
         return try await withCheckedThrowingContinuation { cont in
-            let s = session(lane)
+            let s = sessions.session(lane, delegate: self)
             let task = s.dataTask(with: req)
             lock.lock()
             seq += 1
@@ -811,7 +793,8 @@ final class Pump: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                     completionHandler: @escaping @Sendable
                         (URLSession.ResponseDisposition) -> Void) {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let ok = code == 200 || code == 206
+        let ok = HubFetch.accepts(code, range: dataTask.originalRequest?
+            .value(forHTTPHeaderField: "Range"))
         if !ok {
             settle(dataTask, HubError.http(
                 code, dataTask.originalRequest?.url?.absoluteString ?? ""))

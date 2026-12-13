@@ -1,0 +1,1 @@
+Bäcker geben jede Zutat als Prozentsatz des Mehlgewichts an. In meinem Keksrezept beträgt die Butter 65% des Mehls. Ich habe 350 Gramm Mehl. Berechne mit dem Taschenrechner, wie viele Gramm Butter ich brauche.

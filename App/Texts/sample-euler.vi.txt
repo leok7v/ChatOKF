@@ -1,0 +1,1 @@
+Hãy dùng công thức Euler e^(ix) = cos(x) + i*sin(x) và máy tính để khám phá: e^i (một radian quanh đường tròn đơn vị), đẳng thức Euler e^(i*pi) + 1 = 0, i^i, sqrt(i) và ln(-1). Hãy tính từng giá trị và giải thích ngắn gọn ý nghĩa hình học của nó.

@@ -1,0 +1,1 @@
+Erkunde mit der Eulerschen Formel e^(ix) = cos(x) + i*sin(x) und deinem Taschenrechner: e^i (ein Radiant entlang des Einheitskreises), die Eulersche Identität e^(i*pi) + 1 = 0, i^i, sqrt(i) und ln(-1). Berechne jeden Ausdruck und erkläre kurz, was er geometrisch bedeutet.

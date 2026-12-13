@@ -1,0 +1,1 @@
+Kepėjai kiekvieną ingredientą sveria procentais nuo miltų svorio. Mano sausainių recepte sviesto yra 65% miltų svorio. Turiu 350 gramų miltų. Skaičiuotuvu apskaičiuok, kiek gramų sviesto man reikia.

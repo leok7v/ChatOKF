@@ -44,7 +44,7 @@ enum StateBytes {
     static func keyed<V>(_ r: inout Reader,
                          _ payload: (inout Reader) -> V) -> [Int: V] {
         var out: [Int: V] = [:]
-        for _ in 0..<r.int() {
+        for _ in 0..<r.count() {
             let key = r.int()
             out[key] = payload(&r)
         }
@@ -78,13 +78,18 @@ enum StateBytes {
             return out
         }
 
+        mutating func count() -> Int {
+            let n = int()
+            return min(max(n, 0), max(raw.count - at, 0) / 8)
+        }
+
         mutating func bytes() -> UnsafeRawBufferPointer {
             let n = max(int(), 0)
             let from = min(at, raw.count)
-            let whole = at + n <= raw.count
+            let whole = n <= raw.count - from
             let out = UnsafeRawBufferPointer(
-                rebasing: raw[from ..< (whole ? at + n : from)])
-            at += n
+                rebasing: raw[from ..< (whole ? from + n : from)])
+            at = whole ? from + n : raw.count
             return out
         }
 

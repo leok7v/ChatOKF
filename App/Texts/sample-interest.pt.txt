@@ -1,0 +1,1 @@
+Uma conta poupança começa com US$ 1.000 e rende 5% de juros ao ano, então a cada ano o saldo é multiplicado por 1,05. Use a calculadora para descobrir o saldo depois de 22 anos.

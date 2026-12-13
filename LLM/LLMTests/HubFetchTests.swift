@@ -192,9 +192,10 @@ private final class Served: @unchecked Sendable {
     private var slowEvery = 0
     private var delay: TimeInterval = 0
     private var round = 0
+    private var whole = false
 
     func reset(_ blob: Data, failAt: Int64? = nil, slowEvery: Int = 0,
-               delay: TimeInterval = 0) {
+               delay: TimeInterval = 0, whole: Bool = false) {
         lock.lock()
         round += 1
         self.blob = blob
@@ -203,6 +204,7 @@ private final class Served: @unchecked Sendable {
         self.failAt = failAt
         self.slowEvery = slowEvery
         self.delay = delay
+        self.whole = whole
         lock.unlock()
     }
 
@@ -210,6 +212,7 @@ private final class Served: @unchecked Sendable {
         let fail: Bool
         let sleep: TimeInterval
         let round: Int
+        let whole: Bool
     }
 
     func plan(_ from: Int64) -> Plan {
@@ -218,7 +221,8 @@ private final class Served: @unchecked Sendable {
         let fail = failAt == from
         if fail { failAt = nil }
         let slow = slowEvery > 0 && count % slowEvery == 0
-        let out = Plan(fail: fail, sleep: slow ? delay : 0, round: round)
+        let out = Plan(fail: fail, sleep: slow ? delay : 0, round: round,
+                       whole: whole)
         lock.unlock()
         return out
     }
@@ -277,13 +281,16 @@ private final class RangeServer: URLProtocol {
             client?.urlProtocol(self, didFailWithError:
                                 URLError(.networkConnectionLost))
         } else if let url = request.url {
-            let body = RangeServer.store.body(from, to, round: plan.round)
-            let last = from + Int64(body.count) - 1
+            let first = plan.whole ? 0 : from
+            let body = RangeServer.store.body(
+                first, plan.whole ? Int64.max - 1 : to, round: plan.round)
+            let last = first + Int64(body.count) - 1
             let head = [
                 "Content-Length": "\(body.count)",
-                "Content-Range": "bytes \(from)-\(last)/*",
+                "Content-Range": "bytes \(first)-\(last)/*",
             ]
-            let resp = HTTPURLResponse(url: url, statusCode: 206,
+            let resp = HTTPURLResponse(url: url,
+                                       statusCode: plan.whole ? 200 : 206,
                                        httpVersion: "HTTP/1.1",
                                        headerFields: head)
             if let resp {
@@ -499,6 +506,26 @@ struct HubFetchTests {
         try await HubFetch.fill(u, e, part, p, { _ in }, span: span)
         #expect(RangeServer.store.sent == e.size - have)
         #expect(throws: Never.self) { try HubFetch.verify(part, e) }
+        p.done()
+        drop(part)
+    }
+
+    @Test func aServerThatIgnoresTheRangeGrowsNoPart() async throws {
+        let span: Int64 = 256 << 10
+        let (blob, e) = fixture(8, span)
+        let part = scratch()
+        RangeServer.store.reset(blob, whole: true)
+        let p = pump()
+        await #expect(throws: (any Error).self) {
+            try await HubFetch.fill(try url(), e, part, p, { _ in },
+                                    span: span)
+        }
+        #expect(HubFetch.size(part) == e.size,
+                "a whole file written at an offset grew the part")
+        #expect(HubFetch.accepts(206, range: "bytes=262144-524287"))
+        #expect(HubFetch.accepts(200, range: "bytes=0-262143"))
+        #expect(!HubFetch.accepts(200, range: "bytes=262144-524287"))
+        #expect(!HubFetch.accepts(416, range: "bytes=0-1"))
         p.done()
         drop(part)
     }

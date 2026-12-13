@@ -49,6 +49,16 @@ struct VisionBlockChunkTests {
         #expect(Gemma4Config.chunkLength(blocks, at: 0, want: 128) == 300)
     }
 
+    @Test func aBlockRidesWholeAfterFaultsCutTheWidthToOne() {
+        let blocks = table(80, [(10, 73)])
+        #expect(Gemma4MetalEngine.rows(blocks, at: 10, width: 1, left: 70,
+                                       chunked: true) == 63)
+        #expect(Gemma4MetalEngine.rows(blocks, at: 0, width: 1, left: 80,
+                                       chunked: true) == 1)
+        #expect(Gemma4MetalEngine.rows(blocks, at: 10, width: 128,
+                                       left: 70, chunked: false) == 1)
+    }
+
     // The whole-turn invariant.
     @Test func theWalkTilesATurnAndNeverCutsABlock() {
         var runs: [(Int, Int)] = []

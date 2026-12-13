@@ -647,14 +647,10 @@ private final class JinjaEngine {
     }
 
     private func filterUnique(_ v: JinjaValue) -> JinjaValue {
-        let n = seqLen(v)
         var items: [JinjaValue] = []
-        var i = 0
-        while i < n {
-            let e = seqIndex(v, i)
+        for e in listItems(materialize(v)) {
             let seen = items.contains(where: { x in jvEq(x, e) })
             if !seen { items.append(e) }
-            i += 1
         }
         return .list(items)
     }
@@ -674,24 +670,15 @@ private final class JinjaEngine {
     }
 
     private func filterSum(_ v: JinjaValue) -> Int {
-        let n = seqLen(v)
         var s = 0
-        var i = 0
-        while i < n {
-            if case .int(let x) = seqIndex(v, i) { s += x }
-            i += 1
+        for e in listItems(materialize(v)) {
+            if case .int(let x) = e { s += x }
         }
         return s
     }
 
     private func joinSeq(_ v: JinjaValue, _ sep: String) -> JinjaValue {
-        let n = seqLen(v)
-        var parts: [String] = []
-        var i = 0
-        while i < n {
-            parts.append(toStr(seqIndex(v, i)))
-            i += 1
-        }
+        let parts = listItems(materialize(v)).map { e in toStr(e) }
         return .str(parts.joined(separator: sep))
     }
 
@@ -699,17 +686,13 @@ private final class JinjaEngine {
                         _ ca: CallArgs) throws -> JinjaValue {
         let attr = kwGet(ca, "attribute")
         let fn = ca.pos.count > 0 ? asStr(ca.pos[0]) : ""
-        let n = seqLen(v)
         var items: [JinjaValue] = []
-        var i = 0
-        while i < n {
-            let e = seqIndex(v, i)
+        for e in listItems(materialize(v)) {
             if case .str(let a) = attr {
                 items.append(getAttr(e, a))
             } else {
                 items.append(try applyFilter(e, fn, CallArgs()))
             }
-            i += 1
         }
         return .list(items)
     }
@@ -724,16 +707,12 @@ private final class JinjaEngine {
         let tst = hasTst ? ca.pos[ti] : JinjaValue.undefined
         let hasArg = ca.pos.count > ti + 1
         let targ = hasArg ? ca.pos[ti + 1] : JinjaValue.undefined
-        let n = seqLen(v)
         var items: [JinjaValue] = []
-        var i = 0
-        while i < n {
-            let e = seqIndex(v, i)
+        for e in listItems(materialize(v)) {
             let t = sortKey(e, attr)
             let keep = hasTst
                 ? try doTest(t, asStr(tst), targ, hasArg) : truthy(t)
             if keep != rej { items.append(e) }
-            i += 1
         }
         return .list(items)
     }

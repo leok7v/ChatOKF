@@ -1,0 +1,1 @@
+Spořicí účet začíná s 1 000 dolary a každý rok nese úrok 5 %, takže se zůstatek každý rok násobí číslem 1,05. Spočítej na kalkulačce zůstatek po 22 letech.

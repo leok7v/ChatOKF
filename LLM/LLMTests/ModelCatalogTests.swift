@@ -36,6 +36,14 @@ struct ModelCatalogTests {
         #expect(ModelCatalog.sources.count == ModelCatalog.ggufFiles.count)
     }
 
+    @Test func everyRevisionIsACommitHash() {
+        for (name, src) in ModelCatalog.sources {
+            let hex = src.revision.allSatisfy { c in c.isHexDigit }
+            #expect(src.revision.count == 40 && hex,
+                    "\(name) is pinned to \(src.revision)")
+        }
+    }
+
     @Test func staleRevisionsAreDropped() throws {
         let fm = FileManager.default
         let dest = try store()
@@ -80,13 +88,15 @@ struct ModelCatalogTests {
 
     @Test func anEarlierDownloadRunsUntilTheNewOneIsComplete() throws {
         let fm = FileManager.default
-        for (name, sets) in ModelCatalog.earlier {
+        let moved = ModelCatalog.earlier.filter { name, sets in
+            sets.first?.revision != ModelCatalog.source(name)?.revision
+        }
+        for (name, sets) in moved {
             let dest = try store()
             defer { try? fm.removeItem(at: dest) }
             let pin = try #require(ModelCatalog.source(name)?.revision)
             let file = try #require(ModelCatalog.ggufFiles[name])
             let was = try #require(sets.first)
-            #expect(was.revision != pin)
             let old = try seed(dest, was.revision, was.file, name: name)
             finish(old)
             #expect(ModelCatalog.ggufPath(name, in: dest) == old.path)
@@ -100,7 +110,24 @@ struct ModelCatalogTests {
             #expect(ModelCatalog.ggufPath(name, in: dest) == new.path)
             #expect(!fm.fileExists(atPath: old.path))
         }
-        #expect(ModelCatalog.earlier.count >= 3)
+        #expect(moved.count >= 4)
+    }
+
+    @Test func anEarlierFileOfTheSameRevisionRunsUntilTheNewOneLands()
+        throws {
+        let fm = FileManager.default
+        let name = "gemma-4-12B"
+        let dest = try store()
+        defer { try? fm.removeItem(at: dest) }
+        let pin = try #require(ModelCatalog.source(name)?.revision)
+        let file = try #require(ModelCatalog.ggufFiles[name])
+        let was = try #require(ModelCatalog.earlier[name]?.first)
+        #expect(was.revision == pin && was.file != file)
+        let old = try seed(dest, pin, was.file, name: name)
+        finish(old)
+        #expect(ModelCatalog.ggufPath(name, in: dest) == old.path)
+        let new = try seed(dest, pin, file, name: name)
+        #expect(ModelCatalog.ggufPath(name, in: dest) == new.path)
     }
 
     @Test func anEmptyStoreIsLeftAlone() throws {

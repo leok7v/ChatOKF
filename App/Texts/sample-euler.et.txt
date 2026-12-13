@@ -1,0 +1,1 @@
+Uuri Euleri valemi e^(ix) = cos(x) + i*sin(x) ja oma kalkulaatori abil: e^i (üks radiaan mööda ühikringjoont), Euleri samasus e^(i*pi) + 1 = 0, i^i, sqrt(i) ja ln(-1). Arvuta igaüks välja ja selgita lühidalt, mida see geomeetriliselt tähendab.

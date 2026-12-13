@@ -1,0 +1,20 @@
+📚 Je consulte la bibliothèque 📚
+🔎 Je fais une recherche 🔎
+📖 Je lis l'article 📖
+🗂️ Je vérifie l'index 🗂️
+🏛️ Je fouille les archives 🏛️
+📕 Je feuillette l'encyclopédie 📕
+🧭 Je cherche la source 🧭
+📜 Je déroule le parchemin 📜
+🕯️ J'étudie à la bougie 🕯️
+🔦 Je parcours les rayonnages 🔦
+📔 Je tourne les pages 📔
+🧑‍🏫 Je demande au bibliothécaire 🧑‍🏫
+🗃️ Je sors les fiches du catalogue 🗃️
+📗 Je croise les renvois 📗
+🪜 J'atteins l'étagère du haut 🪜
+🔖 Je marque le passage 🔖
+📰 Je survole la notice 📰
+🧠 Je recoupe les faits 🧠
+📎 Je rassemble les citations 📎
+🗺️ Je remonte la note de bas de page 🗺️

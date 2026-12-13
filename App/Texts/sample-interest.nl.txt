@@ -1,0 +1,1 @@
+Een spaarrekening begint met 1.000 dollar en levert elk jaar 5% rente op, dus elk jaar wordt het saldo met 1,05 vermenigvuldigd. Bereken met de rekenmachine het saldo na 22 jaar.

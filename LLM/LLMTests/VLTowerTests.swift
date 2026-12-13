@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 @testable import LLM
 
@@ -54,6 +56,50 @@ struct VLTowerTests {
         #expect(exact.w == 768 && exact.h == 768)
     }
 
+    private static func picture(_ w: Int, _ h: Int) -> CGImage? {
+        let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        ctx?.setFillColor(red: 0.8, green: 0.4, blue: 0.1, alpha: 1)
+        ctx?.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx?.makeImage()
+    }
+
+    @Test func nativePixelsUseTheMeanAndTheStdOfTheTower() throws {
+        let img = try #require(VLTowerTests.picture(64, 64))
+        let rgb = try #require(Resample.bicubicRGB(img, 64, 64))
+        let half = [Float](repeating: 0.5, count: 3)
+        let plain = try VisionPreprocess.native(
+            img, factor: 32, maxPixels: 64 * 64, minPixels: 64 * 64,
+            mean: half, std: half)
+        #expect(plain.w == 64 && plain.h == 64)
+        #expect(plain.pixels == rgb.map { v in Float(v) / 127.5 - 1 })
+        let mean: [Float] = [0.48, 0.46, 0.41]
+        let std: [Float] = [0.27, 0.26, 0.28]
+        let cut = try VisionPreprocess.native(
+            img, factor: 32, maxPixels: 64 * 64, minPixels: 64 * 64,
+            mean: mean, std: std)
+        let worst = rgb.indices.map { i in
+            abs(cut.pixels[i]
+                - (Float(rgb[i]) / 255 - mean[i % 3]) / std[i % 3])
+        }.max() ?? 1
+        #expect(worst < 1e-5)
+        #expect(cut.pixels != plain.pixels)
+    }
+
+    @Test func aPictureTakenSidewaysReachesTheTowerUpright() throws {
+        let img = try #require(VLTowerTests.picture(8, 4))
+        let buf = NSMutableData()
+        let dst = try #require(CGImageDestinationCreateWithData(
+            buf, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(
+            dst, img, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dst))
+        let seen = try #require(VisionPreprocess.decodeCapped(buf as Data))
+        #expect(seen.width == 4 && seen.height == 8)
+    }
+
     @Test func expandSpansDropsTheTemplatesWrap() {
         let span = SoftSpan(placeholder: 9, ids: [5, 7, 9, 9, 8, 6, 7, 9, 8],
                             features: [Float](repeating: 0, count: 3),
@@ -97,7 +143,7 @@ struct VLTowerTests {
         let path = try #require(qwenGgufPath)
         let chat = try QwenMetalChat(ggufPath: path)
         let backend = chat.backend()
-        let media = try #require(backend.media())
+        let media = try #require(chat.media())
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -135,7 +181,7 @@ struct VLTowerTests {
         await backend.reset()
         #expect(!backend.shouldStop())
         #expect(await backend.queuedCount() == 0)
-        #expect(await backend.supportsVision())
+        #expect(await backend.supportsSoftTokens())
         #expect(backend.drainSpecTurn() == nil)
     }
 
@@ -143,7 +189,7 @@ struct VLTowerTests {
         let path = try #require(qwenGgufPath)
         let chat = try QwenMetalChat(ggufPath: path)
         let backend = chat.backend()
-        let media = try #require(backend.media())
+        let media = try #require(chat.media())
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()

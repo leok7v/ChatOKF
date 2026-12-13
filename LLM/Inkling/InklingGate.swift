@@ -98,54 +98,6 @@ public enum InklingGate {
         return out.joined(separator: "\n")
     }
 
-    static func depths(to deepest: Int, room: Int) -> [Int] {
-        var out = [0]
-        var d = 1024
-        while d + room <= deepest {
-            out.append(d)
-            d *= 2
-        }
-        if deepest - room > out[out.count - 1] { out.append(deepest - room) }
-        return out
-    }
-
-    public static func ladder(path: String, deepest: Int, prefill: Int,
-                              decode: Int, batch: Int,
-                              half: Bool = false, room: Int? = nil,
-                              start: Int = InklingMetal.start,
-                              tensors: Bool = true) throws -> String {
-        let rungs = depths(to: deepest, room: prefill + decode)
-        let engine = try InklingMetal(path: path,
-                                      capacity: max(deepest, room ?? 0),
-                                      half: half, start: start)
-        engine.tensors = tensors
-        engine.width = batch
-        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
-        let draw = { (count: Int) -> [Int32] in
-            (0..<count).map { _ in
-                seed = seed &* 6364136223846793005 &+ 1442695040888963407
-                return Int32((seed >> 33) % UInt64(engine.cfg.nVocab))
-            }
-        }
-        _ = engine.extend(draw(4))
-        engine.reset()
-        var out: [String] = []
-        for depth in rungs {
-            _ = engine.extend(draw(depth - engine.pos))
-            var began = Date()
-            var next = engine.extend(draw(prefill))
-            let read = Date().timeIntervalSince(began)
-            began = Date()
-            for _ in 0..<decode { next = engine.decode(next) }
-            let wrote = Date().timeIntervalSince(began)
-            out.append(String(
-                format: "depth %5d  pp%d %7.1f t/s  tg%d %5.1f t/s", depth,
-                prefill, Double(prefill) / read, decode,
-                Double(decode) / wrote))
-        }
-        return out.joined(separator: "\n")
-    }
-
     static func faults() -> Int {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)

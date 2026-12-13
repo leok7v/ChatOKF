@@ -1,7 +1,8 @@
 # ChatOKF
 
 A pure-Swift chat app that runs GGUF models on Metal and SIMD: the ternary
-Bonsai models, the Qwen hybrids they are built from, and gemma 4. macOS and
+Bonsai models, the Qwen hybrids they are built from, gemma 4, Inkling 2
+Mini and Qwen4 35B-A3B. macOS and
 iOS from one codebase, with images, audio and video on the models that
 have towers for them.
 
@@ -123,7 +124,7 @@ On an M5 drafting helps the 27B only, so the app drafts for the 27B alone
 there. With one token drafted ahead the 4B decoded at 158 tok/s and the 9B at
 116 tok/s, slower than without.
 
-Inkling 2 Mini is a 16.6 GB download that the Mac app offers from 32 GB of
+Inkling 2 Mini is a 16.6 GB download that the Mac app offers from 24 GB of
 memory. On the M5 Max on 2026-12-06, with the context already filled to a
 depth, three runs each:
 
@@ -138,18 +139,35 @@ decoding of three chat prompts read 58.0 tok/s against 47.6 without, on
 2026-12-07. At the model's own sampling temperature of 1 the same runs read
 49.0 against 45.8.
 
+Qwen4 35B-A3B is a 36.5 GB download that the Mac app offers from 48 GB of
+memory. One file holds the network, its n-gram table, the draft head and the
+vision tower. On the M5 Max on 2026-12-11, plain decode with the context
+already filled to a depth, three rounds each:
+
+| Context depth | Prefill pp512 | Decode tg128 |
+|--:|--:|--:|
+| 512 | 2900 tok/s | 85 tok/s |
+| 2048 | 2510 tok/s | 76 tok/s |
+| 8192 | 1650 tok/s | 75.5 tok/s |
+
+With its draft head, which the app uses, real text decodes at about 100
+tok/s after a short prompt.
+
 <sub>MacBook Air (M3): 10-core GPU; 8-core CPU (4 performance + 4
 efficiency); 100 GB/s unified-memory bandwidth; 24 GB RAM. MacBook Pro (M5
 Max): 40-core GPU; 18-core CPU (6 super + 12 performance); 614 GB/s
 unified-memory bandwidth; 48 GB RAM.</sub>
 
-On iPhone, one run each on 2026-12-02, 64 decoded tokens:
+On iPhone, 64 decoded tokens. The 16e rows of the 4B, the 9B and Gemma are
+two cooled runs each of plain decode on 2026-12-11. The other rows are one
+run each on 2026-12-02:
 
 | iPhone | Model | Prefill pp512 | Decode |
 |---|---|--:|--:|
 | 16e (A18, 8 GB) | Bonsai 2 2B | 347 tok/s | 42.9 tok/s |
-| 16e (A18, 8 GB) | Bonsai 2 4B | 120 tok/s | 24.5 tok/s, drafting |
-| 16e (A18, 8 GB) | Bonsai 2 9B | 65 tok/s | 12.1 tok/s |
+| 16e (A18, 8 GB) | Bonsai 2 4B | 104 to 120 tok/s | 21.3 tok/s |
+| 16e (A18, 8 GB) | Bonsai 2 9B | 53 to 59 tok/s | 12.4 tok/s |
+| 16e (A18, 8 GB) | Gemma 4 E4B | 120 tok/s | 14.7 tok/s |
 | 12 mini (A14, 4 GB) | Bonsai 2 2B | 146 tok/s | 27.7 tok/s |
 | SE 2nd generation (A13, 3 GB) | Bonsai 2 2B | 20 tok/s | 6.1 tok/s |
 
@@ -163,8 +181,12 @@ M=~/Library/Containers/io.github.leok7v.ChatOKF/Data/Library/Application\ Suppor
 for rep in 1 2 3; do for f in $M/*/*/*.ggxf; do
   sleep 120; echo "${f:t} $($T $f --bench --ctx 512 2>/dev/null | grep t/s)"
   [[ $f == *MTP* ]] && { sleep 120; echo "${f:t} $($T $f --mtp-bench --spec-n 1 2>/dev/null | grep t/s) " }
+  [[ $f == *12b*mtp* ]] && { sleep 120; echo "${f:t} drafted $($T $f --bench --ctx 512 --drafted 2>/dev/null | grep t/s)" }
 done; done
 ```
+
+`--bench` is plain decoding for every model. The second line times a
+Bonsai model with its draft head, and the third the gemma 12B with its.
 
 Prefill speed is the number that matters most in agentic use: when the model
 searches the web, reads a Wikipedia article, or pulls in a news story, every

@@ -4,7 +4,7 @@ import SwiftUI
 
 @main struct ChatOKFApp: App {
 
-    @State private var model = ChatModel()
+    @State private var model = LaunchWipe.model()
 
     static let underTest = ProcessInfo.processInfo
         .environment["XCTestConfigurationFilePath"] != nil

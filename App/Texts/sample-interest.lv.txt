@@ -1,0 +1,1 @@
+Krājkontā sākumā ir 1000 dolāru ar 5% gada procentu likmi, tāpēc katru gadu atlikums tiek reizināts ar 1,05. Ar kalkulatoru aprēķini atlikumu pēc 22 gadiem.

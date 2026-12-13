@@ -193,7 +193,11 @@ final class InklingDraft {
         let n = try need("block_count")
         let pattern = g.ints(a + "attention.sliding_window_pattern") ?? []
         let targets = g.ints(a + "target_layers") ?? []
-        let table = g.tensor(lead! + "markov_w1.weight")
+        let found = g.maybe(lead! + "markov_w1.weight")
+        if found == nil {
+            throw GGUFErr.parse("the head holds no markov_w1.weight")
+        }
+        let table = found!
         let c = InklingDraftConfig(
             nLayer: n,
             nEmbd: try need("embedding_length"),

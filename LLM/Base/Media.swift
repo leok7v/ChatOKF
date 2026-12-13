@@ -88,7 +88,7 @@ public struct VideoStrip {
     }
 }
 
-public protocol MediaEncoder: AnyObject, Sendable {
+public protocol Senses: AnyObject, Sendable {
     var modalities: Modalities { get }
     var audioSampleRate: Double { get }
     var maxAudioSeconds: Double { get }

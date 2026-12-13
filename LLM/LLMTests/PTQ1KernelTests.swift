@@ -52,38 +52,6 @@ struct PTQ1KernelTests {
             run { f in f.gemm(t, X: xb, out: ob, off: off(t), N: n) }
             return Array(ob.f32(n * t.dims[1]))
         }
-
-        func want(_ t: GGUFTensor, _ x: [Float], n: Int) -> [Float] {
-            let k = t.dims[0], m = t.dims[1]
-            var out = [Float](repeating: 0, count: n * m)
-            var one = [Float](repeating: 0, count: m)
-            for r in 0 ..< n {
-                GQ.matvec(t, x: Array(x[(r * k) ..< ((r + 1) * k)]),
-                          out: &one)
-                for i in 0 ..< m { out[r * m + i] = one[i] }
-            }
-            return out
-        }
-    }
-
-    private static func activations(_ n: Int) -> [Float] {
-        var out = [Float](repeating: 0, count: n)
-        var s: UInt64 = 0x9E3779B97F4A7C15
-        for i in 0 ..< n {
-            s = s &* 6364136223846793005 &+ 1442695040888963407
-            out[i] = Float(Int32(truncatingIfNeeded: s >> 33)) / Float(1 << 30)
-        }
-        return out
-    }
-
-    private static func cosine(_ a: [Float], _ b: [Float]) -> Double {
-        var dot = 0.0, na = 0.0, nb = 0.0
-        for i in 0 ..< min(a.count, b.count) {
-            dot += Double(a[i]) * Double(b[i])
-            na += Double(a[i]) * Double(a[i])
-            nb += Double(b[i]) * Double(b[i])
-        }
-        return dot / ((na.squareRoot() * nb.squareRoot()) + 1e-30)
     }
 
     static let widths = [1, 2, 3, 4, 5, 6, 31, 32, 33, 63, 64, 65, 128, 130]
@@ -91,13 +59,13 @@ struct PTQ1KernelTests {
     @Test func everyBatchWidthMatchesTheOracle() throws {
         let b = try Bench()
         let k = b.w.dims[0]
-        let x = PTQ1KernelTests.activations(130 * k)
+        let x = activations(130 * k)
         for m in [b.w.dims[1], 130, 64, 61] {
             let t = b.rows(m)
             for n in PTQ1KernelTests.widths {
                 let fed = Array(x.prefix(n * k))
                 let got = b.gemm(t, fed, n: n)
-                let cos = PTQ1KernelTests.cosine(b.want(t, fed, n: n), got)
+                let cos = Vectors.cosine(matvecRows(t, fed, n: n), got)
                 #expect(cos >= (n <= MetalEnc.narrowMax ? 0.99999 : 0.9999),
                         "\(b.w.name) M \(m) N \(n): cosine \(cos)")
             }

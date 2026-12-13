@@ -6,7 +6,7 @@ final class CalibrationTests: XCTestCase {
     static let sample = URL(fileURLWithPath: TestWeights.repoRoot)
         .appendingPathComponent("LLM/LLMTests/okf-data", isDirectory: true)
     static let bundle = URL(fileURLWithPath: TestWeights.repoRoot)
-        .appendingPathComponent("okf", isDirectory: true)
+        .appendingPathComponent("notes", isDirectory: true)
 
     static let offTopic = [
         "what is the airspeed of an unladen swallow",
@@ -105,14 +105,14 @@ final class CalibrationTests: XCTestCase {
     func testStandoutOnBothCorpora() throws {
         guard FileManager.default.fileExists(
             atPath: CalibrationTests.bundle.path) else {
-            throw XCTSkip("no okf/ bundle beside this checkout")
+            throw XCTSkip("no notes/ bundle beside this checkout")
         }
         for (label, e) in try encoders() {
             let sample = try copy(CalibrationTests.sample)
             table("sample data/", sample, label, e,
                   CalibrationTests.sampleQuestions)
             let bundle = try copy(CalibrationTests.bundle)
-            table("this repo's okf/", bundle, label, e,
+            table("this repo's notes/", bundle, label, e,
                   CalibrationTests.bundleQuestions)
             try? FileManager.default.removeItem(at: sample)
             try? FileManager.default.removeItem(at: bundle)

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     nonisolated(unsafe) static var completion: (() -> Void)?
-    static let refillSeconds = 3.0
+    nonisolated static let refillSeconds = 3.0
 
     func application(
         _ app: UIApplication,
@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 @main struct ChatOKFApp: App {
-    @State private var model = ChatModel()
+    @State private var model = LaunchWipe.model()
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {

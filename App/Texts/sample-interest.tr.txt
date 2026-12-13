@@ -1,0 +1,1 @@
+Bir tasarruf hesabı 1.000 dolarla açılıyor ve her yıl %5 faiz kazanıyor, yani bakiyesi her yıl 1,05 ile çarpılıyor. Hesap makinesini kullanarak 22 yıl sonraki bakiyeyi bul.

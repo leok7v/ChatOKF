@@ -11,7 +11,6 @@ public struct QwenConfig {
     let headDim: Int
     let nRot: Int
     let ropeBase: Float
-    let ropeSections: [Int]
     let eps: Float
     public let nVocab: Int
     let fullAttnInterval: Int
@@ -24,43 +23,46 @@ public struct QwenConfig {
     let dInner: Int
     let dConv: Int
 
+    let q4: Qwen4Shape?
+
     var keyDim: Int { dState * nKHead }
     var valueDim: Int { dState * nVHead }
     var convDim: Int { keyDim * 2 + valueDim }
     func isRecurrent(_ il: Int) -> Bool { (il + 1) % fullAttnInterval != 0 }
 
-    init(_ g: GGUF) {
+    init(_ g: GGUF) throws {
         let arch = g.string("general.architecture") ?? "qwen35"
         dense = arch == "qwen3"
-        func i(_ k: String) -> Int { g.int("\(arch)." + k)! }
-        nEmbd = i("embedding_length")
-        nFF = i("feed_forward_length")
-        let declared = i("block_count")
+        let i = { (k: String) in try HeaderKey.int(g, "\(arch)." + k) }
+        nEmbd = try i("embedding_length")
+        nFF = g.int("\(arch).feed_forward_length") ?? 0
+        q4 = try Qwen4Shape(g, arch: arch)
+        let declared = try i("block_count")
         let nextn = g.int("\(arch).nextn_predict_layers") ?? 0
         let last = declared - nextn
         nLayer = nextn > 0
             && g.maybe("blk.\(last).nextn.eh_proj.weight") != nil
             ? last : declared
-        nHead = i("attention.head_count")
-        nHeadKV = i("attention.head_count_kv")
-        headDim = i("attention.key_length")
+        nHead = try i("attention.head_count")
+        nHeadKV = try i("attention.head_count_kv")
+        headDim = try i("attention.key_length")
         // Dense qwen3 ships no rope.dimension_count: it rotates the whole head.
         nRot = g.int("\(arch).rope.dimension_count") ?? headDim
-        ropeBase = Float(g.double("\(arch).rope.freq_base")!)
-        ropeSections = g.ints("\(arch).rope.dimension_sections") ?? [11, 11, 10, 0]
-        eps = Float(g.double("\(arch).attention.layer_norm_rms_epsilon")!)
+        ropeBase = try HeaderKey.real(g, "\(arch).rope.freq_base")
+        eps = try HeaderKey.real(
+            g, "\(arch).attention.layer_norm_rms_epsilon")
         nVocab = g.tensor("token_embd.weight").dims[1]
         if dense {
             // Interval 1 makes every layer attention.
             fullAttnInterval = 1
             dState = 0; nKHead = 0; nVHead = 0; dInner = 0; dConv = 0
         } else {
-            fullAttnInterval = g.int("qwen35.full_attention_interval") ?? 4
-            dState = i("ssm.state_size")
-            nKHead = i("ssm.group_count")
-            nVHead = i("ssm.time_step_rank")
-            dInner = i("ssm.inner_size")
-            dConv = i("ssm.conv_kernel")
+            fullAttnInterval = g.int("\(arch).full_attention_interval") ?? 4
+            dState = try i("ssm.state_size")
+            nKHead = try i("ssm.group_count")
+            nVHead = try i("ssm.time_step_rank")
+            dInner = try i("ssm.inner_size")
+            dConv = try i("ssm.conv_kernel")
         }
     }
 }
@@ -167,17 +169,30 @@ public final class QwenModel {
     let output: GGUFTensor
     let mtp: QwenMTP?
     let hadamard: HadamardFold?
+    let q4: Qwen4Weights?
 
     public init(path: String) throws {
         gguf = try GGUF(path: path)
-        cfg = QwenConfig(gguf)
+        cfg = try QwenConfig(gguf)
         tokEmbd = gguf.tensor("token_embd.weight")
-        outputNorm = gguf.tensor("output_norm.weight")
         output = gguf.maybe("output.weight") ?? tokEmbd
         hadamard = try HadamardFold.read(gguf, nV: cfg.nVHead, nK: cfg.nKHead)
         let g = gguf, c = cfg
-        layers = (0..<c.nLayer).map { QwenLayer(g, $0, c) }
-        mtp = g.maybe("blk.\(c.nLayer).nextn.eh_proj.weight") != nil
-            ? QwenMTP(g, c.nLayer) : nil
+        if let shape = c.q4 {
+            q4 = Qwen4Weights(g, c, shape)
+            outputNorm = g.tensor("output_hc_norm.weight")
+            layers = []
+            mtp = nil
+        } else {
+            q4 = nil
+            outputNorm = g.tensor("output_norm.weight")
+            layers = (0..<c.nLayer).map { il in QwenLayer(g, il, c) }
+            mtp = g.maybe("blk.\(c.nLayer).nextn.eh_proj.weight") != nil
+                ? QwenMTP(g, c.nLayer) : nil
+        }
+        if c.q4?.ple != nil && q4?.table == nil {
+            throw EngineError.missingModel(
+                "the n-gram table, per_layer_token_embd.weight")
+        }
     }
 }

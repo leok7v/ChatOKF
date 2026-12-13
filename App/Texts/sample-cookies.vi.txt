@@ -1,0 +1,1 @@
+Thợ làm bánh cân mọi nguyên liệu theo tỷ lệ phần trăm so với khối lượng bột. Trong công thức bánh quy của tôi, bơ bằng 65% khối lượng bột. Tôi có 350 gam bột. Hãy dùng máy tính để tính xem tôi cần bao nhiêu gam bơ.

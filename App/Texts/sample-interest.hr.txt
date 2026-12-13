@@ -1,0 +1,1 @@
+Štedni račun počinje s 1.000 dolara i donosi 5% kamata svake godine, pa se njegovo stanje svake godine množi s 1,05. Pomoću kalkulatora izračunaj stanje nakon 22 godine.

@@ -45,7 +45,6 @@ public final class MetalContext {
     // Apple7 (A14 / M1) and up. Building a simdgroup-matrix kernel on an older
     // GPU takes the shader compiler service down instead of returning an error.
     let matrixUnits: Bool
-    let weightBytes: Int
 
     private struct Window {
         let buf: MTLBuffer
@@ -73,14 +72,19 @@ public final class MetalContext {
         library = try device.makeDefaultLibrary(bundle: MetalContext.bundle)
         windows = mapped
         matrixUnits = device.supportsFamily(.apple7)
-        weightBytes = gguf.mapSize
         pipelines = TensorKernels.build(
-            device, wanted: tensor && TensorKernels.wanted(device))
+            device, wanted: tensor && TensorKernels.wanted(device),
+            bundle: MetalContext.bundle)
         for t in gguf.tensors.values {
             let r = window(UInt64(t.base - gguf.map))
             precondition(Int(r.local) + t.byteCount <= r.buf.length,
                          "\(t.name) straddles a weight window")
         }
+    }
+
+    func tensorPipeline(_ name: String) -> (name: String,
+                                            pipe: MTLComputePipelineState)? {
+        pipelines[name].map { pipe in (name, pipe) }
     }
 
     func tensorTile(_ t: GGUFType) -> String? {
@@ -89,13 +93,11 @@ public final class MetalContext {
         }
     }
 
-    static let draftFloorBytes = 4 << 30
-
-    static func drafts(apple9: Bool, apple10: Bool, bytes: Int) -> Bool {
-        apple9 && (!apple10 || bytes >= draftFloorBytes)
+    static func drafts(apple9: Bool, apple10: Bool) -> Int {
+        apple9 && !apple10 ? 1 : 0
     }
 
-    private var apple10: Bool {
+    var apple10: Bool {
         var out = false
         if #available(macOS 26.0, iOS 26.0, *) {
             out = device.supportsFamily(.apple10)
@@ -103,13 +105,9 @@ public final class MetalContext {
         return out
     }
 
-    var paysForDrafts: Bool {
+    var draftCount: Int {
         MetalContext.drafts(apple9: device.supportsFamily(.apple9),
-                            apple10: apple10, bytes: weightBytes)
-    }
-
-    var paysForLookup: Bool {
-        !apple10 || weightBytes >= MetalContext.draftFloorBytes
+                            apple10: apple10)
     }
 
     var inklingLookup: Bool { apple10 }
@@ -239,14 +237,20 @@ public final class MetalContext {
 
     func pipeline(_ name: String) throws -> MTLComputePipelineState {
         var state = pipelines[name]
-        if state == nil, let fn = library.makeFunction(name: name) {
-            let made = try device.makeComputePipelineState(function: fn)
-            pipelines[name] = made
-            state = made
+        if state == nil, !absent.contains(name) {
+            if let fn = library.makeFunction(name: name) {
+                let made = try device.makeComputePipelineState(function: fn)
+                pipelines[name] = made
+                state = made
+            } else {
+                absent.insert(name)
+            }
         }
         if state == nil { throw MetalErr.noFunction(name) }
         return state!
     }
+
+    private(set) var absent: Set<String> = []
 
     func makeF32(_ count: Int) -> MTLBuffer {
         device.makeBuffer(length: max(count, 1) * MemoryLayout<Float>.stride,
@@ -268,6 +272,18 @@ public final class MetalContext {
             options: .storageModeShared)!
         memset(b.contents(), 0, b.length)
         return b
+    }
+
+    func grown(_ buf: MTLBuffer?, floats: Int, kept: Bool) -> MTLBuffer {
+        var out = buf
+        if out == nil || out!.length < floats * 4 {
+            let made = makeF32(max(floats, 1) * (kept ? 2 : 1))
+            if kept, let old = out {
+                memcpy(made.contents(), old.contents(), old.length)
+            }
+            out = made
+        }
+        return out!
     }
 
     private var blank: MTLBuffer?

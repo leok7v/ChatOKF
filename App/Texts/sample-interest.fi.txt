@@ -1,0 +1,1 @@
+Säästötilillä on aluksi 1 000 dollaria, ja se tuottaa 5 % korkoa vuodessa, joten saldo kerrotaan joka vuosi luvulla 1,05. Laske laskimella saldo 22 vuoden jälkeen.

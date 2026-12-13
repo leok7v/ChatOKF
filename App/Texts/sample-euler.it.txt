@@ -1,0 +1,1 @@
+Usando la formula di Eulero e^(ix) = cos(x) + i*sin(x) e la tua calcolatrice, esplora: e^i (un radiante lungo la circonferenza unitaria), l'identità di Eulero e^(i*pi) + 1 = 0, i^i, sqrt(i) e ln(-1). Calcola ciascun valore e spiega brevemente cosa significa geometricamente.

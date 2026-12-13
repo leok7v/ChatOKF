@@ -34,27 +34,13 @@ struct TranscriptActions: View {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
             }
             .tip("Copy transcript")
-            Menu {
-                Button("Share as PDF") { beginShare(.pdf) }
-                Button("Share as HTML") { beginShare(.html) }
-            } label: {
-                Image(systemName: rendering ? "hourglass"
-                                            : "square.and.arrow.up")
-            }
-            .menuIndicator(.hidden)
-            .disabled(rendering)
-            .tip("Share as PDF or HTML")
+            formatMenu("square.and.arrow.up", pdf: "Share as PDF",
+                       html: "Share as HTML", tip: "Share as PDF or HTML",
+                       pick: beginShare)
             if !isOS {
-                Menu {
-                    Button("Save as PDF") { beginSave(.pdf) }
-                    Button("Save as HTML") { beginSave(.html) }
-                } label: {
-                    Image(systemName: rendering ? "hourglass"
-                                                : "square.and.arrow.down")
-                }
-                .menuIndicator(.hidden)
-                .disabled(rendering)
-                .tip("Save as PDF or HTML")
+                formatMenu("square.and.arrow.down", pdf: "Save as PDF",
+                           html: "Save as HTML", tip: "Save as PDF or HTML",
+                           pick: beginSave)
             }
             if let onDebug {
                 Button(action: onDebug) {
@@ -66,6 +52,20 @@ struct TranscriptActions: View {
         .fileExporter(isPresented: $exporting, document: exportFile,
                       contentType: exportType,
                       defaultFilename: exportName) { _ in }
+    }
+
+    private func formatMenu(_ symbol: String, pdf: LocalizedStringKey,
+                            html: LocalizedStringKey, tip: String,
+                            pick: @escaping (UTType) -> Void) -> some View {
+        Menu {
+            Button(pdf) { pick(.pdf) }
+            Button(html) { pick(.html) }
+        } label: {
+            Image(systemName: rendering ? "hourglass" : symbol)
+        }
+        .menuIndicator(.hidden)
+        .disabled(rendering)
+        .tip(tip)
     }
 
     private var exportName: String { ConversationExport.filename(title) }

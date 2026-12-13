@@ -1,0 +1,1 @@
+Izmanto Eilera formulu e^(ix) = cos(x) + i*sin(x) un savu kalkulatoru un izpēti: e^i (viens radiāns pa vienības riņķa līniju), Eilera identitāti e^(i*pi) + 1 = 0, i^i, sqrt(i) un ln(-1). Aprēķini katru no tiem un īsi paskaidro, ko tas nozīmē ģeometriski.

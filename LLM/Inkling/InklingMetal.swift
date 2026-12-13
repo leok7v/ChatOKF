@@ -26,6 +26,7 @@ public final class InklingMetal {
     public struct Bookmark: @unchecked Sendable {
         let pos: Int
         let past: [[[Float]]]
+        let mark: [Float]?
     }
 
     typealias Span = (buf: MTLBuffer, off: Int)
@@ -45,6 +46,7 @@ public final class InklingMetal {
     private var cb: MTLCommandBuffer?
     private var e: MTLComputeCommandEncoder?
     public private(set) var pos = 0
+    public private(set) var refusal: EngineError?
     public var sampler: Sampler?
     var tap: ((String, Int, [Float]) -> Void)?
     private let stopSignal = MetalStopSignal()
@@ -69,6 +71,27 @@ public final class InklingMetal {
     static let bankBlock = 5
     static let bankOut = 6
     static let unitSlots = 8
+    static let windows = 7
+
+    static func whole(_ c: InklingConfig) -> [Bool] {
+        (0..<c.slots).map { slot in
+            c.full[slot < c.nLayer ? slot
+                : c.loopStart + (slot - c.nLayer) % c.core]
+        }
+    }
+
+    public static func cost(_ c: InklingConfig,
+                            batch: Int = InklingMetal.widest,
+                            half: Bool) -> MemoryCost {
+        let each = half ? 2 : 4
+        let full = whole(c).filter { grows in grows }.count
+        let scored = min(batch, InklingMetal.chunk) * c.nHead * 4
+        let ring = (c.window + 2 * batch) * c.kvDim * 2 * each
+        let saved = InklingMetal.windows * 2 * c.window * c.kvDim * each
+        return MemoryCost(
+            row: full * c.kvDim * 2 * each + scored * 3 / 2 + c.kvDim * 4,
+            fixed: (c.slots - full) * (ring + saved))
+    }
 
     private var keys: [MTLBuffer]
     private var values: [MTLBuffer]
@@ -101,24 +124,22 @@ public final class InklingMetal {
     private var reached = 0
     private(set) var head: InklingDraftMetal?
     private var armed = 0
-    private var lookup: NgramLookup?
-    private var stops: Set<Int32> = []
-    private var history: [Int32] = []
-    private var historyBase = 0
-    private var queue: [Int32] = []
-    private var cycle: (mark: Bookmark, taken: Int)?
-    private var drafting = true
+    public var spool = Spool()
+    public var recovery: Recovery { .marksWhenHot }
+    public var room: Int { capacity - pos }
+    private var cycleMark: Bookmark?
+    private var pending: (mark: Bookmark, width: Int)?
+    private var verifyRows: [[Float]] = []
     private var rowLogits: MTLBuffer?
     private var trail: [[MTLBuffer]] = []
     private var trailed = false
-    private var turn = SpecTurn(cycles: 0, committed: 0, drafted: 0,
-                                accepted: 0)
     private var low = 0
     private var top = 0
     private var marked: Pin?
     private var held: [Pin] = []
-    static let holds = 6
     private var pins: [Pin] = []
+    private var fresh: [Pin] = []
+    private var gpuFault = false
     private var spare: [[MTLBuffer?]] = []
     private let attn: MTLBuffer
     private let proj: MTLBuffer
@@ -150,8 +171,14 @@ public final class InklingMetal {
                 half: Bool = false,
                 start: Int = InklingMetal.start) throws {
         let m = try InklingModel(path: path)
-        precondition(m.cfg.nHead == 3 * m.cfg.nHeadKV,
-                     "the kernels read 3 query heads for a key head")
+        if m.cfg.nHead != 3 * m.cfg.nHeadKV {
+            throw GGUFErr.parse("\(path): the kernels read 3 query heads "
+                                + "for a key head")
+        }
+        if m.cfg.banked != 1 {
+            throw GGUFErr.parse("\(path): a loop pass banks "
+                                + "\(m.cfg.banked) blocks, the kernels mix 1")
+        }
         model = m
         cfg = m.cfg
         gguf = m.gguf
@@ -176,10 +203,7 @@ public final class InklingMetal {
         let b = batch
         let first = min(capacity, start)
         let ring = min(capacity, c.window + 2 * b)
-        let whole = (0..<c.slots).map { slot in
-            c.full[slot < c.nLayer ? slot
-                : c.loopStart + (slot - c.nLayer) % c.core]
-        }
+        let whole = InklingMetal.whole(c)
         let sizes = whole.map { full in full ? first : ring }
         size = first
         grows = whole
@@ -257,6 +281,8 @@ public final class InklingMetal {
     public func requestStop() { stopSignal.raise() }
     public func shouldStop() -> Bool { stopSignal.raisedNow }
 
+    public var softTokens: Bool { ctx.matrixUnits }
+
     public func reset() {
         pos = 0
         reached = 0
@@ -272,9 +298,14 @@ public final class InklingMetal {
     }
 
     public func bookmark() -> Bookmark {
+        flush()
+        return snapshot(mark: head?.markRow(at: pos))
+    }
+
+    private func snapshot(mark: [Float]? = nil) -> Bookmark {
         Bookmark(pos: pos, past: past.map { slot in
             slot.map { b in Array(b.f32(b.length / 4)) }
-        })
+        }, mark: mark)
     }
 
     private var slack: Int {
@@ -307,7 +338,9 @@ public final class InklingMetal {
     }
 
     private func recycle() {
-        let live = [marked].compactMap { p in p } + held
+        let live = ([marked].compactMap { p in p } + held).filter { p in
+            !p.dead
+        }
         for old in pins where !live.contains(where: { p in p === old }) {
             if let saved = old.saved { spare.append(saved) }
             old.saved = nil
@@ -322,12 +355,14 @@ public final class InklingMetal {
     }
 
     private func secure(_ count: Int) {
+        fresh = []
         for p in pins where !p.dead {
             if p.at > pos {
                 p.dead = true
             } else if p.saved == nil, pos + count - p.at > slack {
                 if intact(p.at) {
                     window(p, back: false)
+                    fresh.append(p)
                 } else {
                     p.dead = true
                 }
@@ -340,16 +375,27 @@ public final class InklingMetal {
         recycle()
     }
 
-    public func hold(_ marks: [Bookmark]) {
-        for b in marks {
+    private var slots = Slots<Bookmark>()
+
+    public func mark() -> Int { slots.put(bookmark()) }
+
+    public func back(_ slot: Int) {
+        if let b = slots.get(slot) { restore(b) }
+    }
+
+    public func drop(_ slot: Int) { slots.drop(slot) }
+
+    public func hold(_ kept: [Int]) {
+        slots.keep(kept)
+        held = slots.values(kept).reduce(into: [Pin]()) { out, b in
             let p = pin(b.pos)
-            held.removeAll { q in q === p }
-            held.append(p)
-        }
-        if held.count > InklingMetal.holds {
-            held.removeFirst(held.count - InklingMetal.holds)
+            if !out.contains(where: { q in q === p }) { out.append(p) }
         }
         recycle()
+    }
+
+    public func restorable(_ slot: Int) -> Bool {
+        slots.get(slot).map { b in restorable(b) } ?? false
     }
 
     public func restorable(_ b: Bookmark) -> Bool {
@@ -359,15 +405,9 @@ public final class InklingMetal {
     }
 
     public func restore(_ b: Bookmark) {
-        queue = []
-        cycle = nil
-        let kept = b.pos - historyBase
-        if kept >= 0 && kept <= history.count {
-            history.removeLast(history.count - kept)
-            lookup?.rebase(keeping: kept)
-        } else {
-            forget()
-        }
+        spool.queue = []
+        cycleMark = nil
+        Lookup.rewind(&spool.look, to: b.pos)
         rewind(b)
     }
 
@@ -387,6 +427,10 @@ public final class InklingMetal {
         }
         pos = b.pos
         head?.truncate(to: pos)
+        if let mark = b.mark {
+            flush()
+            head?.remark(mark, at: pos)
+        }
         for (slot, kept) in zip(past, b.past) {
             for (buf, floats) in zip(slot, kept) {
                 floats.withUnsafeBytes { src in
@@ -405,34 +449,76 @@ public final class InklingMetal {
         ctx.makeF32(half ? floats / 2 : floats)
     }
 
+    private func moved(_ slot: Int, _ k: MTLBuffer, _ v: MTLBuffer,
+                       rows next: Int) -> Bool {
+        let c = cfg
+        var tries = 0
+        gpuFault = false
+        while pos > 0 && (tries == 0 || gpuFault)
+              && tries <= GPUGate.retries {
+            if tries > 0 { GPUGate.shared.backoff(tries - 1) }
+            gpuFault = false
+            run("ink_grow",
+                [(keys[slot], 0), (values[slot], 0), (k, 0), (v, 0)],
+                A(a: UInt32(c.kvDim), b: UInt32(c.headDim),
+                  c: UInt32(rings[slot]), d: UInt32(next)), c.kvDim, pos)
+            flush()
+            tries += 1
+        }
+        return !gpuFault
+    }
+
     private func grow(_ need: Int) {
         if need > size {
             let c = cfg
             let next = min(capacity, max(2 * size, need))
-            for slot in 0..<c.slots where grows[slot] {
+            for slot in 0..<c.slots where grows[slot] && rings[slot] < next {
                 autoreleasepool {
                     let k = stored(next * c.kvDim)
                     let v = stored(next * c.kvDim)
-                    if pos > 0 {
-                        run("ink_grow",
-                            [(keys[slot], 0), (values[slot], 0), (k, 0),
-                             (v, 0)],
-                            A(a: UInt32(c.kvDim), b: UInt32(c.headDim),
-                              c: UInt32(size), d: UInt32(next)), c.kvDim,
-                            pos)
-                        flush()
+                    if moved(slot, k, v, rows: next) {
+                        keys[slot] = k
+                        values[slot] = v
+                        rings[slot] = next
                     }
-                    keys[slot] = k
-                    values[slot] = v
-                    rings[slot] = next
                 }
             }
-            scores = ctx.makeF32(
-                min(batch, InklingMetal.chunk) * c.nHead
-                    * max(next, min(capacity, c.window + 2 * batch)))
-            size = next
+            let short = (0..<c.slots).contains { slot in
+                grows[slot] && rings[slot] < next
+            }
+            if !short {
+                scores = ctx.makeF32(
+                    min(batch, InklingMetal.chunk) * c.nHead
+                        * max(next, min(capacity, c.window + 2 * batch)))
+                size = next
+            }
         }
     }
+
+    private func grown(_ rows: Int) -> Bool {
+        grow(pos + rows)
+        return pos + rows <= size
+    }
+
+    private func undo(_ mark: Bookmark?) {
+        for p in fresh { p.dead = true }
+        fresh = []
+        if let mark {
+            rewind(mark)
+        } else {
+            pos -= count
+            head?.truncate(to: pos)
+        }
+        top = pos
+    }
+
+    public func fail() {
+        refusal = .stopped
+        stopSignal.raise()
+    }
+
+    public func drainGPUSeconds() -> Double { ctx.clock.drain() }
+    public var gpuSeconds: Double { ctx.clock.elapsed }
 
     func pipe(_ name: String) -> MTLComputePipelineState { pipes[name]! }
 
@@ -467,6 +553,10 @@ public final class InklingMetal {
             let began = Date()
             cb.commit()
             cb.waitUntilCompleted()
+            if !GPUGate.shared.verdict([cb], what ?? "inkling") {
+                gpuFault = true
+            }
+            ctx.clock.add(cb)
             split?["wait", default: 0] += Date().timeIntervalSince(began)
             split?["gpu", default: 0] += cb.gpuEndTime - cb.gpuStartTime
             if let what {
@@ -1176,9 +1266,8 @@ public final class InklingMetal {
         }
     }
 
-    func forward(tokens: ArraySlice<Int32>,
-                 softAt: (Int32) -> [Float]? = { _ in nil }) {
-        autoreleasepool { pass(tokens: tokens, softAt: softAt) }
+    func forward(tokens: ArraySlice<Int32>, soft: [[Float]?] = []) {
+        autoreleasepool { pass(tokens: tokens, soft: soft) }
     }
 
     private func embedded(_ token: Int32) -> [Float] {
@@ -1188,8 +1277,7 @@ public final class InklingMetal {
         return GK.rmsnorm(row, model.embedNorm, cfg.eps)
     }
 
-    private func pass(tokens: ArraySlice<Int32>,
-                      softAt: (Int32) -> [Float]?) {
+    private func pass(tokens: ArraySlice<Int32>, soft: [[Float]?]) {
         let c = cfg
         count = tokens.count
         precondition(count > 0 && count <= batch,
@@ -1197,11 +1285,14 @@ public final class InklingMetal {
         precondition(pos + count <= capacity,
                      "the context of \(capacity) is full")
         grow(pos + count)
+        precondition(pos + count <= size,
+                     "the keys did not grow to \(pos + count) rows")
+        GPUGate.shared.pace()
         secure(count)
         let all = count * c.nEmbd
         let n = A(a: UInt32(all))
         for (t, token) in tokens.enumerated() {
-            let row = softAt(token) ?? embedded(token)
+            let row = (soft.isEmpty ? nil : soft[t]) ?? embedded(token)
             precondition(row.count == c.nEmbd,
                          "a row of \(row.count) floats for \(c.nEmbd)")
             row.withUnsafeBytes { src in
@@ -1284,33 +1375,61 @@ public final class InklingMetal {
         return timed("read") { Array(logitsBuf.f32(cfg.nVocab)) }
     }
 
-    public func extend(_ ids: [Int32]) -> Int32 {
-        extend(ids, softAt: { _ in nil })
+    public var span: Int {
+        max(1, min(width, batch,
+                   ctx.matrixUnits ? width : MetalEnc.narrowMax))
     }
 
-    public func extend(_ ids: [Int32],
-                       softAt: (Int32) -> [Float]?) -> Int32 {
-        stopSignal.clear()
+    public func resume() { stopSignal.clear() }
+
+    public func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
         flush()
-        let step = max(1, min(width, batch,
-                              ctx.matrixUnits ? width : MetalEnc.narrowMax))
-        var i = 0
-        while i < ids.count && !stopSignal.raisedNow {
-            let end = min(ids.count, i + step)
-            noteFed(ids[i..<end], at: pos)
-            forward(tokens: ids[i..<end], softAt: softAt)
+        refusal = pos + ids.count > capacity ? .contextFull : nil
+        return refusal == nil
+    }
+
+    public func lay(_ ids: [Int32], at i: Int, most: Int,
+                    row: (Int, Int32) -> [Float]?) -> Int {
+        let n = min(most, ids.count - i)
+        let soft = (0..<n).map { j in row(i + j, ids[i + j]) }
+        let mark = bookmark()
+        var placed = 0
+        if grown(n) {
+            gpuFault = false
+            forward(tokens: ids[i..<(i + n)], soft: soft)
             flush()
-            i = end
+            if gpuFault {
+                undo(mark)
+            } else {
+                placed = n
+            }
         }
-        queue = []
-        cycle = nil
-        return i == 0 ? 0 : pick(logits())
+        return placed
+    }
+
+    public func close(_ laid: ArraySlice<Int32>, at position: Int) {
+        cycleMark = nil
+    }
+
+    public func admit(_ rows: Int) -> Bool {
+        refusal = pos + rows > capacity ? .contextFull : nil
+        return refusal == nil
+    }
+
+    public func pick(_ logits: [Float]) -> Int32 {
+        timed("pick") { sampled(logits) }
+    }
+
+    public func read() -> [Float]? {
+        gpuFault = false
+        let all = logits()
+        return gpuFault ? nil : all
     }
 
     public func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
         arm(l.longest)
-        lookup = l
-        self.stops = stops
+        spool.look.lookup = l
+        spool.look.stops = stops
         forget()
     }
 
@@ -1339,40 +1458,15 @@ public final class InklingMetal {
     }
 
     private func forget() {
-        history.removeAll()
-        historyBase = pos
-        queue = []
-        cycle = nil
-        lookup?.reset()
+        Lookup.clear(&spool.look, at: pos)
+        spool.queue = []
+        cycleMark = nil
     }
 
-    private func noteFed<S: Sequence>(_ tokens: S, at p: Int)
-        where S.Element == Int32 {
-        if lookup != nil {
-            if historyBase + history.count != p {
-                history.removeAll()
-                lookup?.rebase(keeping: 0)
-            }
-            if history.isEmpty { historyBase = p }
-            history.append(contentsOf: tokens)
-        }
-    }
-
-    private func draft(_ token: Int32) -> [Int32] {
+    public func draft(_ token: Int32) -> [Int32] {
         var out: [Int32] = []
-        if let l = lookup, drafting, sampler?.logitMask == nil,
-           historyBase + history.count == pos,
-           pos + l.longest + 1 < capacity {
-            l.learn(history)
-            let whole = l.draft(history, next: token)
-            let cut = whole.prefix { t in !stops.contains(t) }
-            out = cut.count == whole.count || cut.count >= l.shortest
-                ? Array(cut) : []
-        }
-        if out.isEmpty, drafting, sampler?.logitMask == nil, let head,
-           head.ready(at: pos), pos + head.most + 1 < capacity {
-            out = Array(head.draft(anchor: token, count: head.most)
-                .prefix { t in !stops.contains(t) })
+        if let head, head.ready(at: pos), pos + head.most + 1 < capacity {
+            out = head.draft(anchor: token, count: head.most)
         }
         return out
     }
@@ -1415,87 +1509,63 @@ public final class InklingMetal {
         pos = mark.pos + tokens
         top = pos
         head?.truncate(to: pos)
+        head?.remark(tap: tokens - 1, at: pos)
     }
 
-    private func drafted(_ token: Int32, _ drafts: [Int32]) -> Int32 {
-        let mark = bookmark()
+    public func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
+        let mark = snapshot()
         let fed = [token] + drafts
-        trailed = true
-        forward(tokens: fed[...])
-        trailed = false
-        let rows = heads(fed.count)
-        var produced: [Int32] = []
-        var accepted = 0
-        var j = 0
-        while j < rows.count {
-            let picked = pick(rows[j])
-            produced.append(picked)
-            let hit = j < drafts.count && picked == drafts[j]
-            accepted += hit ? 1 : 0
-            j = hit ? j + 1 : rows.count
-        }
-        if accepted < drafts.count { keep(accepted + 1, after: mark) }
-        head?.commit(rows: accepted + 1, at: mark.pos)
-        noteFed(fed[0...accepted], at: mark.pos)
-        lookup?.accepted(accepted, of: drafts.count)
-        turn = SpecTurn(cycles: turn.cycles + 1,
-                        committed: turn.committed + produced.count,
-                        drafted: turn.drafted + drafts.count,
-                        accepted: turn.accepted + accepted)
-        cycle = (mark, 1)
-        queue = Array(produced.dropFirst())
-        return produced[0]
-    }
-
-    public var queued: Int { max(0, queue.count - 1) }
-
-    public func dropQueued() {
-        if let c = cycle, !queue.isEmpty, pos > c.mark.pos + c.taken {
-            keep(c.taken, after: c.mark)
-            history.removeLast(max(0, min(history.count, historyBase
-                + history.count - pos)))
-        }
-        queue = []
-        cycle = nil
-    }
-
-    public func setSpeculation(_ on: Bool) { drafting = on }
-
-    public func drainSpecTurn() -> SpecTurn? {
-        let out = turn.cycles > 0 ? turn : nil
-        turn = SpecTurn(cycles: 0, committed: 0, drafted: 0, accepted: 0)
-        return out
-    }
-
-    public func decode(_ token: Int32) -> Int32 {
-        var out: Int32
-        if !queue.isEmpty {
-            out = queue.removeFirst()
-            cycle?.taken += 1
-        } else {
-            let drafts = draft(token)
-            if drafts.isEmpty {
-                cycle = nil
-                noteFed([token], at: pos)
-                forward(tokens: [token])
-                let all = logits()
-                out = timed("pick") { pick(all) }
+        var out: [Int32]? = nil
+        if grown(fed.count) {
+            gpuFault = false
+            trailed = true
+            forward(tokens: fed[...])
+            trailed = false
+            verifyRows = heads(fed.count)
+            if gpuFault {
+                undo(mark)
             } else {
-                out = drafted(token, drafts)
+                pending = (mark, fed.count)
+                out = drafts
             }
         }
         return out
     }
 
-    func pick(_ logits: [Float]) -> Int32 {
-        var out: Int32
-        if sampler != nil {
-            var work = logits
-            let picked = sampler!.sample(&work)
-            sampler!.accept(picked)
-            out = picked
-        } else {
-            out = Int32(Vectors.argmax(logits))
+    public func picked(_ k: Int) -> Int32 { sampled(verifyRows[k]) }
+
+    public func keep(_ rows: Int) {
+        if let p = pending {
+            if rows < p.width { keep(rows, after: p.mark) }
+            head?.commit(rows: rows, at: p.mark.pos)
+            cycleMark = p.mark
+        }
+        pending = nil
+    }
+
+    public func retract(queued: Int, taken: Int) -> Bool {
+        if let mark = cycleMark, queued > 0, pos > mark.pos + taken {
+            keep(taken, after: mark)
+            if spool.look.end > pos {
+                Lookup.rewind(&spool.look, to: max(spool.look.base, pos))
+            }
+        }
+        cycleMark = nil
+        return true
+    }
+
+    public func single(_ token: Int32) -> [Float]? {
+        var out: [Float]? = nil
+        cycleMark = nil
+        if grown(1) {
+            gpuFault = false
+            forward(tokens: [token])
+            let all = logits()
+            if gpuFault {
+                undo(nil)
+            } else {
+                out = all
+            }
         }
         return out
     }
@@ -1664,6 +1734,4 @@ extension InklingMetal {
     }
 }
 
-extension InklingMetal.Bookmark: BackendState {}
-
-extension InklingMetal: TextEngine {}
+extension InklingMetal: Steps {}

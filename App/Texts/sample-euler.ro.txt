@@ -1,0 +1,1 @@
+Folosind formula lui Euler e^(ix) = cos(x) + i*sin(x) și calculatorul tău, explorează: e^i (un radian pe cercul unitate), identitatea lui Euler e^(i*pi) + 1 = 0, i^i, sqrt(i) și ln(-1). Calculează fiecare valoare și explică pe scurt ce înseamnă geometric.

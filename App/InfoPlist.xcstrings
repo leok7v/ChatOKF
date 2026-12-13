@@ -1,0 +1,579 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleDisplayName" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        }
+      }
+    },
+    "CFBundleName" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatᵒᵏF"
+          }
+        }
+      }
+    },
+    "NSMicrophoneUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يستمع ChatOKF إلا بعد أن تضغط على زر الميكروفون، ويتوقف عندما تتوقف عن الكلام، وتتم معالجة ما تقوله على هذا الجهاز."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF слуша само след като докоснете бутона на микрофона, докато не направите пауза, а казаното от вас се обработва на това устройство."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF poslouchá jen po klepnutí na tlačítko mikrofonu, dokud se neodmlčíte, a to, co řeknete, se zpracuje v tomto zařízení."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF lytter kun, når du har trykket på mikrofonknappen, indtil du holder en pause, og det, du siger, behandles på denne enhed."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF hört nur zu, nachdem Sie auf die Mikrofontaste getippt haben, bis Sie eine Pause machen. Was Sie sagen, wird auf diesem Gerät verarbeitet."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Το ChatOKF ακούει μόνο αφού πατήσετε το κουμπί του μικροφώνου, μέχρι να κάνετε παύση, και ό,τι λέτε επεξεργάζεται σε αυτήν τη συσκευή."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF listens only after you tap the microphone button, until you pause, and what you say is heard on this device."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF solo escucha después de que toques el botón del micrófono, hasta que hagas una pausa, y lo que dices se procesa en este dispositivo."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF kuulab ainult pärast seda, kui puudutad mikrofoninuppu, kuni teed pausi, ja sinu kõnet töödeldakse selles seadmes."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF kuuntelee vain, kun olet napauttanut mikrofonipainiketta, kunnes pidät tauon, ja puheesi käsitellään tässä laitteessa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF n’écoute qu’après que vous avez touché le bouton du micro, jusqu’à ce que vous fassiez une pause, et ce que vous dites est traité sur cet appareil."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF केवल तभी सुनता है जब आप माइक्रोफ़ोन बटन पर टैप करते हैं, और आपके रुकने तक सुनता है; आप जो कहते हैं, वह इसी डिवाइस पर प्रोसेस होता है।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF sluša tek nakon što dodirnete tipku mikrofona, dok ne zastanete, a ono što kažete obrađuje se na ovom uređaju."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A ChatOKF csak azután figyel, hogy megérintette a mikrofon gombot, egészen addig, amíg szünetet nem tart, és amit mond, azt ez az eszköz dolgozza fel."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF hanya mendengarkan setelah Anda mengetuk tombol mikrofon, hingga Anda berhenti sejenak, dan ucapan Anda diproses di perangkat ini."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF ascolta solo dopo che hai toccato il pulsante del microfono, finché non fai una pausa, e ciò che dici viene elaborato su questo dispositivo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF は、マイクボタンをタップしてから話が途切れるまでの間だけ聞き取ります。話した内容はこのデバイス上で処理されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF는 마이크 버튼을 탭한 후 말을 멈출 때까지만 듣습니다. 말씀하신 내용은 이 기기에서 처리됩니다."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF klausosi tik po to, kai bakstelite mikrofono mygtuką, kol padarote pauzę, o tai, ką sakote, apdorojama šiame įrenginyje."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF klausās tikai pēc tam, kad pieskaraties mikrofona pogai, līdz ieturat pauzi, un jūsu teiktais tiek apstrādāts šajā ierīcē."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF luistert alleen nadat je op de microfoonknop tikt, totdat je pauzeert, en wat je zegt wordt op dit apparaat verwerkt."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF słucha tylko po stuknięciu przycisku mikrofonu, dopóki nie zrobisz pauzy, a to, co mówisz, jest przetwarzane na tym urządzeniu."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O ChatOKF só escuta depois que você toca no botão do microfone, até você fazer uma pausa, e o que você diz é processado neste dispositivo."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF ascultă doar după ce atingeți butonul microfonului, până când faceți o pauză, iar ceea ce spuneți este procesat pe acest dispozitiv."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF слушает только после того, как вы нажмёте кнопку микрофона, и до паузы; ваша речь обрабатывается на этом устройстве."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF počúva iba po klepnutí na tlačidlo mikrofónu, kým nespravíte pauzu, a to, čo poviete, sa spracuje v tomto zariadení."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF posluša šele, ko tapnete gumb za mikrofon, dokler ne naredite premora, in kar rečete, se obdela v tej napravi."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF lyssnar bara efter att du har tryckt på mikrofonknappen, tills du gör en paus, och det du säger behandlas på den här enheten."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF yalnızca mikrofon düğmesine dokunduktan sonra, siz duraklayana kadar dinler ve söyledikleriniz bu cihazda işlenir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF слухає лише після того, як ви торкнетеся кнопки мікрофона, і до паузи; ваше мовлення обробляється на цьому пристрої."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ChatOKF chỉ lắng nghe sau khi bạn chạm vào nút micrô, cho đến khi bạn tạm dừng, và những gì bạn nói được xử lý trên thiết bị này."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -1,0 +1,1 @@
+Một tài khoản tiết kiệm bắt đầu với 1.000 đô la và hưởng lãi 5% mỗi năm, nên mỗi năm số dư được nhân với 1,05. Hãy dùng máy tính để tìm số dư sau 22 năm.

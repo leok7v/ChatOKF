@@ -1,0 +1,1 @@
+Un compte d'épargne démarre avec 1 000 dollars et rapporte 5 % d'intérêts par an, donc chaque année son solde est multiplié par 1,05. Utilise la calculatrice pour trouver le solde au bout de 22 ans.

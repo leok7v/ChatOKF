@@ -1,0 +1,15 @@
+🧽 Suger upp kontexten 🧽
+👄 Tuggar stavelser 👄
+🍽️ Konsumerar prompten 🍽️
+🕵️ Dechiffrerar tangenttryck 🕵️
+👽 Avkodar människospråk 👽
+🧲 Extraherar avsikten 🧲
+⛽ Tankar text ⛽
+🪙 Smälter tokens 🪙
+🌳 Tolkar grammatiken 🌳
+🧠 Läser tankar 🧠
+📡 Skannar indata 📡
+🐍 Sväljer syntaxen 🐍
+🤷 Översätter stavfel 🤷
+🧶 Reder ut ord 🧶
+🌪️ Dammsuger tecken 🌪️

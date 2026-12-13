@@ -23,6 +23,34 @@ struct InklingPackTests {
         }
     }
 
+    static let wide = MemoryCost(row: 88064, fixed: 3_019_898_880)
+    static let narrow = MemoryCost(row: 55296, fixed: 1_509_949_440)
+
+    @Test func theCapacityOfEachMemorySizeFitsTheWholeCount() {
+        let file = 17_651_384_320
+        let sizes = [(24, InklingPackTests.narrow, 8192),
+                     (32, InklingPackTests.narrow, 65536),
+                     (36, InklingPackTests.wide, 65536),
+                     (48, InklingPackTests.wide, 131072),
+                     (64, InklingPackTests.wide, 262144)]
+        for (gb, cost, want) in sizes {
+            #expect(cost.capacity(ram: gb << 30, file: file,
+                                  least: InklingChat.least) == want,
+                    "\(gb) GB")
+        }
+    }
+
+    @Test func theCostOfTheFileCountsTheRingsTheScoresAndTheWindows() throws {
+        if InklingPackTests.present {
+            let c = try InklingModel.config(
+                try GGUF(path: InklingPackTests.packed))
+            #expect(InklingMetal.cost(c, half: false)
+                    == InklingPackTests.wide)
+            #expect(InklingMetal.cost(c, half: true)
+                    == InklingPackTests.narrow)
+        }
+    }
+
     @Test func theHeadInsideTheFileDraftsAsTheHeadBesideIt() throws {
         if InklingPackTests.present {
             let ids = Array(try InklingTests.copyPrompt().prefix(300))

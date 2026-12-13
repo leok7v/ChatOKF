@@ -66,7 +66,7 @@ public final class BargeIn: @unchecked Sendable {
     }
 
     private func step(_ frame: [Float]) -> Bool {
-        let e = BargeIn.energy(frame)
+        let e = SpeechGate.energy(frame)
         let bar = threshold()
         let loud = e > bar
         played += 1
@@ -91,16 +91,6 @@ public final class BargeIn: @unchecked Sendable {
             out = ranked[at] * BargeIn.overResidue
         }
         return out
-    }
-
-    static func energy(_ frame: [Float]) -> Float {
-        var lifted = frame
-        for i in stride(from: frame.count - 1, to: 0, by: -1) {
-            lifted[i] = frame[i] - 0.97 * frame[i - 1]
-        }
-        var rms: Float = 0
-        vDSP_rmsqv(lifted, 1, &rms, vDSP_Length(lifted.count))
-        return rms
     }
 }
 

@@ -196,6 +196,11 @@ final class CalculatorTests: XCTestCase {
         XCTAssertTrue(reserved.hasPrefix("error"))
     }
 
+    func testACarriageReturnLineFeedInsideAnExpressionIsABlank() async {
+        let a = await eval("2 +\r\n3")
+        XCTAssertEqual(a, "5")
+    }
+
     func testPureImaginaryFormatting() async {
         let one = await eval("i")
         XCTAssertEqual(one, "i")

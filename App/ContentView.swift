@@ -434,6 +434,12 @@ struct ContentView: View {
         installed.filter { name in name != model.modelName }
     }
 
+    private var absent: Bool {
+        isOS || Models.cards(pickable).contains { name in
+            !installed.contains(name)
+        }
+    }
+
     private var modelPicker: some View {
         Group {
             if installed.count < 2 {
@@ -442,12 +448,18 @@ struct ContentView: View {
             } else {
                 Menu {
                     ForEach(others, id: \.self) { name in
-                        Button(Models.display(name, among: pickable)) {
+                        Button {
                             model.switchModel(name)
+                        } label: {
+                            Text(Models.display(name, among: pickable))
+                            Text(Words.say(Models.blurb(name)))
                         }
                     }
-                    Divider()
-                    Button("More models\u{2026}", action: model.showModels)
+                    if absent {
+                        Divider()
+                        Button("More models\u{2026}",
+                               action: model.showModels)
+                    }
                 } label: { modelPickerLabel }
                 .menuIndicator(.hidden)
                 .disabled(model.busy)
@@ -1072,6 +1084,11 @@ struct ContentView: View {
                     if model.recalling {
                         WaitingMark()
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if afterTurn {
+                        ThinkingDots()
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityLabel("Working")
                     }
                     if model.showSamples { samplePills }
                     Color.clear
@@ -1124,6 +1141,9 @@ struct ContentView: View {
             })
             .onChange(of: model.messages.last?.text) { _, _ in
                 if follow { scrollToBottom(proxy) }
+            }
+            .onChange(of: afterTurn) { _, _ in
+                if follow { withAnimation { scrollToBottom(proxy) } }
             }
             .onChange(of: promptEditing) { _, editing in
                 if editing {
@@ -1220,6 +1240,11 @@ struct ContentView: View {
         let want = below ? peek.anchor.maxY + 6 + h / 2
                          : peek.anchor.minY - 6 - h / 2
         return min(max(want, h / 2 + 6), max(height - h / 2 - 6, h / 2 + 6))
+    }
+
+    private var afterTurn: Bool {
+        !model.turnLive && model.session.metaTaskRunning
+            && !model.messages.isEmpty
     }
 
     private var isReasoningLive: Bool {
@@ -1588,26 +1613,6 @@ private struct PlayGlyph: View {
             .overlay { Circle().stroke(.white.opacity(0.35), lineWidth: 1) }
             .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
             .allowsHitTesting(false)
-    }
-
-}
-
-private struct WaitingMark: View {
-
-    @State private var shown = false
-
-    var body: some View {
-        ProgressView()
-            .controlSize(.regular)
-            .padding(10)
-            .opacity(shown ? 0.6 : 0)
-            .task {
-                try? await Task.sleep(for: .milliseconds(500))
-                if !Task.isCancelled {
-                    withAnimation(.easeIn(duration: 0.4)) { shown = true }
-                }
-            }
-            .accessibilityLabel("Working")
     }
 
 }

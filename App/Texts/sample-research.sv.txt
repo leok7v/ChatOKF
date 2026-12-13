@@ -1,0 +1,8 @@
+Använd Wikipedia som huvudkälla och undersök mörk materia och mörk energi.
+
+Ge en strikt faktabaserad, strukturerad sammanfattning av det aktuella kunskapsläget inom området, uppdelad i:
+1. Grundläggande definitioner
+2. Viktiga skillnader
+3. Aktuella vetenskapliga belägg
+
+Håll språket enkelt och rakt, utan inledande eller avslutande kommentarer.

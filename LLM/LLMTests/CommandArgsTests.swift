@@ -81,4 +81,14 @@ final class CommandArgsTests: XCTestCase {
         XCTAssertEqual(a.rest.first, "model.ggxf")
         XCTAssertEqual(a.turns, ["hello", "again"])
     }
+
+    func testTheKnobsOfTheProbesAreInTheRegistry() {
+        let valued = Set(Flags.registry.filter { k in k.takesValue }
+            .map { k in k.name })
+        let plain = Set(Flags.registry.filter { k in !k.takesValue }
+            .map { k in k.name })
+        XCTAssertTrue(valued.isSuperset(of: ["q4-floor", "q4-at", "rounds"]),
+                      "a value after a space reads as 1")
+        XCTAssertTrue(plain.isSuperset(of: ["q4-loop", "wide-experts"]))
+    }
 }

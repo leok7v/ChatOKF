@@ -30,11 +30,7 @@ public enum EncoderPack {
             .appendingPathComponent(file)
     }
 
-    public static var path: String? {
-        let whole = ModelCatalog.isComplete(fileURL.deletingLastPathComponent())
-            && FileManager.default.fileExists(atPath: fileURL.path)
-        return whole ? fileURL.path : nil
-    }
+    public static var path: String? { HubFetch.completePath(fileURL) }
 
     public static var onDisk: Bool { path != nil }
 
@@ -46,22 +42,9 @@ public enum EncoderPack {
         background: Bool,
         onProgress: @escaping @Sendable (HubFetch.Status) -> Void
     ) async -> String? {
-        var failure: String? = "download failed, check your connection"
-        do {
-            _ = try await HubFetch.fetch(
-                repo: repo, into: home, revision: revision,
-                files: [file], excludeFromBackup: true,
-                background: background, report: onProgress)
-            failure = nil
-        } catch HubError.digest {
-            failure = "download failed verification, try again"
-        } catch HubError.space(let needed, let free, let freeable) {
-            failure = HubFetch.spaceMessage(needed: needed, free: free,
-                                            freeable: freeable)
-        } catch {
-            Diag.shared.report(.net, "[encoder] fetch failed: \(error)")
-        }
-        return failure
+        await HubFetch.fetchFailure(
+            repo: repo, into: home, revision: revision, file: file,
+            background: background, tag: "encoder", report: onProgress)
     }
 
     public static func erase() {

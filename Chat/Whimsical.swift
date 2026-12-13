@@ -39,15 +39,20 @@ public enum Whimsical {
     }
 
     private static func load(_ name: String) -> [String] {
+        let out = phrases(Texts.text(name))
+        return out.isEmpty ? ["Thinking"] : out
+    }
+
+    public static func phrases(_ text: String) -> [String] {
         var seen: Set<String> = []
         var out: [String] = []
-        for line in Texts.text(name).split(whereSeparator: \.isNewline) {
+        for line in text.split(whereSeparator: \.isNewline) {
             let phrase = line.trimmingCharacters(in: .whitespaces)
             if !phrase.isEmpty, seen.insert(phrase).inserted {
                 out.append(phrase)
             }
         }
-        return out.isEmpty ? ["Thinking"] : out
+        return out
     }
 
     private static let lock = NSLock()

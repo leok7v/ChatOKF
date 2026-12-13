@@ -1,0 +1,1 @@
+Tukang roti menimbang setiap bahan sebagai persentase dari berat tepung. Dalam resep kue kering saya, mentega sebanyak 65% dari berat tepung. Saya punya 350 gram tepung. Gunakan kalkulator untuk menghitung berapa gram mentega yang saya perlukan.

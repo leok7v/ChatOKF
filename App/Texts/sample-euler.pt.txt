@@ -1,0 +1,1 @@
+Usando a fórmula de Euler e^(ix) = cos(x) + i*sin(x) e a sua calculadora, explore: e^i (um radiano ao redor do círculo unitário), a identidade de Euler e^(i*pi) + 1 = 0, i^i, sqrt(i) e ln(-1). Calcule cada um e explique brevemente o que significa geometricamente.

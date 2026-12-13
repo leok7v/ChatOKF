@@ -102,6 +102,11 @@ final class TeXTokenTests: XCTestCase {
         XCTAssertEqual(TeX.replaceTokens("2\\pi\\cos t"), "2\u{03C0}cos t")
     }
 
+    func testACommentEndsAtACarriageReturnLineFeed() {
+        let texts = Lexer.tokens("x % a note\r\n+ y").map { t in t.text }
+        XCTAssertEqual(texts, ["x", "+", "y"])
+    }
+
     func testOneScanIsCheaperThanTheSequentialPasses() {
         let spans = Self.spans
         let rounds = 20

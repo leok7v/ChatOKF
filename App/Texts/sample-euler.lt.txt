@@ -1,0 +1,1 @@
+Pasinaudok Eulerio formule e^(ix) = cos(x) + i*sin(x) bei skaičiuotuvu ir ištirk: e^i (vienas radianas vienetiniu apskritimu), Eulerio tapatybę e^(i*pi) + 1 = 0, i^i, sqrt(i) ir ln(-1). Apskaičiuok kiekvieną ir trumpai paaiškink, ką tai reiškia geometriškai.

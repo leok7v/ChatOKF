@@ -37,17 +37,10 @@ struct MatrixKernelTests {
         }
     }
 
-    @Test func aLightModelDraftsNothingOnAnApple10GPU() {
-        let light = 3 << 30
-        let heavy = 7 << 30
-        #expect(MetalContext.drafts(apple9: true, apple10: false,
-                                    bytes: light))
-        #expect(!MetalContext.drafts(apple9: true, apple10: true,
-                                     bytes: light))
-        #expect(MetalContext.drafts(apple9: true, apple10: true,
-                                    bytes: heavy))
-        #expect(!MetalContext.drafts(apple9: false, apple10: false,
-                                     bytes: heavy))
+    @Test func aQwenFileDraftsOnAnApple9GPUOnly() {
+        #expect(MetalContext.drafts(apple9: true, apple10: false) == 1)
+        #expect(MetalContext.drafts(apple9: true, apple10: true) == 0)
+        #expect(MetalContext.drafts(apple9: false, apple10: false) == 0)
     }
 
     private static let matrixMarks = [

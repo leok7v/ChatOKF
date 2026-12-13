@@ -14,11 +14,16 @@ import XCTest
         return root
     }
 
-    private func seeded() throws -> Memories {
+    private func encoder() throws -> ModernBertEmbedder {
         guard let path = EncoderPack.path,
               let embedder = ModernBertEmbedder.load(ggufPath: path) else {
             throw XCTSkip("no encoder pack in the app container")
         }
+        return embedder
+    }
+
+    private func seeded() throws -> Memories {
+        let embedder = try encoder()
         let root = temporaryRoot()
         let store = Store(root: root, embedder: embedder)
         _ = try store.write(
@@ -128,6 +133,34 @@ import XCTest
         XCTAssertEqual(Session.cuts(""), [0.3, 0.6])
         XCTAssertEqual(Session.yes([0.3, 0.1]), 0.75, accuracy: 1e-9)
         XCTAssertEqual(Session.yes([]), 0)
+    }
+
+    func testTokenStatesAreKeptPerNoteAndPrunedWhenStale() throws {
+        let embedder = try encoder()
+        let root = temporaryRoot()
+        let store = Store(root: root, embedder: embedder)
+        _ = try store.write(id: "home/car", type: "Note", title: "Car",
+                            description: "The user drives a 2014 Civic.",
+                            tags: ["home"], body: "")
+        store.load()
+        store.keepsTokens = true
+        let note = try XCTUnwrap(store.concept("home/car"))
+        let made = store.noteTokens(note)
+        let folder = root.appendingPathComponent(
+            Store.tokenFolderName(for: embedder.name))
+        let stale = folder.appendingPathComponent("deadbeef.f16")
+        try Data([0, 0]).write(to: stale)
+        let again = Store(root: root, embedder: embedder)
+        again.load()
+        again.keepsTokens = true
+        again.pruneTokens()
+        XCTAssertEqual(again.buildTokens(limit: 1), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        let read = again.noteTokens(try XCTUnwrap(again.concept("home/car")))
+        XCTAssertEqual(read.count, made.count)
+        let worst = zip(read, made).map { pair in abs(pair.0 - pair.1) }.max()
+        XCTAssertLessThan(worst ?? 1, 0.01)
+        try? FileManager.default.removeItem(at: root)
     }
 
     func testSwitchOffRecallsNothing() async throws {
@@ -411,10 +444,12 @@ import XCTest
         ```
         """
         let drafts = Memories.parseDrafts(raw)
+        let titles = ["Cat is called Marmalade",
+                      "Works as a marine biologist",
+                      "Is allergic to shellfish", "Likes tea"]
         XCTAssertEqual(drafts.map { d in d.title },
-                       ["Cat is called Marmalade",
-                        "Works as a marine biologist",
-                        "Is allergic to shellfish"], "three at most")
+                       Array(titles.prefix(Memories.draftLimit)),
+                       "draftLimit at most")
         XCTAssertEqual(drafts[0].description,
                        "The user's cat is called Marmalade and is 7 years "
                        + "old.")
@@ -427,6 +462,15 @@ import XCTest
                        ["Cat is called Marmalade", "Works in Lisbon"])
         XCTAssertFalse(Memories.extractionInstruction.contains("/"),
                        "the form shows no id to copy")
+    }
+
+    func testAFactThatEndsInANumberKeepsTheNumber() {
+        let drafts = Memories.parseDrafts(
+            "- The user ran a personal best of 31:42.\n"
+            + "2. The user got engaged on August 16, 2026.")
+        XCTAssertEqual(drafts.map { d in d.description },
+                       ["The user ran a personal best of 31:42.",
+                        "The user got engaged on August 16, 2026."])
     }
 
     func testOnlyAMessageAboutTheUserIsWorthAnExtraction() {
@@ -467,11 +511,16 @@ import XCTest
             in: said))
     }
 
+    private func local(day: Int, hour: Int) -> Date {
+        Calendar.current.date(from: DateComponents(
+            year: 2026, month: 11, day: day, hour: hour))!
+    }
+
     func testARecalledNoteSaysWhenItWasNotedAndChanged() {
         let iso = ISO8601DateFormatter()
-        let made = iso.date(from: "2026-11-03T08:00:00Z")!
-        let changed = iso.date(from: "2026-11-20T08:00:00Z")!
-        let now = iso.date(from: "2026-11-29T18:00:00Z")!
+        let made = local(day: 3, hour: 8)
+        let changed = local(day: 20, hour: 8)
+        let now = local(day: 29, hour: 18)
         let note = Concept(
             id: "home/sourdough", path: URL(fileURLWithPath: "/x.md"),
             type: "Note", title: "Sourdough starter",
@@ -486,6 +535,27 @@ import XCTest
         XCTAssertEqual(Memories.ago(now, now), "today")
         XCTAssertTrue(Flags.todayLine(now).hasPrefix("It is Sunday, "
                                                      + "29 November 2026"))
+    }
+
+    func testADatedLineTakesTheLocalDayOfTheWrite() {
+        let said = "The user planted three rows of garlic."
+        let first = MemoryStore.history("", said, at: local(day: 13, hour: 23))
+        let morning = local(day: 14, hour: 8)
+        XCTAssertEqual(first, "- 2026-11-13: " + said)
+        XCTAssertEqual(MemoryStore.history(first, said, at: morning), first)
+        XCTAssertEqual(
+            MemoryStore.history(first, "The user changed the filter.",
+                                at: morning),
+            first + "\n- 2026-11-14: The user changed the filter.")
+    }
+
+    func testADatedLineRidesWithItsAgeInDays() {
+        let now = local(day: 29, hour: 18)
+        XCTAssertEqual(
+            Memories.aged("- 2026-11-26: The user hosted Thanksgiving.", now),
+            "- 2026-11-26, 3 days ago: The user hosted Thanksgiving.")
+        XCTAssertEqual(Memories.aged("- a line with no date", now),
+                       "- a line with no date")
     }
 
     func testATitleTheUserNeverSaidIsNotGrounded() {

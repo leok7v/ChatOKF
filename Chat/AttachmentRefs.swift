@@ -25,18 +25,9 @@ public enum AttachmentRefs {
 
     public static func names(in text: String) -> [String] {
         var result: [String] = []
-        var pending: String? = nil
-        for ch in text {
-            if ch == open {
-                pending = ""
-            } else if ch == close {
-                if let inner = pending {
-                    result.append(String(inner.drop(while: { c in c == "@" })))
-                }
-                pending = nil
-            } else if pending != nil {
-                pending?.append(ch)
-            }
+        _ = substituted(text) { name in
+            result.append(name)
+            return ""
         }
         return result
     }

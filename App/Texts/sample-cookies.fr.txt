@@ -1,0 +1,1 @@
+Les pâtissiers pèsent chaque ingrédient en pourcentage du poids de la farine. Dans ma recette de cookies, le beurre représente 65 % du poids de la farine. J'ai 350 grammes de farine. Utilise la calculatrice pour trouver combien de grammes de beurre il me faut.

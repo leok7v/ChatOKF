@@ -35,6 +35,10 @@ public struct InklingConfig: Sendable {
     public var slots: Int { nLayer + (loopCount - 1) * core }
     public var kvDim: Int { nHeadKV * headDim }
 
+    var banked: Int {
+        (loopStart..<loopEnd).filter { layer in layer % block == 0 }.count - 1
+    }
+
     func extent(_ layer: Int) -> Int { full[layer] ? relExtent : window }
 
     func slot(pass: Int, layer: Int) -> Int {
@@ -123,7 +127,7 @@ final class InklingModel {
         g.int(key) ?? g.ints(key)?.first
     }
 
-    private static func config(_ g: GGUF) throws -> InklingConfig {
+    static func config(_ g: GGUF) throws -> InklingConfig {
         let a = architecture + "."
         func need(_ key: String) throws -> Int {
             let v = first(g, a + key)

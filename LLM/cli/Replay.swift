@@ -92,36 +92,17 @@ func runReplayScore(_ path: String, _ args: CommandArgs) throws {
     let (chat, engine) = try gemma(path)
     pin(engine, args)
     let vocab = chat.vocabCount
-    var teacher = Data()
-    if let against {
-        teacher = try Data(contentsOf: URL(fileURLWithPath: against))
-        let head = teacher.withUnsafeBytes { raw in
-            (raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self),
-             raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
-        }
-        if head.0 != TopK.magic || Int(head.1) != TopK.k {
-            err("[replay] \(against) is not a top-\(TopK.k) dump\n")
-            exit(2)
-        }
+    let teacher = try TopK.teacher(against)
+    if TopK.misread(against, teacher) {
+        err("[replay] \(against ?? "") is not a top-\(TopK.k) dump\n")
+        exit(2)
     }
-    var sink = Data()
-    if dump != nil {
-        sink.append(contentsOf: withUnsafeBytes(of: TopK.magic) { b in
-            Array(b)
-        })
-        sink.append(contentsOf: withUnsafeBytes(of: UInt32(TopK.k)) { b in
-            Array(b)
-        })
-    }
+    var sink = dump == nil ? Data() : TopK.header
     var tally = Divergence()
     let t0 = Date()
     for (n, item) in replay.items.enumerated() {
         engine.chunkCost(item.ids, from: item.start) { _, want, lp in
-            let top = rank(lp, vocab)
-            if dump != nil { append(&sink, want, lp, top, vocab) }
-            if against != nil { tally.add(lp, vocab, teacher, top) }
-            tally.tokens += 1
-            tally.cost += cost(lp, vocab, want)
+            scorePosition(&tally, &sink, teacher, lp, vocab, want)
         }
         err(String(format: "\r[replay] %d/%d  %.0fs   ", n + 1,
                    replay.items.count, Date().timeIntervalSince(t0)))

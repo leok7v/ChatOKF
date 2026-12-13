@@ -119,6 +119,9 @@ struct MetalEnc {
                         _ bind: (MTLComputeCommandEncoder) -> Void) {
         push(name)
         let pipe = try! ctx.pipeline(name)
+        precondition(tpg <= pipe.maxTotalThreadsPerThreadgroup,
+                     "\(name): \(tpg) threads exceed the pipeline max "
+                     + "\(pipe.maxTotalThreadsPerThreadgroup)")
         e.setComputePipelineState(pipe)
         bind(e)
         if tgmem > 0 {
@@ -222,6 +225,20 @@ struct MetalEnc {
         }
     }
 
+    static let gemvSplitMost = 8
+
+    static let unsplitTypes: Set<GGUFType> = [.iq1_s, .iq1_m]
+
+    static func gemvSplit(_ t: GGUFType, m: Int, k: Int) -> Int {
+        let groups = (m + 7) / 8, pairs = (k + 511) / 512
+        let most = unsplitTypes.contains(t) ? 1 : gemvSplitMost
+        var out = 1
+        while out < most && groups * out < 256 && 2 * out <= pairs {
+            out *= 2
+        }
+        return out
+    }
+
     static func gemvRows(_ t: GGUFType) -> Int {
         t == .f16 || t == .f32 ? 1 : (t == .ptq1_0 ? 4 : 8)
     }
@@ -233,7 +250,8 @@ struct MetalEnc {
         let found = MetalEnc.kernel(w.type, "_gemv", in: MetalEnc.kqGemvTypes)
         precondition(found != nil,
                      "MetalEnc.gemv: no kernel for \(w.type) (\(w.name))")
-        groups(found!, (w.dims[1] + rows - 1) / rows, tpg: 32) { e in
+        let split = MetalEnc.gemvSplit(w.type, m: w.dims[1], k: w.dims[0])
+        groups(found!, (w.dims[1] + rows - 1) / rows, tpg: 32 * split) { e in
             e.setBuffer(off.buf, offset: 0, index: 0)
             e.setBuffer(x, offset: xOffBytes, index: 1)
             e.setBuffer(out, offset: outOffBytes, index: 2)
@@ -294,12 +312,23 @@ struct MetalEnc {
         kernel(t, "_gemm_nb_r", in: narrowKQTypes)
     }
 
+    static func narrowShape(_ w: GGUFTensor, N: Int) -> (nw: Bool, sg: Int) {
+        let wide = w.dims[0] >= 8192 || (N == 3 && w.dims[1] >= 65536)
+        let nw = N == 3 && MetalEnc.fusedTypes.contains(w.type)
+        return (nw, nw ? 2 : (N >= 4 || wide ? 8 : 1))
+    }
+
+    static let narrowGroups = 16
+
+    static func thin(_ w: GGUFTensor, N: Int) -> Bool {
+        let rows = 8 * narrowShape(w, N: N).sg
+        return (w.dims[1] + rows - 1) / rows < narrowGroups
+    }
+
     func gemmNarrowIQ(_ w: GGUFTensor, X: MTLBuffer, out: MTLBuffer,
                       off: WeightRef, N: Int, at: GemmAt = GemmAt()) {
         var a = iqArgs(off, w.type, k: w.dims[0], m: w.dims[1])
-        let wide = w.dims[0] >= 8192 || (N == 3 && w.dims[1] >= 65536)
-        let nw = N == 3 && MetalEnc.fusedTypes.contains(w.type)
-        let sg = nw ? 2 : (N >= 4 || wide ? 8 : 1)
+        let (nw, sg) = MetalEnc.narrowShape(w, N: N)
         let rows = 8 * sg
         let base = MetalEnc.narrowIQName(w.type)!
         let name = nw ? String(base.dropLast(4)) + "nw_r\(N)"
@@ -317,6 +346,8 @@ struct MetalEnc {
               N: Int, at: GemmAt = GemmAt(),
               exact: Bool = MetalEnc.exactTiles) {
         MetalEnc.wholeBlocks(w)
+        sync.tensor = w.name
+        sync.bytes = w.byteCount
         let k = w.dims[0], m = w.dims[1]
         var a = GemvArgs(woff: off.local, K: UInt32(k), M: UInt32(m))
         var nn = UInt32(N)
@@ -348,6 +379,8 @@ struct MetalEnc {
                       fullTile: fullTile, at: at, exact: true)
         } else if narrow {
             gemmNarrow(w, X: X, out: out, off: off, N: N, at: at)
+        } else if kqNarrow && MetalEnc.thin(w, N: N) {
+            gemmRows(w, X: X, out: out, off: off, N: N, at: at)
         } else if kqNarrow {
             gemmNarrowIQ(w, X: X, out: out, off: off, N: N, at: at)
         } else if iqNarrow {
@@ -364,7 +397,7 @@ struct MetalEnc {
     }
 
     static let exactTiles = Flags.on("exact-tiles")
-    static let exactTileTypes: Set<GGUFType> = [.q8_0, .nvfp4, .f32]
+    static let exactTileTypes: Set<GGUFType> = [.q8_0, .nvfp4, .f32, .bf16]
     static let exactTileBytes = 16384
 
     static func exactTile(_ t: GGUFType) -> String? {
@@ -433,6 +466,13 @@ struct MetalEnc {
         pop()
     }
 
+    static let tileGroups = 64
+
+    static func skinny(N: Int, M: Int) -> Bool {
+        (N + TensorKernels.columns - 1) / TensorKernels.columns
+            * ((M + TensorKernels.rows - 1) / TensorKernels.rows) < tileGroups
+    }
+
     private func gemmTiled(_ name: String, _ w: GGUFTensor, X: MTLBuffer,
                            out: MTLBuffer, off: WeightRef, N: Int,
                            a: inout GemvArgs, nn: inout UInt32,
@@ -444,9 +484,13 @@ struct MetalEnc {
                      + "this GPU has none, so its caller should have been "
                      + "gated (see Gemma4MetalBackend.supportsSoftTokens)")
         let exact = wanted ? MetalEnc.exactTile(w.type) : nil
-        let tensor = N > 32 && exact == nil ? ctx.tensorTile(w.type) : nil
+        let skinny = MetalEnc.skinny(N: N, M: m)
+        let tensor = (N > 32 && exact == nil ? ctx.tensorTile(w.type) : nil)
+            .map { t in skinny ? t + TensorKernels.narrowed : t }
         let wide = w.type == .ptq1_0 && N > 32
-        let cols = tensor != nil ? TensorKernels.columns : (wide ? 64 : 32)
+        let cols = tensor != nil
+            ? (skinny ? TensorKernels.narrow : TensorKernels.columns)
+            : (wide ? 64 : 32)
         let tgmem = exact != nil ? MetalEnc.exactTileBytes
             : tensor != nil ? TensorKernels.threadgroupBytes
             : (wide ? (m % 64 == 0 && N % 64 == 0 ? 8192 : 16384)
@@ -1147,7 +1191,7 @@ struct MetalEnc {
     func attnPaged(q: MTLBuffer, kAddr: MTLBuffer, vAddr: MTLBuffer,
                    pages: [MTLResource], gate: MTLBuffer, out: MTLBuffer,
                    hd: Int, nH: Int, nKV: Int, T: Int, kvDim: Int, P: Int,
-                   scale: Float, gated: Int, lo: Int = 0) {
+                   scale: Float, gated: Int, lo: Int = 0, at: Int = 0) {
         precondition(hd % 4 == 0 && hd <= 512,
                      "attn_head: half4 V slices need hd % 4 == 0, and the "
                      + "four-slice accumulator caps head dim at 512")
@@ -1163,15 +1207,15 @@ struct MetalEnc {
             attnSplit(q: q, kAddr: kAddr, vAddr: vAddr, gate: gate, out: out,
                       hd: hd, nH: nH, nKV: nKV, T: T, kvDim: kvDim, P: P,
                       scale: scale, gated: gated, lo: lo, want: want,
-                      tgmem: tgmem)
+                      tgmem: tgmem, at: at)
         } else {
             groups("attn_head", nH, tpg: 128, tgmem: tgmem) {
                 e in
-                e.setBuffer(q, offset: 0, index: 0)
+                e.setBuffer(q, offset: at, index: 0)
                 e.setBuffer(kAddr, offset: 0, index: 1)
                 e.setBuffer(vAddr, offset: 0, index: 2)
-                e.setBuffer(gate, offset: 0, index: 3)
-                e.setBuffer(out, offset: 0, index: 4)
+                e.setBuffer(gate, offset: at, index: 3)
+                e.setBuffer(out, offset: at, index: 4)
                 e.setBytes(&a, length: MemoryLayout<AttnArgs>.stride,
                            index: 5)
             }
@@ -1180,12 +1224,81 @@ struct MetalEnc {
 
     static let attnSplits = 8
 
+    func attnRows(qN: MTLBuffer, kAddr: MTLBuffer, vAddr: MTLBuffer,
+                  pages: [MTLResource], gateN: MTLBuffer, outN: MTLBuffer,
+                  hd: Int, nH: Int, nKV: Int, kvDim: Int, P: Int,
+                  scale: Float, basePos: Int, N: Int, gated: Int,
+                  window: Int = 0) {
+        let row = nH * hd * MemoryLayout<Float>.stride
+        for n in 0..<N {
+            let T = basePos + n + 1
+            attnPaged(q: qN, kAddr: kAddr, vAddr: vAddr, pages: pages,
+                      gate: gateN, out: outN, hd: hd, nH: nH, nKV: nKV,
+                      T: T, kvDim: kvDim, P: P, scale: scale, gated: gated,
+                      lo: window == 0 || T <= window ? 0 : T - window,
+                      at: n * row)
+        }
+    }
+
     static let attnTileHeadDims: Set<Int> = [128, 256, 512]
+
+    func attnList(q: MTLBuffer, kAddr: MTLBuffer, vAddr: MTLBuffer,
+                  pages: [MTLResource], gate: MTLBuffer, out: MTLBuffer,
+                  cells: MTLBuffer, count: MTLBuffer, hd: Int, nH: Int,
+                  nKV: Int, kvDim: Int, P: Int, scale: Float, stride: Int,
+                  N: Int) {
+        let splits = MetalEnc.attnSplits, fl = MemoryLayout<Float>.stride
+        let span = ((stride + splits - 1) / splits + 31) / 32 * 32
+        let parts = ctx.scratch(nH * splits * (hd + 2) * fl)
+        var a = AttnSplitArgs(hd: UInt32(hd), nH: UInt32(nH),
+                              nKV: UInt32(nKV), T: 0, kvDim: UInt32(kvDim),
+                              P: UInt32(P), scale: scale, gated: 1, lo: 0,
+                              splits: UInt32(splits), span: UInt32(span))
+        e.memoryBarrier(scope: .buffers)
+        e.useResources(pages, usage: .read)
+        for t in 0..<N {
+            parted("attn_list_part", AttnHeads(
+                       q: q, kAddr: kAddr, vAddr: vAddr, gate: gate,
+                       out: out, parts: parts, at: t * nH * hd * fl),
+                   a: &a, tgmem: (5 * hd + 8) * fl) { e in
+                e.setBuffer(cells, offset: t * stride * 4, index: 5)
+                e.setBuffer(count, offset: t * 4, index: 6)
+            }
+        }
+    }
+
+    private struct AttnHeads {
+        let q, kAddr, vAddr, gate, out, parts: MTLBuffer
+        let at: Int
+    }
+
+    private func parted(_ name: String, _ h: AttnHeads,
+                        a: inout AttnSplitArgs, tgmem: Int,
+                        _ more: (MTLComputeCommandEncoder) -> Void) {
+        var args = a
+        groups(name, Int(a.nH * a.splits), tpg: 128, tgmem: tgmem) { e in
+            e.setBuffer(h.q, offset: h.at, index: 0)
+            e.setBuffer(h.kAddr, offset: 0, index: 1)
+            e.setBuffer(h.vAddr, offset: 0, index: 2)
+            e.setBuffer(h.parts, offset: 0, index: 3)
+            e.setBytes(&args, length: MemoryLayout<AttnSplitArgs>.stride,
+                       index: 4)
+            more(e)
+        }
+        groups("attn_reduce", Int(a.nH), tpg: 32) { e in
+            e.setBuffer(h.parts, offset: 0, index: 0)
+            e.setBuffer(h.gate, offset: h.at, index: 1)
+            e.setBuffer(h.out, offset: h.at, index: 2)
+            e.setBytes(&args, length: MemoryLayout<AttnSplitArgs>.stride,
+                       index: 3)
+        }
+    }
 
     private func attnSplit(q: MTLBuffer, kAddr: MTLBuffer, vAddr: MTLBuffer,
                            gate: MTLBuffer, out: MTLBuffer, hd: Int, nH: Int,
                            nKV: Int, T: Int, kvDim: Int, P: Int, scale: Float,
-                           gated: Int, lo: Int, want: Int, tgmem: Int) {
+                           gated: Int, lo: Int, want: Int, tgmem: Int,
+                           at: Int) {
         let keys = T - lo
         let span = ((keys + want - 1) / want + 31) / 32 * 32
         let splits = (keys + span - 1) / span
@@ -1197,21 +1310,9 @@ struct MetalEnc {
                               scale: scale, gated: UInt32(gated),
                               lo: UInt32(lo), splits: UInt32(splits),
                               span: UInt32(span))
-        groups("attn_head_part", nH * splits, tpg: 128, tgmem: tgmem) { e in
-            e.setBuffer(q, offset: 0, index: 0)
-            e.setBuffer(kAddr, offset: 0, index: 1)
-            e.setBuffer(vAddr, offset: 0, index: 2)
-            e.setBuffer(parts, offset: 0, index: 3)
-            e.setBytes(&a, length: MemoryLayout<AttnSplitArgs>.stride,
-                       index: 4)
-        }
-        groups("attn_reduce", nH, tpg: 32) { e in
-            e.setBuffer(parts, offset: 0, index: 0)
-            e.setBuffer(gate, offset: 0, index: 1)
-            e.setBuffer(out, offset: 0, index: 2)
-            e.setBytes(&a, length: MemoryLayout<AttnSplitArgs>.stride,
-                       index: 3)
-        }
+        parted("attn_head_part", AttnHeads(
+                   q: q, kAddr: kAddr, vAddr: vAddr, gate: gate, out: out,
+                   parts: parts, at: at), a: &a, tgmem: tgmem) { _ in }
     }
 
     func embedBatch(ids: MTLBuffer, weightOff: WeightRef, out: MTLBuffer,
@@ -1312,7 +1413,7 @@ struct MetalEnc {
             e.setComputePipelineState(pipe)
             bind(e)
             e.dispatchThreadgroups(
-                MTLSize(width: dS / 4, height: nV, depth: 1),
+                MTLSize(width: dS / 16, height: nV, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: 128, height: 1,
                                                depth: 1))
             pop()
@@ -1494,15 +1595,18 @@ struct MetalEnc {
         var a = VAttnArgs(n: UInt32(n), e: UInt32(embd), hd: UInt32(hd),
                           nHead: UInt32(nHead), scale: scale)
         let tq = 16
+        let tgmem = ((2 * 32 + tq) * hd * MemoryLayout<Float>.stride + 15)
+            & ~15
+        precondition(tgmem <= ctx.device.maxThreadgroupMemoryLength,
+                     "vit_attn: threadgroup memory \(tgmem)B exceeds the "
+                     + "device max")
         push("vit_attn")
         let pipe = try! ctx.pipeline("vit_attn")
         e.setComputePipelineState(pipe)
         e.setBuffer(qkv, offset: 0, index: 0)
         e.setBuffer(out, offset: 0, index: 1)
         e.setBytes(&a, length: MemoryLayout<VAttnArgs>.stride, index: 2)
-        e.setThreadgroupMemoryLength(
-            ((2 * 32 + tq) * hd * MemoryLayout<Float>.stride + 15) & ~15,
-            index: 0)
+        e.setThreadgroupMemoryLength(tgmem, index: 0)
         e.dispatchThreadgroups(
             MTLSize(width: (n + tq - 1) / tq, height: nHead, depth: 1),
             threadsPerThreadgroup: MTLSize(width: tq * 32, height: 1,
@@ -1558,7 +1662,7 @@ struct MetalEnc {
                    scale: Float,
                    basePos: Int, N: Int, gated: Int, window: Int = 0,
                    blocks: MTLBuffer? = nil,
-                   matrix: Bool = true) {
+                   matrix: Bool = true, picked: AttnPicked? = nil) {
         precondition(hd % 4 == 0 && hd <= 512,
                      "attn_batch: half4 V slices need hd % 4 == 0, and the "
                      + "four-slice accumulator caps head dim at 512")
@@ -1573,6 +1677,10 @@ struct MetalEnc {
         // a page, so P is a multiple of 8; the P=4 self-test pool proves it.
         let mm = matrix && ctx.matrixUnits
             && MetalEnc.attnTileHeadDims.contains(hd) && P % 8 == 0
+        precondition(picked == nil || mm,
+                     "attn_batch: a block mask needs the matrix tile")
+        var m = AttnBitsArgs(words: UInt32(picked?.words ?? 0),
+                             pool: UInt32(picked?.pool ?? 1))
         if mm {
             // qs[8*hd half] | s[8*32 f32] | p[8*32 half] | m[8] | l[8] |
             // corr[64 half]
@@ -1588,6 +1696,9 @@ struct MetalEnc {
                 e.setBytes(&a, length: MemoryLayout<AttnBatchArgs>.stride,
                            index: 5)
                 e.setBuffer(blk, offset: 0, index: 6)
+                e.setBuffer(picked?.bits ?? blk, offset: 0, index: 7)
+                e.setBytes(&m, length: MemoryLayout<AttnBitsArgs>.stride,
+                           index: 8)
             }
         } else {
             let tgmem = (5 * hd + 8) * MemoryLayout<Float>.stride
@@ -1603,7 +1714,423 @@ struct MetalEnc {
             }
         }
     }
+
+    func q4GroupedNorm(x: MTLBuffer, weightOff: WeightRef, y: MTLBuffer,
+                       n: Int, streams: Int, rows: Int, eps: Float) {
+        var a = Q4NormArgs(woff: weightOff.local, n: UInt32(n),
+                           streams: UInt32(streams), eps: eps)
+        groups("q4_grouped_norm", rows, tpg: 256, tgmem: 128) { e in
+            e.setBuffer(x, offset: 0, index: 0)
+            e.setBuffer(weightOff.buf, offset: 0, index: 1)
+            e.setBuffer(y, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4NormArgs>.stride, index: 3)
+        }
+    }
+
+    func q4Lo(li: MTLBuffer, lo: MTLBuffer, width: Int, rank: Int,
+              streams: Int, N: Int) {
+        var a = Q4LoArgs(width: UInt32(width), rank: UInt32(rank),
+                         streams: UInt32(streams), total: UInt32(N * width))
+        grid1D("q4_lo", N * width) { e in
+            e.setBuffer(li, offset: 0, index: 0)
+            e.setBuffer(lo, offset: 0, index: 1)
+            e.setBytes(&a, length: MemoryLayout<Q4LoArgs>.stride, index: 2)
+        }
+    }
+
+    func q4Mix(xn: MTLBuffer, gate: MTLBuffer, cur: MTLBuffer, n: Int,
+               streams: Int, N: Int) {
+        var a = Q4MixArgs(n: UInt32(n), streams: UInt32(streams),
+                          total: UInt32(N * n))
+        grid1D("q4_mix", N * n) { e in
+            e.setBuffer(xn, offset: 0, index: 0)
+            e.setBuffer(gate, offset: 0, index: 1)
+            e.setBuffer(cur, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4MixArgs>.stride, index: 3)
+        }
+    }
+
+    func q4Combine(r: MTLBuffer, out: MTLBuffer, li: MTLBuffer, n: Int,
+                   streams: Int, width: Int, rank: Int, N: Int) {
+        var a = Q4CombineArgs(n: UInt32(n), streams: UInt32(streams),
+                              width: UInt32(width), rank: UInt32(rank),
+                              total: UInt32(N * n * streams))
+        grid1D("q4_combine", N * n * streams) { e in
+            e.setBuffer(r, offset: 0, index: 0)
+            e.setBuffer(out, offset: 0, index: 1)
+            e.setBuffer(li, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4CombineArgs>.stride,
+                       index: 3)
+        }
+    }
+
+    func q4Spread(x: MTLBuffer, r: MTLBuffer, n: Int, streams: Int, N: Int) {
+        var a = Q4MixArgs(n: UInt32(n), streams: UInt32(streams),
+                          total: UInt32(N * n * streams))
+        grid1D("q4_spread", N * n * streams) { e in
+            e.setBuffer(x, offset: 0, index: 0)
+            e.setBuffer(r, offset: 0, index: 1)
+            e.setBytes(&a, length: MemoryLayout<Q4MixArgs>.stride, index: 2)
+        }
+    }
+
+    func q4MulSigmoid(a: MTLBuffer, b: MTLBuffer, n: Int) {
+        var nn = UInt32(n)
+        grid1D("q4_mul_sigmoid", n) { e in
+            e.setBuffer(a, offset: 0, index: 0)
+            e.setBuffer(b, offset: 0, index: 1)
+            e.setBytes(&nn, length: 4, index: 2)
+        }
+    }
+
+    func q4GatherRows(src: MTLBuffer, idx: MTLBuffer, idxOff: Int,
+                      dst: MTLBuffer, width: Int, rows: Int) {
+        var a = Q4RowsArgs(width: UInt32(width), rows: UInt32(rows))
+        grid1D("q4_gather_rows", width * rows) { e in
+            e.setBuffer(src, offset: 0, index: 0)
+            e.setBuffer(idx, offset: idxOff, index: 1)
+            e.setBuffer(dst, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4RowsArgs>.stride, index: 3)
+        }
+    }
+
+    func q4ScatterAdd(src: MTLBuffer, idx: MTLBuffer, w: MTLBuffer,
+                      off: Int, dst: MTLBuffer, width: Int, rows: Int) {
+        var a = Q4RowsArgs(width: UInt32(width), rows: UInt32(rows))
+        grid1D("q4_scatter_add", width * rows) { e in
+            e.setBuffer(src, offset: 0, index: 0)
+            e.setBuffer(idx, offset: off, index: 1)
+            e.setBuffer(w, offset: off, index: 2)
+            e.setBuffer(dst, offset: 0, index: 3)
+            e.setBytes(&a, length: MemoryLayout<Q4RowsArgs>.stride, index: 4)
+        }
+    }
+
+    func q4GateShared(out: MTLBuffer, shared: MTLBuffer, s: MTLBuffer,
+                      n: Int, N: Int) {
+        var a = Q4GateArgs(n: UInt32(n), total: UInt32(N * n))
+        grid1D("q4_gate_shared", N * n) { e in
+            e.setBuffer(out, offset: 0, index: 0)
+            e.setBuffer(shared, offset: 0, index: 1)
+            e.setBuffer(s, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4GateArgs>.stride, index: 3)
+        }
+    }
+
+    func q4PleGate(key: MTLBuffer, query: MTLBuffer, value: MTLBuffer,
+                   gated: MTLBuffer, n: Int, streams: Int, N: Int) {
+        var a = Q4MixArgs(n: UInt32(n), streams: UInt32(streams),
+                          total: UInt32(N * n))
+        groups("q4_ple_gate", N * streams, tpg: 256, tgmem: 128) { e in
+            e.setBuffer(key, offset: 0, index: 0)
+            e.setBuffer(query, offset: 0, index: 1)
+            e.setBuffer(value, offset: 0, index: 2)
+            e.setBuffer(gated, offset: 0, index: 3)
+            e.setBytes(&a, length: MemoryLayout<Q4MixArgs>.stride, index: 4)
+        }
+    }
+
+    private static func holdsTop(_ name: String, experts: Int, used: Int) {
+        precondition(experts <= 256 && used <= 16,
+                     "\(name) holds 256 experts and 16 picks")
+    }
+
+    func q4Route(logits: MTLBuffer, weight: MTLBuffer, args: MTLBuffer,
+                 route: Q4RouteArgs, row: Int = 0) {
+        MetalEnc.holdsTop("q4_route", experts: Int(route.experts),
+                          used: Int(route.used))
+        var a = route
+        let fl = MemoryLayout<Float>.stride
+        groups("q4_route", 1, tpg: 256, tgmem: MetalEnc.topBytes) { e in
+            e.setBuffer(logits, offset: row * Int(a.experts) * fl, index: 0)
+            e.setBuffer(weight, offset: row * Int(a.used) * fl, index: 1)
+            e.setBuffer(args, offset: row * 3 * Int(a.used) * 256, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4RouteArgs>.stride, index: 3)
+        }
+    }
+
+    static func iqArgs(_ ty: GGUFType) -> (ty: UInt32, blk: UInt32) {
+        (UInt32(bitPattern: ty.rawValue),
+         UInt32(GGUF.rowByteCount(ty, Blocks.superBlock)))
+    }
+
+    func gemvAt(_ w: GGUFTensor, rows m: Int, buf: MTLBuffer, x: MTLBuffer,
+                xOffBytes: Int, out: MTLBuffer, outOffBytes: Int,
+                args: MTLBuffer, argsOffBytes: Int) {
+        let found = MetalEnc.kernel(w.type, "_gemv", in: MetalEnc.kqGemvTypes)
+        precondition(found != nil && Blocks.superBlocked(w.type),
+                     "gemvAt: no super-block gemv for \(w.type)")
+        let split = MetalEnc.gemvSplit(w.type, m: m, k: w.dims[0])
+        groups(found!, (m + 7) / 8, tpg: 32 * split) { e in
+            e.setBuffer(buf, offset: 0, index: 0)
+            e.setBuffer(x, offset: xOffBytes, index: 1)
+            e.setBuffer(out, offset: outOffBytes, index: 2)
+            e.setBuffer(args, offset: argsOffBytes, index: 3)
+        }
+    }
+
+    func q4Pool(raw: MTLBuffer, carry: MTLBuffer, pooled: MTLBuffer,
+                normOff: WeightRef, firsts: MTLBuffer, args: Q4PoolArgs,
+                blocks: Int) {
+        precondition(args.nRot <= args.dim,
+                     "q4_pool turns \(args.nRot) values of a key of "
+                     + "\(args.dim)")
+        var a = args
+        groups("q4_pool", blocks, tpg: Int(a.dim),
+               tgmem: (32 + Int(a.dim)) * 4) { e in
+            e.setBuffer(raw, offset: 0, index: 0)
+            e.setBuffer(carry, offset: 0, index: 1)
+            e.setBuffer(pooled, offset: 0, index: 2)
+            e.setBuffer(normOff.buf, offset: 0, index: 3)
+            e.setBytes(&a, length: MemoryLayout<Q4PoolArgs>.stride, index: 4)
+            e.setBuffer(firsts, offset: 0, index: 5)
+        }
+    }
+
+    func q4Carry(raw: MTLBuffer, from: MTLBuffer, to: MTLBuffer,
+                 args: Q4CarryArgs) {
+        var a = args
+        grid1D("q4_carry", Int(a.pool * a.dim)) { e in
+            e.setBuffer(raw, offset: 0, index: 0)
+            e.setBuffer(from, offset: 0, index: 1)
+            e.setBuffer(to, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4CarryArgs>.stride, index: 3)
+        }
+    }
+
+    func q4Score(q: MTLBuffer, pooled: MTLBuffer, score: MTLBuffer,
+                 args: Q4ScoreArgs) {
+        var a = args
+        grid1D("q4_score", Int(a.width * a.n)) { e in
+            e.setBuffer(q, offset: 0, index: 0)
+            e.setBuffer(pooled, offset: 0, index: 1)
+            e.setBuffer(score, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4ScoreArgs>.stride, index: 3)
+        }
+    }
+
+    func q4Bits(cells: MTLBuffer, count: MTLBuffer, args: Q4BitsArgs,
+                bits: MTLBuffer, N: Int) {
+        var a = args
+        groups("q4_bits", N, tpg: 256) { e in
+            e.setBuffer(cells, offset: 0, index: 0)
+            e.setBuffer(count, offset: 0, index: 1)
+            e.setBuffer(bits, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4BitsArgs>.stride, index: 3)
+        }
+    }
+
+    func q4Select(score: MTLBuffer, cells: MTLBuffer, count: MTLBuffer,
+                  args: Q4SelectArgs, N: Int) {
+        var a = args
+        groups("q4_select", N, tpg: 512, tgmem: (256 + 1024 + 8) * 4) { e in
+            e.setBuffer(score, offset: 0, index: 0)
+            e.setBuffer(cells, offset: 0, index: 1)
+            e.setBuffer(count, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4SelectArgs>.stride,
+                       index: 3)
+        }
+    }
+
+    func q4Mean(r: MTLBuffer, dst: MTLBuffer, n: Int, streams: Int,
+                stride: Int, off: Int, N: Int) {
+        var a = Q4MeanArgs(n: UInt32(n), streams: UInt32(streams),
+                           stride: UInt32(stride), off: UInt32(off),
+                           total: UInt32(N * n))
+        grid1D("q4_mean", N * n) { e in
+            e.setBuffer(r, offset: 0, index: 0)
+            e.setBuffer(dst, offset: 0, index: 1)
+            e.setBytes(&a, length: MemoryLayout<Q4MeanArgs>.stride, index: 2)
+        }
+    }
+
+    func q4Dconv(x: MTLBuffer, dyn: MTLBuffer, baseOff: WeightRef,
+                 out: MTLBuffer, n: Int, group: Int, kernel: Int, side: Int,
+                 block: Int, dstride: Int, rows: Int) {
+        var a = Q4DconvArgs(woff: baseOff.local, n: UInt32(n),
+                            group: UInt32(group), taps: UInt32(kernel),
+                            side: UInt32(side), block: UInt32(block),
+                            dstride: UInt32(dstride),
+                            total: UInt32(rows * n))
+        grid1D("q4_dconv", rows * n) { e in
+            e.setBuffer(x, offset: 0, index: 0)
+            e.setBuffer(dyn, offset: 0, index: 1)
+            e.setBuffer(baseOff.buf, offset: 0, index: 2)
+            e.setBuffer(out, offset: 0, index: 3)
+            e.setBytes(&a, length: MemoryLayout<Q4DconvArgs>.stride, index: 4)
+        }
+    }
+
+    func q4PleHist(x: MTLBuffer, old: MTLBuffer, hist: MTLBuffer,
+                   wide: Int, cols: Int, m: Int) {
+        var a = Q4HistArgs(wide: UInt32(wide), cols: UInt32(cols),
+                           m: UInt32(m))
+        grid1D("q4_ple_hist", wide) { e in
+            e.setBuffer(x, offset: 0, index: 0)
+            e.setBuffer(old, offset: 0, index: 1)
+            e.setBuffer(hist, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4HistArgs>.stride, index: 3)
+        }
+    }
+
+    static let idTileTypes: Set<GGUFType> = [.q4k, .q5k, .q6k, .iq4_xs]
+
+    func gemmId(_ one: GGUFTensor, off: WeightRef, X: MTLBuffer,
+                out: MTLBuffer, tiles: MTLBuffer, grid: MTLBuffer,
+                gridOffBytes: Int) {
+        let tensor = MetalEnc.kernelPrefix[one.type].map { p in
+            p + TensorKernels.grouped
+        }.flatMap { name in ctx.tensorPipeline(name) }
+        let name = tensor?.name ?? MetalEnc.kernel(
+            one.type, "_gemm_mm_id_h", in: MetalEnc.idTileTypes)!
+        var a = GemvArgs(woff: off.local, K: UInt32(one.dims[0]),
+                         M: UInt32(one.dims[1]))
+        var stride = UInt64(one.byteCount)
+        let pipe = try! ctx.pipeline(name)
+        let threads = tensor.map { _ in
+            pipe.threadExecutionWidth * TensorKernels.simdgroups
+        } ?? 128
+        push(name)
+        e.setComputePipelineState(pipe)
+        e.setBuffer(off.buf, offset: 0, index: 0)
+        e.setBuffer(X, offset: 0, index: 1)
+        e.setBuffer(out, offset: 0, index: 2)
+        e.setBytes(&a, length: MemoryLayout<GemvArgs>.stride, index: 3)
+        e.setBuffer(tiles, offset: 0, index: 4)
+        e.setBytes(&stride, length: 8, index: 5)
+        e.setThreadgroupMemoryLength(
+            tensor == nil ? 8192 : TensorKernels.threadgroupBytes, index: 0)
+        e.dispatchThreadgroups(
+            indirectBuffer: grid, indirectBufferOffset: gridOffBytes,
+            threadsPerThreadgroup: MTLSize(width: threads, height: 1,
+                                           depth: 1))
+        pop()
+    }
+
+    static let topBytes = (256 + 256 + 16 + 16) * 4
+
+    func q4Picks(logits: MTLBuffer, weight: MTLBuffer, seat: MTLBuffer,
+                 experts: Int, used: Int, N: Int) {
+        MetalEnc.holdsTop("q4_picks", experts: experts, used: used)
+        var a = Q4PickArgs(experts: UInt32(experts), used: UInt32(used),
+                           rows: UInt32(N))
+        groups("q4_picks", N, tpg: 256, tgmem: MetalEnc.topBytes) { e in
+            e.setBuffer(logits, offset: 0, index: 0)
+            e.setBuffer(weight, offset: 0, index: 1)
+            e.setBuffer(seat, offset: 0, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4PickArgs>.stride, index: 3)
+        }
+    }
+
+    func q4Tiles(_ t: Q4TileBuffers, args: Q4TileArgs) {
+        var a = args
+        groups("q4_tiles", 1, tpg: 256) { e in
+            for (k, b) in [t.seat, t.weight, t.rows, t.sorted, t.inv,
+                           t.tiles, t.grid].enumerated() {
+                e.setBuffer(b, offset: 0, index: k)
+            }
+            e.setBytes(&a, length: MemoryLayout<Q4TileArgs>.stride, index: 7)
+        }
+    }
+
+    func q4PairSum(y: MTLBuffer, weight: MTLBuffer, inv: MTLBuffer,
+                   out: MTLBuffer, n: Int, used: Int, N: Int) {
+        var a = Q4PairArgs(n: UInt32(n), used: UInt32(used),
+                           total: UInt32(N * n))
+        grid1D("q4_pair_sum", N * n) { e in
+            e.setBuffer(y, offset: 0, index: 0)
+            e.setBuffer(weight, offset: 0, index: 1)
+            e.setBuffer(inv, offset: 0, index: 2)
+            e.setBuffer(out, offset: 0, index: 3)
+            e.setBytes(&a, length: MemoryLayout<Q4PairArgs>.stride, index: 4)
+        }
+    }
+
+    func q4Copy(src: MTLBuffer, dst: MTLBuffer, n: Int) {
+        var nn = UInt32(n)
+        grid1D("q4_copy", n) { e in
+            e.setBuffer(src, offset: 0, index: 0)
+            e.setBuffer(dst, offset: 0, index: 1)
+            e.setBytes(&nn, length: 4, index: 2)
+        }
+    }
+
+    func q4MoeSum(y: MTLBuffer, weight: MTLBuffer, out: MTLBuffer, n: Int,
+                  used: Int, row: Int = 0) {
+        var a = Q4SumArgs(n: UInt32(n), used: UInt32(used))
+        let fl = MemoryLayout<Float>.stride
+        grid1D("q4_moe_sum", n) { e in
+            e.setBuffer(y, offset: row * used * n * fl, index: 0)
+            e.setBuffer(weight, offset: row * used * fl, index: 1)
+            e.setBuffer(out, offset: row * n * fl, index: 2)
+            e.setBytes(&a, length: MemoryLayout<Q4SumArgs>.stride, index: 3)
+        }
+    }
+
+    func q4PleConv(x: MTLBuffer, gated: MTLBuffer, r: MTLBuffer,
+                   hist: MTLBuffer, weightOff: WeightRef, type: GGUFType,
+                   wide: Int, N: Int, cols: Int, kernel: Int, dilation: Int) {
+        precondition(type == .f16,
+                     "q4_ple_conv reads its weight as half, not \(type)")
+        var a = Q4ConvArgs(woff: weightOff.local, wide: UInt32(wide),
+                           tokens: UInt32(N), cols: UInt32(cols),
+                           kernel: UInt32(kernel),
+                           dilation: UInt32(dilation))
+        grid1D("q4_ple_conv", wide) { e in
+            e.setBuffer(x, offset: 0, index: 0)
+            e.setBuffer(gated, offset: 0, index: 1)
+            e.setBuffer(r, offset: 0, index: 2)
+            e.setBuffer(hist, offset: 0, index: 3)
+            e.setBuffer(weightOff.buf, offset: 0, index: 4)
+            e.setBytes(&a, length: MemoryLayout<Q4ConvArgs>.stride, index: 5)
+        }
+    }
 }
+
+struct Q4NormArgs { var woff: UInt64; var n: UInt32; var streams: UInt32
+                    var eps: Float }
+struct Q4LoArgs { var width: UInt32; var rank: UInt32; var streams: UInt32
+                  var total: UInt32 }
+struct Q4MixArgs { var n: UInt32; var streams: UInt32; var total: UInt32 }
+struct Q4CombineArgs { var n: UInt32; var streams: UInt32; var width: UInt32
+                       var rank: UInt32; var total: UInt32 }
+struct Q4RowsArgs { var width: UInt32; var rows: UInt32 }
+struct Q4RouteArgs { var gate: UInt64; var up: UInt64; var down: UInt64
+                     var gateStride: UInt64; var upStride: UInt64
+                     var downStride: UInt64; var experts: UInt32
+                     var used: UInt32; var K: UInt32; var F: UInt32
+                     var tyG: UInt32; var blkG: UInt32; var tyU: UInt32
+                     var blkU: UInt32; var tyD: UInt32; var blkD: UInt32 }
+struct Q4SumArgs { var n: UInt32; var used: UInt32 }
+struct Q4PickArgs { var experts: UInt32; var used: UInt32
+                    var rows: UInt32 }
+struct Q4TileArgs { var rows: UInt32; var used: UInt32; var experts: UInt32
+                    var rowsUp: UInt32; var rowsDown: UInt32 }
+struct Q4TileBuffers {
+    let seat, weight, rows, sorted, inv, tiles, grid: MTLBuffer
+}
+struct Q4PoolArgs { var woff: UInt64; var dim: UInt32; var pool: UInt32
+                    var first: UInt32; var pos0: UInt32; var carried: UInt32
+                    var nRot: UInt32; var base: Float; var eps: Float }
+struct Q4CarryArgs { var dim: UInt32; var pos0: UInt32; var n: UInt32
+                     var carried: UInt32; var pool: UInt32 }
+struct Q4ScoreArgs { var dim: UInt32; var heads: UInt32; var pool: UInt32
+                     var pos0: UInt32; var width: UInt32; var n: UInt32
+                     var scale: Float }
+struct Q4SelectArgs { var pool: UInt32; var top: UInt32; var pos0: UInt32
+                      var width: UInt32; var stride: UInt32 }
+struct Q4DconvArgs {
+    var woff: UInt64; var n: UInt32; var group: UInt32; var taps: UInt32
+    var side: UInt32; var block: UInt32; var dstride: UInt32; var total: UInt32
+}
+struct Q4HistArgs { var wide: UInt32; var cols: UInt32; var m: UInt32 }
+struct Q4PairArgs { var n: UInt32; var used: UInt32; var total: UInt32 }
+struct Q4MeanArgs { var n: UInt32; var streams: UInt32; var stride: UInt32
+                    var off: UInt32; var total: UInt32 }
+struct Q4GateArgs { var n: UInt32; var total: UInt32 }
+struct Q4ConvArgs { var woff: UInt64; var wide: UInt32; var tokens: UInt32
+                    var cols: UInt32; var kernel: UInt32
+                    var dilation: UInt32 }
 
 // Mirrors of the MSL kargs structs, same field order and types. Weight byte
 // offsets are UInt64 (a weight buffer exceeds 4 GB) and lead for alignment.
@@ -1720,6 +2247,9 @@ struct AttnBatchArgs {
     var P: UInt32; var scale: Float; var basePos: UInt32; var N: UInt32
     var gated: UInt32; var window: UInt32
 }
+struct AttnBitsArgs { var words: UInt32; var pool: UInt32 }
+struct AttnPicked { let bits: MTLBuffer; let words: Int; let pool: Int }
+struct Q4BitsArgs { var stride: UInt32; var words: UInt32; var pool: UInt32 }
 struct EmbedArgs {
     var woff: UInt64; var K: UInt32; var M: UInt32; var rowBytes: UInt32
 }

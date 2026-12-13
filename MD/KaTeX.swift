@@ -515,8 +515,8 @@ struct Lexer {
         while i < s.count {
             let c = s[i]
             if c == "%" {
-                while i < s.count && s[i] != "\n" { i += 1 }
-            } else if c == " " || c == "\t" || c == "\n" || c == "\r" {
+                while i < s.count && !s[i].isNewline { i += 1 }
+            } else if c.isWhitespace {
                 i += 1
             } else if c == "\\" {
                 let start = i
@@ -707,6 +707,8 @@ enum Symbols {
             ("nparallel", 0x2226), ("ncong", 0x2247), ("nsim", 0x2241),
             ("preceq", 0x2AAF), ("succeq", 0x2AB0), ("smile", 0x2323),
             ("frown", 0x2322), ("bowtie", 0x22C8), ("owns", 0x220B),
+            ("rightleftarrows", 0x21C4), ("leftrightarrows", 0x21C6),
+            ("textgreater", 0x3E), ("textless", 0x3C),
         ]
         for (n, c) in rels { t["\\" + n] = SymbolDef(c, .rel) }
 
@@ -883,6 +885,7 @@ indirect enum Node {
     case sizedDelim(UInt32, Int)
     case text(String)
     case space(mu: CGFloat)
+    case styleSpace(display: CGFloat, other: CGFloat)
     case kern(CGFloat)
     case array(rows: [[[Node]]], gaps: [CGFloat], style: ArrayStyle)
     case tag([Node])
@@ -1323,9 +1326,14 @@ final class Parser {
             return .stack(over: nil,
                           base: [.styled(.upright, [.text("mod")])],
                           under: nil, atom: .bin)
+        case "\\mod":
+            return .group([.styleSpace(display: 18, other: 12),
+                           .styled(.upright, [.text("mod")]),
+                           .space(mu: 6)])
         case "\\pmod":
             let n = try argument()
-            return .group([.space(mu: 18), .symbol(0x28, .open, literal: true),
+            return .group([.styleSpace(display: 18, other: 8),
+                           .symbol(0x28, .open, literal: true),
                            .styled(.upright, [.text("mod")]),
                            .space(mu: 6)] + n +
                           [.symbol(0x29, .close, literal: true)])
@@ -1860,6 +1868,7 @@ final class Box {
         case .line(let line):
             ctx.textPosition = CGPoint(x: x, y: y)
             CTLineDraw(line, ctx)
+            ctx.textPosition = .zero
         case .rule:
             ctx.fill(CGRect(x: x, y: y - depth, width: width,
                             height: height + depth))
@@ -1935,15 +1944,17 @@ enum Spacing {
         }
     }
 
+    static let widths = [0, 3, 4, 5]
+
     static func amount(_ l: Atom, _ r: Atom, tight: Bool) -> Int {
         let v = table[index(l)][index(r)]
-        let result: Int
+        let kind: Int
         if v < 0 {
-            result = tight ? 0 : -v
+            kind = tight ? 0 : -v
         } else {
-            result = v
+            kind = v
         }
-        return result
+        return widths[kind]
     }
 }
 
@@ -2182,8 +2193,8 @@ final class Layouter {
 
     func node(_ n: Node, _ o: Opts) -> (box: Box, atom: Atom) {
         switch n {
-        case .symbol, .space, .kern, .text, .sizedDelim, .bigOp, .namedOp,
-             .middle, .rule:
+        case .symbol, .space, .styleSpace, .kern, .text, .sizedDelim,
+             .bigOp, .namedOp, .middle, .rule:
             return glyphItem(n, o)
         case .group, .styled, .styleSwitch, .tag, .colored:
             return contextItem(n, o)
@@ -2209,6 +2220,9 @@ final class Layouter {
             }
             return (glyphBox(scalar, o.size), atom)
         case .space(let mu):
+            return (Box.kern(mu * o.mu), .ord)
+        case .styleSpace(let display, let other):
+            let mu = o.style == .display ? display : other
             return (Box.kern(mu * o.mu), .ord)
         case .kern(let pt):
             return (Box.kern(pt * o.size / 10), .ord)

@@ -14,23 +14,50 @@ final class GDNState {
 enum GDN {
     static func step(_ n: [Float], _ L: QwenLayer, _ st: GDNState,
                      _ cfg: QwenConfig, _ fold: HadamardFold? = nil) -> [Float] {
-        let dS = cfg.dState, nK = cfg.nKHead, nV = cfg.nVHead
-        let keyDim = cfg.keyDim, valDim = cfg.valueDim, convDim = cfg.convDim
-        let kc = cfg.dConv
-
-        var qkvMix = [Float](repeating: 0, count: convDim)
+        let nV = cfg.nVHead
+        var qkvMix = [Float](repeating: 0, count: cfg.convDim)
         QB.matvec(L.wqkv!, x: Hadamard.input(n, L.wqkv!, fold), out: &qkvMix)
-        var z = [Float](repeating: 0, count: valDim)
+        var z = [Float](repeating: 0, count: cfg.valueDim)
         QB.matvec(L.wqkvGate!, x: Hadamard.input(n, L.wqkvGate!, fold),
                   out: &z)
-
         var betaPre = [Float](repeating: 0, count: nV)
         QB.matvec(L.ssmBeta!, x: n, out: &betaPre)
         var alphaPre = [Float](repeating: 0, count: nV)
         QB.matvec(L.ssmAlpha!, x: n, out: &alphaPre)
+        let o = core(Mix(qkv: qkvMix, z: z, beta: betaPre, alpha: alphaPre),
+                     Tail(dt: L.ssmDt!, a: L.ssmA!, conv: L.ssmConv1d!,
+                          norm: L.ssmNorm!),
+                     st, cfg, gate: silu)
+        var out = [Float](repeating: 0, count: cfg.nEmbd)
+        QB.matvec(L.ssmOut!, x: Hadamard.input(o, L.ssmOut!, fold), out: &out)
+        return out
+    }
 
-        let dt = F32T.ptr(L.ssmDt!)
-        let aNeg = F32T.ptr(L.ssmA!)
+    struct Mix {
+        let qkv: [Float]
+        let z: [Float]
+        let beta: [Float]
+        let alpha: [Float]
+    }
+
+    struct Tail {
+        let dt: GGUFTensor
+        let a: GGUFTensor
+        let conv: GGUFTensor
+        let norm: GGUFTensor
+    }
+
+    static func core(_ mix: Mix, _ w: Tail, _ st: GDNState,
+                     _ cfg: QwenConfig,
+                     gate: (Float) -> Float) -> [Float] {
+        let dS = cfg.dState, nK = cfg.nKHead, nV = cfg.nVHead
+        let keyDim = cfg.keyDim, valDim = cfg.valueDim, convDim = cfg.convDim
+        let kc = cfg.dConv
+        let qkvMix = mix.qkv
+        let dt = F32T.ptr(w.dt)
+        let aNeg = F32T.ptr(w.a)
+        let betaPre = mix.beta
+        let alphaPre = mix.alpha
         var beta = [Float](repeating: 0, count: nV)
         var g = [Float](repeating: 0, count: nV)
         for h in 0..<nV {
@@ -39,7 +66,7 @@ enum GDN {
         }
 
         // conv1d weight [dConv, convDim], dConv fastest: w(j,c) at c*kc + j.
-        let cw = F32T.ptr(L.ssmConv1d!)
+        let cw = F32T.ptr(w.conv)
         var convOut = [Float](repeating: 0, count: convDim)
         let cs = st.conv
         for c in 0..<convDim {
@@ -100,12 +127,9 @@ enum GDN {
             }
         }}}
 
-        let sn = F32T.ptr(L.ssmNorm!)
+        let sn = F32T.ptr(w.norm)
         Kern.rmsnormRows(&o, d: dS, rows: nV, w: sn, eps: cfg.eps)
-        for i in 0..<valDim { o[i] *= silu(z[i]) }
-
-        var out = [Float](repeating: 0, count: cfg.nEmbd)
-        QB.matvec(L.ssmOut!, x: Hadamard.input(o, L.ssmOut!, fold), out: &out)
-        return out
+        for i in 0..<valDim { o[i] *= gate(mix.z[i]) }
+        return o
     }
 }

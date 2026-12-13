@@ -61,12 +61,13 @@ import LLM
                 }
             }
             let whole = Vectors.cosine(out, ref)
+            let match = whole > 0.9999 && least > 0.995
             print(String(format: "INKVIT rows cos min=%.7f (row %d) "
                          + "mean=%.7f", least, worst,
                          total / Double(rows)))
             print(String(format: "INKVIT whole cos=%.7f %@", whole,
-                         whole > 0.9999 ? "MATCH" : "MISMATCH"))
-            code = whole > 0.9999 ? 0 : 1
+                         match ? "MATCH" : "MISMATCH"))
+            code = match ? 0 : 1
         }
         exit(code)
     }

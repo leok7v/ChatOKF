@@ -1,0 +1,1 @@
+Sebuah rekening tabungan dibuka dengan 1.000 dolar dan mendapat bunga 5% per tahun, sehingga setiap tahun saldonya dikalikan 1,05. Gunakan kalkulator untuk menghitung saldo setelah 22 tahun.

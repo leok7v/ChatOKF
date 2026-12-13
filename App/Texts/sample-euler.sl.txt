@@ -1,0 +1,1 @@
+S pomočjo Eulerjeve formule e^(ix) = cos(x) + i*sin(x) in kalkulatorja raziskuj: e^i (en radian okoli enotske krožnice), Eulerjevo identiteto e^(i*pi) + 1 = 0, i^i, sqrt(i) in ln(-1). Izračunaj vsakega in na kratko razloži, kaj pomeni geometrijsko.

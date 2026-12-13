@@ -1,0 +1,28 @@
+📦 Đang gom gói tin 📦
+🚜 Đang thu hoạch gigabyte 🚜
+🏋️ Đang tập tạ với mô hình 🏋️
+🦖 Đang ngốn băng thông 🦖
+🌊 Đang làm ngập bộ nhớ hợp nhất 🌊
+🚰 Đang rót tham số qua phễu 🚰
+⛽ Đang nốc dữ liệu ⛽
+🚛 Đang chở tensor 🚛
+💨 Đang hít từng byte 💨
+🪄 Đang dỗ ngọt máy chủ 🪄
+💪 Đang bơm trọng số 💪
+🔄 Đang rsync hàng hóa 🔄
+🎒 Đang khuân gigabyte 🎒
+🧃 Đang hút mạng bằng ống hút 🧃
+🗜️ Đang vắt kiệt đường truyền 🗜️
+🐍 Đang nuốt trọn tệp 🐍
+🌪️ Đang hút bụi tensor 🌪️
+🤠 Đang thuần hóa kết nối 🤠
+🛰️ Đang chiếu trọng số từ quỹ đạo 🛰️
+🎣 Đang câu checkpoint 🎣
+🧺 Đang gấp tensor mới giặt 🧺
+⛏️ Đang đào mỏ kho mô hình ⛏️
+📡 Đang dò kênh Hugging Face 📡
+🫗 Đang gạn checkpoint 🫗
+🚚 Đang lùi xe tải trọng số 🚚
+🧵 Đang cuộn các shard 🧵
+🪣 Đang múc byte bằng xô 🪣
+🐿️ Đang tích trữ tham số cho mùa đông 🐿️

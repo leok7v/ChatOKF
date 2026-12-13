@@ -56,6 +56,16 @@ enum Credits {
                    + "vision tower and sampling card grafted into the one "
                    + "file, and the community's own speculative-decode "
                    + "layer folded in where its build shipped without one."),
+        Credit(name: "Qwen4",
+               author: "Qwen, Alibaba",
+               terms: "Apache-2.0",
+               source: "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+               changed: "Runs from the Unsloth GGUF quantization, re-hosted "
+                   + "as one file with the n-gram table, the draft head and "
+                   + "the vision encoder inside, on our own engine in "
+                   + "Swift. The draft head is the DFlash file of the "
+                   + "folder MTP of unsloth/Qwen4-35B-A3B-GGUF. The text "
+                   + "model's weights are unchanged."),
         Credit(name: "Ternary Bonsai",
                author: "PrismML",
                terms: "Apache-2.0",
@@ -100,6 +110,13 @@ enum Credits {
                changed: "An 8-bit GGUF of the author's weights, downloaded "
                    + "with the first model. It turns your questions and the "
                    + "assistant's memories into vectors on this device."),
+        Credit(name: "STIX Two Math",
+               author: "The STIX Fonts Project Authors",
+               terms: "SIL Open Font License 1.1",
+               source: "https://github.com/stipub/stixfonts",
+               changed: "Draws the formulas. The font file is the authors' "
+                   + "own, unchanged, inside the app; our own layout in "
+                   + "Swift reads its math table and places each glyph."),
         Credit(name: "Open Knowledge Format",
                author: "Google Cloud",
                terms: "Apache-2.0",

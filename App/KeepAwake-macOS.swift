@@ -2,6 +2,8 @@ import Foundation
 
 @MainActor enum KeepAwake {
 
-    static func hold(_ on: Bool) { }
+    private(set) static var held = false
+
+    static func hold(_ on: Bool) { held = on }
 
 }

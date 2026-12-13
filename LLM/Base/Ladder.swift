@@ -1,0 +1,53 @@
+import Foundation
+
+public enum Ladder {
+
+    public static let read = 512
+    public static let written = 128
+    public static let warmups = 2
+
+    static func ids(_ count: Int, from base: Int, by step: Int) -> [Int32] {
+        (0..<count).map { k in Int32(base + (k * step) % 9000) }
+    }
+
+    public static func run(_ engine: any Loom, depths: [Int],
+                           rounds: Int) -> String {
+        for _ in 0..<warmups { _ = rung(engine, depth: 0, rounds: 0) }
+        return depths.map { depth in
+            rung(engine, depth: depth, rounds: rounds)
+        }.joined()
+    }
+
+    static func rung(_ engine: any Loom, depth: Int, rounds: Int) -> String {
+        let deep = ids(depth, from: 2000, by: 53)
+        let prompt = ids(read, from: 1000, by: 37)
+        var out = ""
+        for round in 0...rounds {
+            engine.reset()
+            if !deep.isEmpty { _ = engine.extend(deep) }
+            let t0 = Date()
+            var cur = engine.extend(prompt)
+            let reading = Date().timeIntervalSince(t0)
+            let t1 = Date()
+            for _ in 0..<written { cur = engine.decode(cur) }
+            let writing = Date().timeIntervalSince(t1)
+            out += line(engine, depth: depth, warm: round == 0,
+                        reading: reading, writing: writing)
+        }
+        return out
+    }
+
+    static func line(_ engine: any Loom, depth: Int, warm: Bool,
+                     reading: Double, writing: Double) -> String {
+        let want = depth + read + written
+        let held = engine.refusal == nil && engine.pos >= want
+        var said = "refused: the engine holds \(engine.pos) of \(want) tokens"
+        if held {
+            said = String(format: "pp%d %.1f t/s, tg%d %.1f t/s", read,
+                          Double(read) / reading, written,
+                          Double(written) / writing)
+        }
+        let head = warm ? "warm-up " : ""
+        return head + "d\(depth) " + said + "\n"
+    }
+}

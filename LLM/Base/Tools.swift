@@ -442,12 +442,14 @@ public enum Tools {
         return out
     }
 
+    static let lineEnds: Set<Character> = ["\n", "\r", "\r\n"]
+    static let blanks: Set<Character> = lineEnds.union([" ", "\t"])
+
     private static func firstNonSpace(_ cs: [Character]) -> Character? {
-        let ws: Set<Character> = [" ", "\t", "\n", "\r"]
         var result: Character? = nil
         var i = 0
         while result == nil && i < cs.count {
-            if !ws.contains(cs[i]) { result = cs[i] }
+            if !blanks.contains(cs[i]) { result = cs[i] }
             i += 1
         }
         return result
@@ -522,13 +524,12 @@ public enum Tools {
 
     private static func functionName(_ cs: [Character])
         -> (name: String, next: Int)? {
-        let ws: Set<Character> = [" ", "\t", "\n", "\r"]
         var result: (name: String, next: Int)? = nil
         var i = 0
         while result == nil && i < cs.count {
             if cs[i] == "<" {
                 var j = i + 1
-                while j < cs.count && ws.contains(cs[j]) { j += 1 }
+                while j < cs.count && blanks.contains(cs[j]) { j += 1 }
                 var s: Int? = nil
                 for opener in ["function=", "fuction="] where s == nil {
                     if ciStarts(cs, j, Array(opener)) {
@@ -573,16 +574,16 @@ public enum Tools {
 
     private static func isStructuralTag(_ tag: [Character]) -> Bool {
         tag.isEmpty || tag[0] == "/"
-            || starts(tag, Array("function"))
-            || starts(tag, Array("fuction"))
-            || starts(tag, Array("tool_call"))
+            || startsAt(tag, 0, Array("function"))
+            || startsAt(tag, 0, Array("fuction"))
+            || startsAt(tag, 0, Array("tool_call"))
     }
 
     private static func parseParam(_ cs: [Character], _ tag: [Character],
                                    _ gt: Int) -> (arg: ToolArg?, next: Int) {
         var key = tag
         let prefix = Array("parameter=")
-        if starts(key, prefix) { key = Array(key[prefix.count...]) }
+        if startsAt(key, 0, prefix) { key = Array(key[prefix.count...]) }
         var result: (arg: ToolArg?, next: Int)
         if let eq = key.firstIndex(of: "=") {
             let name = String(key[..<eq])
@@ -600,13 +601,14 @@ public enum Tools {
                                   _ gt: Int) -> (arg: ToolArg?, next: Int) {
         let n = cs.count
         var vstart = gt + 1
-        if vstart < n && cs[vstart] == "\n" { vstart += 1 }
+        if vstart < n && lineEnds.contains(cs[vstart]) { vstart += 1 }
         let closeKey = Array("</") + key + Array(">")
         let close = find(cs, closeKey, vstart)
             ?? find(cs, Array("</parameter>"), vstart)
         let vend = close ?? find(cs, ["<"], vstart) ?? n
         var ve = vend
-        while ve > vstart && (cs[ve - 1] == "\n" || cs[ve - 1] == " ") {
+        while ve > vstart && (lineEnds.contains(cs[ve - 1])
+                              || cs[ve - 1] == " ") {
             ve -= 1
         }
         let name = String(key)
@@ -689,7 +691,7 @@ public enum Tools {
             var k = 0
             while result == nil && k < secretPrefixes.count {
                 let pat = secretPrefixes[k]
-                if matches(b, p, pat)
+                if startsAt(b, p, pat)
                     && runLen(b, p + pat.count, idsetBytes) >= 16 {
                     result = "an API key or access token"
                 }
@@ -716,15 +718,6 @@ public enum Tools {
         var n = 0
         while from + n < b.count && set.contains(b[from + n]) { n += 1 }
         return n
-    }
-
-    private static func matches(_ b: [UInt8], _ at: Int,
-                                _ pat: [UInt8]) -> Bool {
-        var j = 0
-        while j < pat.count && at + j < b.count && b[at + j] == pat[j] {
-            j += 1
-        }
-        return j == pat.count
     }
 
     public static func sanitize(_ name: String,
@@ -2108,11 +2101,8 @@ public enum Tools {
         var result: Int? = nil
         var i = b.count - needle.count
         while result == nil && i >= from {
-            var j = 0
-            while j < needle.count && byteEq(b[i + j], needle[j], ci) {
-                j += 1
-            }
-            if j == needle.count { result = i }
+            let same = prefixed(b, i, needle, { x, y in byteEq(x, y, ci) })
+            if same { result = i }
             i -= 1
         }
         return result
@@ -2237,24 +2227,36 @@ public enum Tools {
         return String(decoding: clean, as: UTF8.self)
     }
 
-    private static func startsAt(_ b: [UInt8], _ at: Int,
-                                 _ prefix: [UInt8]) -> Bool {
+    private static func prefixed<E>(_ b: [E], _ at: Int, _ prefix: [E],
+                                    _ same: (E, E) -> Bool) -> Bool {
         var j = 0
         while j < prefix.count && at + j < b.count
-            && b[at + j] == prefix[j] {
+            && same(b[at + j], prefix[j]) {
             j += 1
         }
         return j == prefix.count
     }
 
+    private static func firstMatch<E>(_ b: [E], _ needle: [E], _ from: Int,
+                                      _ same: (E, E) -> Bool) -> Int? {
+        var result: Int? = nil
+        var i = max(from, 0)
+        let last = b.count - needle.count
+        while result == nil && i <= last {
+            if prefixed(b, i, needle, same) { result = i }
+            i += 1
+        }
+        return result
+    }
+
+    private static func startsAt<E: Equatable>(_ b: [E], _ at: Int,
+                                               _ prefix: [E]) -> Bool {
+        prefixed(b, at, prefix) { x, y in x == y }
+    }
+
     private static func ciStarts(_ b: [UInt8], _ at: Int,
                                  _ kw: [UInt8]) -> Bool {
-        var j = 0
-        while j < kw.count && at + j < b.count
-            && lower(b[at + j]) == kw[j] {
-            j += 1
-        }
-        return j == kw.count
+        prefixed(b, at, kw) { x, y in lower(x) == y }
     }
 
     private static func lower(_ c: UInt8) -> UInt8 {
@@ -2263,51 +2265,16 @@ public enum Tools {
 
     private static func find(_ b: [UInt8], _ needle: [UInt8],
                              _ from: Int, ci: Bool = false) -> Int? {
-        var result: Int? = nil
-        var i = max(from, 0)
-        let last = b.count - needle.count
-        while result == nil && i <= last {
-            var j = 0
-            while j < needle.count && byteEq(b[i + j], needle[j], ci) {
-                j += 1
-            }
-            if j == needle.count { result = i }
-            i += 1
-        }
-        return result
+        firstMatch(b, needle, from) { x, y in byteEq(x, y, ci) }
     }
 
     private static func byteEq(_ a: UInt8, _ b: UInt8, _ ci: Bool) -> Bool {
         ci ? lower(a) == lower(b) : a == b
     }
 
-    private static func starts(_ cs: [Character],
-                               _ prefix: [Character]) -> Bool {
-        var j = 0
-        while j < prefix.count && j < cs.count && cs[j] == prefix[j] {
-            j += 1
-        }
-        return j == prefix.count
-    }
-
-    private static func startsAt(_ cs: [Character], _ at: Int,
-                                 _ prefix: [Character]) -> Bool {
-        var j = 0
-        while j < prefix.count && at + j < cs.count
-            && cs[at + j] == prefix[j] {
-            j += 1
-        }
-        return j == prefix.count
-    }
-
     private static func ciStarts(_ cs: [Character], _ at: Int,
                                  _ kw: [Character]) -> Bool {
-        var j = 0
-        while j < kw.count && at + j < cs.count
-            && lower(cs[at + j]) == kw[j] {
-            j += 1
-        }
-        return j == kw.count
+        prefixed(cs, at, kw) { x, y in lower(x) == y }
     }
 
     private static func lower(_ c: Character) -> Character {
@@ -2320,18 +2287,7 @@ public enum Tools {
 
     private static func find(_ cs: [Character], _ needle: [Character],
                              _ from: Int, ci: Bool = false) -> Int? {
-        var result: Int? = nil
-        var i = max(from, 0)
-        let last = cs.count - needle.count
-        while result == nil && i <= last {
-            var j = 0
-            while j < needle.count && charEq(cs[i + j], needle[j], ci) {
-                j += 1
-            }
-            if j == needle.count { result = i }
-            i += 1
-        }
-        return result
+        firstMatch(cs, needle, from) { x, y in charEq(x, y, ci) }
     }
 
     private static func charEq(_ a: Character, _ b: Character,

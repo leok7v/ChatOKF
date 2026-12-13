@@ -12,7 +12,8 @@ public enum GGUFGraft {
                              to out: String,
                              tensors: [String] = ["v.", "mm."],
                              keys: [String] = ["clip."],
-                             prefix: String = "") throws -> Report {
+                             prefix: String = "",
+                             drop: [String] = []) throws -> Report {
         let lhs = try GGUF(path: text)
         let rhs = try GGUF(path: donor)
         let lhsHead = try Header(path: text)
@@ -30,7 +31,10 @@ public enum GGUFGraft {
         let clip = wanted.filter { pair in !known.contains(pair.0) }
         var merged: [(String, Data)] = []
         var placed = false
-        for pair in lhsHead.kv {
+        let kept = lhsHead.kv.filter { pair in
+            !drop.contains { p in pair.0.hasPrefix(p) }
+        }
+        for pair in kept {
             if pair.0.hasPrefix("tokenizer.") && !placed {
                 merged.append(contentsOf: clip)
                 placed = true

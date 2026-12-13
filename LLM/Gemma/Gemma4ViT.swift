@@ -96,14 +96,7 @@ public final class Gemma4ViT {
     // clamp.
     private func linear(_ name: String, _ x: [Float], _ n: Int,
                         _ inDim: Int, _ outDim: Int) -> [Float] {
-        let s = srq[name] ?? SRQ.none
-        var h = x
-        SRQ.apply(&h, s.input)
-        var out = [Float](repeating: 0, count: n * outDim)
-        vDSP_mmul(h, 1, matrix(name, inDim, outDim), 1, &out, 1,
-                  vDSP_Length(n), vDSP_Length(outDim), vDSP_Length(inDim))
-        SRQ.apply(&out, s.output)
-        return out
+        (srq[name] ?? SRQ.none).dense(gguf.tensor(name), x, n, inDim, outDim)
     }
 
     public func forward(pixels: [Float], pos: [(Int, Int)])
@@ -322,15 +315,8 @@ public final class Gemma4ViT {
     // A SCALE-FREE norm then a plain projection tames the tower's four-orders
     // range.
     func project(_ tower: [Float], _ rows: Int) -> [Float] {
-        let e = cfg.embd
-        let w = gguf.tensor("mm.vision.weight")
-        let outDim = w.dims[1]
-        var h = tower
-        GK.rmsnormRowsNoWeight(&h, d: e, rows: rows, eps: cfg.eps)
-        var out = [Float](repeating: 0, count: rows * outDim)
-        vDSP_mmul(h, 1, matrix("mm.vision.weight", e, outDim), 1, &out, 1,
-                  vDSP_Length(rows), vDSP_Length(outDim), vDSP_Length(e))
-        return out
+        GK.projected(gguf.tensor("mm.vision.weight"), tower, rows, cfg.embd,
+                     eps: cfg.eps)
     }
 
     private func matrix(_ name: String, _ inDim: Int,

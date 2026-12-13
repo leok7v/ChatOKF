@@ -4,26 +4,11 @@ import SwiftUI
 struct TitleBarClickMonitor: ViewModifier {
 
     let onClick: () -> Void
-    @State private var monitor: Any?
 
     func body(content: Content) -> some View {
-        content
-            .onAppear {
-                if monitor == nil {
-                    monitor = NSEvent.addLocalMonitorForEvents(
-                        matching: .leftMouseDown) { event in
-                        MainActor.assumeIsolated {
-                            if TitleBarClickMonitor.inTitleBar(event) {
-                                onClick()
-                            }
-                        }
-                        return event
-                    }
-                }
-            }
-            .onDisappear {
-                if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
-            }
+        content.modifier(LocalEventMonitor(mask: .leftMouseDown) { event in
+            if TitleBarClickMonitor.inTitleBar(event) { onClick() }
+        })
     }
 
     private static func inTitleBar(_ event: NSEvent) -> Bool {

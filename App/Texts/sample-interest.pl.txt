@@ -1,0 +1,1 @@
+Konto oszczędnościowe startuje z kwotą 1000 dolarów i przynosi 5% odsetek rocznie, więc co roku saldo mnoży się przez 1,05. Użyj kalkulatora, żeby obliczyć saldo po 22 latach.

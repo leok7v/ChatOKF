@@ -35,11 +35,11 @@ public enum TurnEvent: Sendable {
     public let memories = Memories()
     private var recalledIds: Set<String> = []
 
-    var ggufBackend: (any AgentBackend)?
+    var ggufBackend: Lane?
     private var ggufTemplate = ""
     private var ggufVocabCount = 0
     private var activePresets: SamplingPresets?
-    var media: (any MediaEncoder)?
+    var media: (any Senses)?
     public var audioSampleRate: Double? { media?.audioSampleRate }
     public var maxAudioSeconds: Double? { media?.maxAudioSeconds }
     var session: ChatSession?
@@ -127,14 +127,21 @@ public enum TurnEvent: Sendable {
         }
     }
 
-    public static func pruneUnavailable() {
-        let offered = Set(Models.all)
-        if !offered.isEmpty {
-            let names = (try? FileManager.default.contentsOfDirectory(
-                atPath: Bundle.modelStore().path)) ?? []
-            for name in names where !offered.contains(name) {
-                erase(name)
-            }
+    public static func pruneUnavailable(keeping kept: Set<String>) {
+        let names = (try? FileManager.default.contentsOfDirectory(
+            atPath: Bundle.modelStore().path)) ?? []
+        for name in Session.unavailable(names, offered: Set(Models.all),
+                                        keeping: kept) {
+            erase(name)
+        }
+    }
+
+    nonisolated static func unavailable(_ names: [String],
+                                        offered: Set<String>,
+                                        keeping kept: Set<String>)
+        -> [String] {
+        offered.isEmpty ? [] : names.filter { name in
+            !offered.contains(name) && !kept.contains(name)
         }
     }
 
@@ -176,6 +183,7 @@ public enum TurnEvent: Sendable {
         media = nil
         modelSupportsReasoningEffort = false
         effortLevels = []
+        headDrafts = false
         forgetRecalled()
     }
 
@@ -193,7 +201,7 @@ public enum TurnEvent: Sendable {
         session?.requestStop()
     }
 
-    public func installBackend(_ backend: any AgentBackend, template: String,
+    public func installBackend(_ backend: Lane, template: String,
                                vocabSize: Int, presets: SamplingPresets) {
         ggufBackend = backend
         ggufTemplate = template
@@ -228,6 +236,8 @@ public enum TurnEvent: Sendable {
             modelShape = built.shape
             pendingWarm = built.warm
             turnTables = (built.breakers, built.grammarVocab)
+            draftCount = built.drafts
+            headDrafts = built.headed
             media = loaded.media
             modelName = name
             failure = nil
@@ -236,7 +246,7 @@ public enum TurnEvent: Sendable {
     }
 
     private struct HeavyBuild: Sendable {
-        let backend: any AgentBackend
+        let backend: Lane
         let template: String
         let vocab: Int
         let presets: SamplingPresets
@@ -244,80 +254,53 @@ public enum TurnEvent: Sendable {
         let warm: WeightWarm
         let breakers: Set<Int32>
         let grammarVocab: GrammarVocab?
+        let drafts: Int
+        let headed: Bool
     }
 
     private var turnTables: (breakers: Set<Int32>, vocab: GrammarVocab?)?
 
     nonisolated private static func loadHeavy(name: String, path: String)
-        async -> (built: HeavyBuild?, media: (any MediaEncoder)?,
+        async -> (built: HeavyBuild?, media: (any Senses)?,
                   failure: String?) {
         Footprint.report(.load, "before \(name)")
         Diag.shared.report(.load, "[gpu] " + MetalContext.deviceSummary)
-        var headed = false
         var built: HeavyBuild?
-        var loadedMedia: (any MediaEncoder)?
+        var loadedMedia: (any Senses)?
         var failure: String? = nil
         do {
-            if Gemma4Model.isGemma4(path: path) {
-                let c = try GemmaChat(ggufPath: path)
-                let gpu = try c.metalBackend()
-                built = Session.built(
-                    gpu, template: c.chatTemplate, vocab: c.vocabCount,
-                    presets: c.samplingPresets, shape: c.shape,
-                    warm: c.weightWarm(drafting: gpu.draftWidth > 1))
-                Session.draftCount = gpu.draftWidth
-                if await gpu.supportsSoftTokens() {
-                    loadedMedia = c.media(ctx: gpu.ctx)
-                }
-            } else if InklingGate.isModel(path) {
-                let c = try InklingChat(ggufPath: path)
-                Session.draftCount = c.drafting ? InklingChat.drafts : 0
-                headed = c.headed
-                built = Session.built(
-                    c.backend(), template: c.chatTemplate,
-                    vocab: c.vocabCount, presets: c.samplingPresets,
-                    shape: c.shape, warm: c.weightWarm(drafting: false))
-                loadedMedia = c.media()
-            } else {
-                let c = try QwenMetalChat(ggufPath: path)
-                c.loadDrafters()
-                Session.draftCount = c.mtpDrafts
-                let backend = c.backend()
-                built = Session.built(
-                    backend, template: c.chatTemplate,
-                    vocab: c.tokenizer.vocabCount,
-                    presets: c.samplingPresets, shape: c.shape,
-                    warm: c.weightWarm(drafting: c.engine.mtpReady))
-                loadedMedia = backend.media()
+            let loaded = try Family.load(path)
+            built = Session.built(loaded)
+            loadedMedia = loaded.media
+            if loaded.headed {
+                Diag.shared.report(.load,
+                                   "[chat] \(name) drafts with its head")
             }
         } catch {
             Diag.shared.report("model prep FAILED \(name): \(error)")
             built = nil
             failure = "\(error)"
         }
-        Session.headDrafts = headed
-        if headed {
-            Diag.shared.report(.load, "[chat] \(name) drafts with its head")
-        }
         Footprint.report(.load, "loaded \(name)")
         return (built, loadedMedia, failure)
     }
 
-    nonisolated private static func built(
-        _ backend: any AgentBackend, template: String, vocab: Int,
-        presets: SamplingPresets, shape: ModelShape,
-        warm: WeightWarm) -> HeavyBuild {
+    nonisolated private static func built(_ loaded: Mind) -> HeavyBuild {
         let began = Date()
-        let breakers = ChatSession.sequenceBreakers(backend, vocabSize: vocab)
-        let grammar = ChatSession.grammarVocab(backend, vocabSize: vocab,
-                                               template: template)
+        let breakers = ChatSession.sequenceBreakers(loaded.backend,
+                                                    vocabSize: loaded.vocab)
+        let grammar = ChatSession.grammarVocab(
+            loaded.backend, vocabSize: loaded.vocab,
+            template: loaded.template)
         Diag.shared.report(.load, String(
             format: "[chat] %d breakers, grammar %@, over %d tokens in %.0f ms",
-            breakers.count, grammar == nil ? "none" : "table", vocab,
+            breakers.count, grammar == nil ? "none" : "table", loaded.vocab,
             Date().timeIntervalSince(began) * 1000))
-        return HeavyBuild(backend: backend, template: template, vocab: vocab,
-                          presets: presets, shape: shape, warm: warm,
-                          breakers: breakers, grammarVocab: grammar)
+        return HeavyBuild(backend: loaded.backend, template: loaded.template,
+                          vocab: loaded.vocab, presets: loaded.presets,
+                          shape: loaded.shape, warm: loaded.warm,
+                          breakers: breakers, grammarVocab: grammar,
+                          drafts: loaded.drafts, headed: loaded.headed)
     }
 
     private var pendingWarm: WeightWarm?
@@ -378,8 +361,8 @@ public enum TurnEvent: Sendable {
         return failure
     }
 
-    nonisolated(unsafe) static var draftCount = 0
-    nonisolated(unsafe) public static var headDrafts = false
+    private var draftCount = 0
+    public private(set) var headDrafts = false
 
     nonisolated static func tgKey(_ name: String) -> String { "tg.\(name)" }
 
@@ -880,7 +863,6 @@ public enum TurnEvent: Sendable {
                 atPath: url.path))
             await s.primeOrCook(at: url, resetFirst: reset)
             await s.awaitPriming()
-            Session.recordParkRate(modelName, await s.lastSaved)
             Task.detached { Session.prunePrecook(keeping: url) }
         }
         await judgeIfAsked(s)
@@ -978,8 +960,7 @@ public enum TurnEvent: Sendable {
     }
 
     public func requestQuickAnswer() {
-        let s = session
-        Task { await s?.requestQuickAnswer() }
+        session?.requestQuickAnswer()
     }
 
     public static func refs(_ docs: [Doc]) -> [DocRef] {
@@ -1078,7 +1059,7 @@ public enum TurnEvent: Sendable {
         MTPTuning.shared.fold(MTPSample(
             model: modelName,
             revision: Session.revision8(modelName),
-            drafts: spec == nil ? 0 : Session.draftCount,
+            drafts: spec == nil ? 0 : draftCount,
             bucket: ThermalBucket.current,
             tokens: m.thinkTokens + m.contentTokens,
             seconds: m.tg > 0
@@ -1117,7 +1098,7 @@ public enum TurnEvent: Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(400))
                 if !Task.isCancelled {
-                    cont.yield(.stats(await session.lastMetrics))
+                    cont.yield(.stats(session.lastMetrics))
                 }
             }
         }
@@ -1167,7 +1148,7 @@ public enum TurnEvent: Sendable {
                 }
                 if Task.isCancelled { await session.quiesce() }
                 let outcome = await session.turnOutcome
-                let metrics = await session.lastMetrics
+                let metrics = session.lastMetrics
                 if outcome != .stopped {
                     recordTG(metrics.tg)
                     recordPP(metrics.pp)
@@ -1373,14 +1354,14 @@ public enum TurnEvent: Sendable {
             let hint = await session.makeFollowup()
             if !Task.isCancelled { onFollowup(hint) }
         }
-        if let pictures, !Task.isCancelled {
+        if let pictures, Session.writesNotes, !Task.isCancelled {
             await caption(pictures, session)
         }
-        if let extraction, !Task.isCancelled {
+        if let extraction, Session.writesNotes, !Task.isCancelled {
             let got = await extract(extraction)
             if !got.isEmpty, !Task.isCancelled { onRemembered(got) }
         }
-        if let conversation, !Task.isCancelled {
+        if let conversation, Session.writesNotes, !Task.isCancelled {
             await keep(conversation,
                        title: made.isEmpty ? conversation.title : made)
         }
@@ -1442,41 +1423,17 @@ public enum TurnEvent: Sendable {
         -> [Memories.Remembered] {
         var out: [Memories.Remembered] = []
         if let session, memories.active, memories.isOpen {
-            if !Memories.speaksOfSelf(extraction.said) {
-                Diag.shared.report(.turn, "[extract] the user said nothing "
-                    + "about themselves, skipped")
-            } else {
-                out = await extract(extraction, with: session)
-            }
-        }
-        return out
-    }
-
-    private func extract(_ extraction: Extraction,
-                         with session: ChatSession) async
-        -> [Memories.Remembered] {
-        var out: [Memories.Remembered] = []
-        let coverage = await memories.coverage(extraction.exchange)
-        if coverage.covered {
-            Diag.shared.report(.turn, String(
-                format: "[extract] covered by the store, skipped, "
-                    + "searched %.2fs", coverage.seconds))
-        } else {
             let began = Date()
-            let raw = await session.extractNotes(
-                Memories.extractionInstruction(known: coverage.known,
-                                               said: extraction.said))
-            let drafts = Memories.parseDrafts(
-                raw, name: AboutYou.called(AboutYou.shared.name))
-            out = await memories.remember(
-                drafts, said: extraction.said,
-                source: extraction.conversation, excluding: recalledIds)
-            Diag.shared.report(.turn, String(
-                format: "[extract] %d draft(s) of %d parsed from %d "
-                    + "chars in %.1fs, searched %.2fs: %@", out.count,
-                drafts.count, raw.count,
-                Date().timeIntervalSince(began), coverage.seconds,
-                out.map { note in note.id }.joined(separator: " ")))
+            let got = await memories.extract(
+                said: extraction.said, exchange: extraction.exchange,
+                name: AboutYou.called(AboutYou.shared.name),
+                source: extraction.conversation,
+                excluding: recalledIds) { instruction in
+                await session.extractNotes(instruction)
+            }
+            out = got.kept
+            Diag.shared.report(.turn, got.line + String(
+                format: " (%.1fs)", Date().timeIntervalSince(began)))
         }
         return out
     }
@@ -1484,6 +1441,8 @@ public enum TurnEvent: Sendable {
     public static let spokenPrompt = "Reply to what I just said."
 
     nonisolated static var resumable: Bool { Flags.on("resumable") }
+
+    nonisolated static let writesNotes = Flags.on("memory-writes")
 
     nonisolated static func keep(_ turn: SoftTurn) async -> URL? {
         await Task.detached {
@@ -1526,7 +1485,7 @@ public enum TurnEvent: Sendable {
     }
 
     nonisolated private static func encode(
-        _ media: any MediaEncoder, images: [ImageAttachment],
+        _ media: any Senses, images: [ImageAttachment],
         clips: [ClipAttachment], budget: Int, look: Look?,
         onFrame: (@Sendable (VideoPeek) -> Void)? = nil
     ) async throws -> (parts: [ContentPart], spans: [SoftSpan], perImage: Int) {
@@ -1559,7 +1518,7 @@ public enum TurnEvent: Sendable {
     }
 
     nonisolated private static func encode(
-        _ media: any MediaEncoder, speech: [SpeechGate.Utterance]
+        _ media: any Senses, speech: [SpeechGate.Utterance]
     ) async throws -> (parts: [ContentPart], spans: [SoftSpan], perImage: Int) {
         let t0 = Date()
         var parts: [ContentPart] = []

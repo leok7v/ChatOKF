@@ -1,0 +1,8 @@
+Izmantojot Wikipedia kā galveno avotu, izpēti tumšo matēriju un tumšo enerģiju.
+
+Sniedz ļoti faktos balstītu, strukturētu kopsavilkumu par pašreizējo zinātnes stāvokli šajā jomā, sadalot to šādi:
+1. Pamatdefinīcijas
+2. Galvenās atšķirības
+3. Pašreizējie zinātniskie pierādījumi
+
+Raksti vienkārši un tieši, bez ievada vai noslēguma piezīmēm.

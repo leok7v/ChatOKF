@@ -1,0 +1,1 @@
+Taupomojoje sąskaitoje iš pradžių yra 1 000 dolerių, ir kasmet priskaičiuojama 5% palūkanų, todėl kiekvienais metais likutis padauginamas iš 1,05. Skaičiuotuvu apskaičiuok likutį po 22 metų.

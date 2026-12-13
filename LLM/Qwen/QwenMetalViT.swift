@@ -159,24 +159,15 @@ public final class QwenMetalViT {
         try GPUGate.shared.layers(
             "qwen vit", what: "the vision tower", count: blocks.count,
             state: bX, floats: n * cfg.embd, stop: stop) { il in
-            encoded { f in block(f, blocks[il], t) }
+            GPUGate.encoded(ctx) { f in block(f, blocks[il], t) }
         }
         try pass { f in merge(f, n) }
         return Array(bOut.f32(mTok * cfg.projDim))
     }
 
-    private func encoded(_ body: (MetalEnc) -> Void) -> MTLCommandBuffer {
-        let cb = ctx.queue.makeCommandBuffer()!
-        let enc = cb.makeComputeCommandEncoder()!
-        body(MetalEnc(ctx: ctx, e: enc))
-        enc.endEncoding()
-        return cb
-    }
-
     private func pass(_ body: (MetalEnc) -> Void) throws {
-        if !GPUGate.shared.run("qwen vit", { encoded(body) }) {
-            throw GPUFault(description: "the vision tower did not run")
-        }
+        try GPUGate.shared.pass("qwen vit", what: "the vision tower", ctx,
+                                body)
     }
 
     private func embed(_ f: MetalEnc, _ k: Int, _ weight: MTLBuffer,

@@ -1,0 +1,1 @@
+Una cuenta de ahorro empieza con 1000 dólares y genera un 5 % de interés al año, así que cada año su saldo se multiplica por 1,05. Usa la calculadora para averiguar el saldo al cabo de 22 años.

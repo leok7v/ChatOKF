@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public final class InklingMedia: MediaEncoder, @unchecked Sendable {
+public final class InklingMedia: Senses, @unchecked Sendable {
     static let pad = "<|unused_200054|>"
     static let projector = "inkling2v"
 

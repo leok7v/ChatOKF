@@ -20,17 +20,6 @@ let needsBonsai2Smoke = ConditionTrait.enabled(
 
 struct HadamardTests {
 
-    private func fill(_ n: Int, seed: UInt64) -> [Float] {
-        var out = [Float](repeating: 0, count: n)
-        var s = seed &+ 0x9E37_79B9_7F4A_7C15
-        for i in 0..<n {
-            s = s &* 6364136223846793005 &+ 1442695040888963407
-            let bits = UInt32(truncatingIfNeeded: s >> 33)
-            out[i] = Float(bits) / Float(UInt32.max) * 2 - 1
-        }
-        return out
-    }
-
     private func relDiff(_ a: [Float], _ b: [Float]) -> Float {
         var d: Float = 0
         var mag: Float = 0
@@ -44,7 +33,7 @@ struct HadamardTests {
     @Test func theButterflyIsTheSylvesterMatrix() {
         for n in [512, 1024, 4096] {
             let h = Hadamard.dense(n)
-            let x = fill(n, seed: UInt64(n))
+            let x = MetalGolden.fill(n, seed: UInt64(n))
             var want = [Float](repeating: 0, count: n)
             for r in 0..<n {
                 var s: Float = 0
@@ -61,8 +50,8 @@ struct HadamardTests {
     @Test func forwardThenInverseIsTheIdentity() {
         for block in [512, 1024, 4096] {
             let width = 2 * block
-            let x = fill(3 * width, seed: 7)
-            let signs = fill(width, seed: 8).map { v in
+            let x = MetalGolden.fill(3 * width, seed: 7)
+            let signs = MetalGolden.fill(width, seed: 8).map { v in
                 v < 0 ? Float(-1) : 1
             }
             var y = x
@@ -227,7 +216,7 @@ struct HadamardTests {
     @Test(needsBonsai2Smoke) func theBonsai22BNamesTheCapitalOfFrance()
         async throws {
         let path = try #require(bonsai2SmokePath)
-        let backend: any AgentBackend = MetalContext.supported
+        let backend: Lane = MetalContext.supported
             ? try QwenMetalChat(ggufPath: path).backend()
             : try QwenChat(ggufPath: path).backend()
         await backend.useSampler(nil)

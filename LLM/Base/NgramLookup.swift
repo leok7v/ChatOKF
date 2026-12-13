@@ -24,6 +24,8 @@ public final class NgramLookup {
 
     static let rest = 256
 
+    private var narrowest: Int { max(1, min(8, longest / 2)) }
+
     public func reset() {
         table = [Int32](repeating: NgramLookup.empty, count: table.count)
         used = 0
@@ -84,12 +86,69 @@ public final class NgramLookup {
     public func accepted(_ count: Int, of drafted: Int) {
         if drafted > 0 {
             current = count >= drafted
-                ? min(longest, current * 2) : max(8, current / 2)
+                ? min(longest, current * 2) : max(narrowest, current / 2)
             low = count * 4 < drafted ? low + 1 : 0
             if low >= 5 {
                 resting = NgramLookup.rest
                 low = 0
             }
         }
+    }
+}
+
+struct LookupState {
+    var lookup: NgramLookup?
+    var stops: Set<Int32> = []
+    var history: [Int32] = []
+    var base = 0
+
+    var end: Int { base + history.count }
+}
+
+enum Lookup {
+
+    static func clear(_ s: inout LookupState, at pos: Int) {
+        s.history.removeAll()
+        s.base = pos
+        s.lookup?.reset()
+    }
+
+    static func seed(_ s: inout LookupState, _ ids: [Int32], at pos: Int) {
+        let held = ids.prefix(pos)
+        if s.lookup != nil, s.end != pos || s.base > pos - held.count {
+            s.lookup?.reset()
+            s.history = Array(held)
+            s.base = pos - held.count
+        }
+    }
+
+    static func fed<S: Sequence>(_ s: inout LookupState, _ tokens: S,
+                                 at pos: Int) where S.Element == Int32 {
+        if s.lookup != nil {
+            if s.end != pos { clear(&s, at: pos) }
+            s.history.append(contentsOf: tokens)
+        }
+    }
+
+    static func rewind(_ s: inout LookupState, to pos: Int) {
+        if pos < s.base || pos > s.end {
+            clear(&s, at: pos)
+        } else {
+            s.history.removeLast(s.end - pos)
+            s.lookup?.rebase(keeping: s.history.count)
+        }
+    }
+
+    static func draft(_ s: inout LookupState, next token: Int32,
+                      at pos: Int) -> [Int32] {
+        var out: [Int32] = []
+        if let l = s.lookup, s.end == pos {
+            l.learn(s.history)
+            let whole = l.draft(s.history, next: token)
+            let cut = whole.prefix { t in !s.stops.contains(t) }
+            out = cut.count == whole.count || cut.count >= l.shortest
+                ? Array(cut) : []
+        }
+        return out
     }
 }

@@ -176,3 +176,95 @@ func markdownFindRanges(in text: String, query: String,
     }
     return result
 }
+
+enum FindTint {
+
+    case spoken
+    case match
+    case active
+
+    var rgba: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
+        let result: (red: CGFloat, green: CGFloat, blue: CGFloat,
+                     alpha: CGFloat)
+        switch self {
+        case .spoken: result = (0.25, 0.55, 1.0, 0.28)
+        case .match:  result = (1.0, 0.84, 0.2, 0.35)
+        case .active: result = (1.0, 0.6, 0.0, 0.6)
+        }
+        return result
+    }
+}
+
+struct FindMarks {
+
+    private(set) var matches: [NSRange] = []
+    var active: Int? = nil
+    private(set) var query = ""
+    private var caseSensitive = false
+    private(set) var spokenText: String?
+    private(set) var spokenRange: NSRange?
+
+    mutating func findAll(_ query: String, caseSensitive: Bool,
+                          in text: String) -> Int {
+        self.query = query
+        self.caseSensitive = caseSensitive
+        matches = markdownFindRanges(in: text, query: query,
+                                     caseSensitive: caseSensitive)
+        active = nil
+        return matches.count
+    }
+
+    mutating func clear() {
+        query = ""
+        matches = []
+        active = nil
+    }
+
+    mutating func reapply(in text: String) {
+        if !query.isEmpty {
+            matches = markdownFindRanges(in: text, query: query,
+                                         caseSensitive: caseSensitive)
+            if let a = active, a >= matches.count { active = nil }
+        }
+        locateSpoken(in: text)
+    }
+
+    mutating func speak(_ spoken: String?, in text: String) -> Bool {
+        let changed = spoken != spokenText
+        if changed {
+            spokenText = spoken
+            locateSpoken(in: text)
+        }
+        return changed
+    }
+
+    private mutating func locateSpoken(in text: String) {
+        let ns = text as NSString
+        var found: NSRange? = nil
+        if let want = spokenText, !want.isEmpty {
+            let r = ns.range(of: want)
+            if r.location != NSNotFound { found = r }
+        }
+        spokenRange = found
+    }
+
+    func activeMatch(within length: Int) -> NSRange? {
+        var result: NSRange? = nil
+        if let i = active, i >= 0, i < matches.count,
+           NSMaxRange(matches[i]) <= length {
+            result = matches[i]
+        }
+        return result
+    }
+
+    func tints(within length: Int) -> [(range: NSRange, tint: FindTint)] {
+        var result: [(range: NSRange, tint: FindTint)] = []
+        if let r = spokenRange, NSMaxRange(r) <= length {
+            result.append((r, .spoken))
+        }
+        for (i, r) in matches.enumerated() where NSMaxRange(r) <= length {
+            result.append((r, i == active ? .active : .match))
+        }
+        return result
+    }
+}

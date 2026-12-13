@@ -60,49 +60,8 @@ struct GGUFTensor {
     var count: Int { dims.reduce(1, *) }
 }
 
-// Owned as an object of its own so a parse that throws still frees them: a
-// throwing class init runs no deinit, but releases initialized properties.
-private final class GGUFMapping {
-
-    let base: UnsafeRawPointer
-    let size: Int
-    private let fd: Int32
-
-    init(path: String) throws {
-        let opened = open(path, O_RDONLY)
-        var st = stat()
-        var pages: UnsafeMutableRawPointer? = nil
-        var failure = ""
-        if opened < 0 {
-            failure = "open \(path)"
-        } else if fstat(opened, &st) != 0 {
-            failure = "fstat"
-        } else {
-            pages = mmap(nil, Int(st.st_size), PROT_READ, MAP_PRIVATE,
-                         opened, 0)
-            if pages == nil || pages == MAP_FAILED {
-                pages = nil
-                failure = "mmap"
-            }
-        }
-        if let pages {
-            fd = opened
-            size = Int(st.st_size)
-            base = UnsafeRawPointer(pages)
-        } else {
-            if opened >= 0 { close(opened) }
-            throw GGUFErr.io(failure)
-        }
-    }
-
-    deinit {
-        munmap(UnsafeMutableRawPointer(mutating: base), size)
-        close(fd)
-    }
-}
-
 final class GGUF {
-    private let mapping: GGUFMapping
+    private let mapping: MappedFile
     let meta: [String: GGUFValue]
     let tensors: [String: GGUFTensor]
 
@@ -110,46 +69,23 @@ final class GGUF {
     var mapSize: Int { mapping.size }
 
     init(path: String) throws {
-        let mapped = try GGUFMapping(path: path)
+        let mapped = try MappedFile(path: path) { failure in
+            GGUFErr.io(failure)
+        }
         mapping = mapped
         let map = mapped.base
-
-        var c = Cursor(base: map, limit: mapped.size)
-        if c.u32() != 0x4655_4747 { throw GGUFErr.parse("bad magic") }
-        _ = c.u32()
-        let nTensors = Int(c.u64())
-        let nKV = Int(c.u64())
-
-        var meta: [String: GGUFValue] = [:]
-        var alignment = 32
-        for _ in 0..<nKV {
-            let key = c.str()
-            let v = c.value()
-            if key == "general.alignment", case let .int(a) = v { alignment = Int(a) }
-            meta[key] = v
-        }
-        self.meta = meta
-
-        struct Raw { let name: String; let dims: [Int]; let type: Int32; let off: Int }
-        var raws: [Raw] = []
-        raws.reserveCapacity(nTensors)
-        for _ in 0..<nTensors {
-            let name = c.str()
-            let nd = Int(c.u32())
-            var dims: [Int] = []
-            for _ in 0..<nd { dims.append(Int(c.u64())) }
-            let type = Int32(bitPattern: c.u32())
-            let off = Int(c.u64())
-            raws.append(Raw(name: name, dims: dims, type: type, off: off))
-        }
-        let dataStart = (c.pos + alignment - 1) / alignment * alignment
+        let head = try GGUF.header(mapped)
+        meta = head.meta
+        let raws = head.raws
+        let alignment = head.alignment
+        let dataStart = head.dataStart
         q2Block = GGUF.q2Block(raws.map { r in (r.off, r.dims.reduce(1, *),
                                                 r.type) },
                                end: mapped.size - dataStart,
                                alignment: alignment)
 
         var tensors: [String: GGUFTensor] = [:]
-        tensors.reserveCapacity(nTensors)
+        tensors.reserveCapacity(raws.count)
         for r in raws {
             let upstream = r.type == GGUFType.q2_0.rawValue && q2Block == 64
             let found = upstream ? .q2_64 : GGUFType(rawValue: r.type)
@@ -171,6 +107,48 @@ final class GGUF {
     }
 
     let q2Block: Int
+
+    private static func header(_ mapped: MappedFile) throws -> Header {
+        var c = Cursor(base: mapped.base, limit: mapped.size)
+        if c.u32() != 0x4655_4747 { c.fail("bad magic") }
+        _ = c.u32()
+        let nTensors = c.count()
+        let nKV = c.count()
+        var out = Header()
+        var read = 0
+        while read < nKV && c.fault == nil {
+            let key = c.str()
+            let v = c.value()
+            if key == "general.alignment", case let .int(a) = v {
+                out.alignment = Int(a)
+            }
+            out.meta[key] = v
+            read += 1
+        }
+        while out.raws.count < nTensors && c.fault == nil {
+            out.raws.append(c.raw())
+        }
+        if out.alignment < 1 || out.alignment > mapped.size {
+            c.fail("an alignment of \(out.alignment)")
+        }
+        let a = max(min(out.alignment, mapped.size), 1)
+        out.dataStart = (c.pos + a - 1) / a * a
+        let failed = c.fault.map { why in
+            Result<Header, Error>.failure(GGUFErr.parse(why))
+        }
+        return try (failed ?? .success(out)).get()
+    }
+
+    static func elements(_ dims: [Int], most: Int) -> Int? {
+        var n: Int? = 1
+        for d in dims {
+            let m = n.map { v in v.multipliedReportingOverflow(by: d) }
+            n = m.flatMap { r in
+                r.overflow || r.partialValue > most ? nil : r.partialValue
+            }
+        }
+        return n
+    }
 
     static func q2Block(_ raws: [(off: Int, n: Int, type: Int32)],
                         end: Int, alignment: Int) -> Int {
@@ -306,12 +284,10 @@ final class GGUF {
     func readByEveryToken(drafting: Bool) -> [GGUFTensor] {
         let untied = tensors["output.weight"] != nil
         return tensors.values.filter { t in
-            let head = t.name.hasPrefix("assist.")
-                || t.name.contains(".nextn.")
             let gathered = t.name == "per_layer_token_embd.weight"
                 || (untied && t.name == "token_embd.weight")
             return ModelShape.tower(of: t.name) == "text" && !gathered
-                && (drafting || !head)
+                && (drafting || !ModelShape.drafter(t.name))
         }
     }
 
@@ -364,72 +340,146 @@ public struct WeightWarm: @unchecked Sendable {
 
 enum GGUFErr: Error { case io(String), parse(String) }
 
+private struct Raw {
+    let name: String
+    let dims: [Int]
+    let type: Int32
+    let off: Int
+}
+
+private struct Header {
+    var meta: [String: GGUFValue] = [:]
+    var raws: [Raw] = []
+    var alignment = 32
+    var dataStart = 0
+}
+
 private struct Cursor {
     let base: UnsafeRawPointer
     let limit: Int
     var pos: Int = 0
+    var fault: String?
+
+    init(base: UnsafeRawPointer, limit: Int) {
+        self.base = base
+        self.limit = limit
+    }
+
+    mutating func fail(_ why: String) {
+        if fault == nil { fault = why }
+    }
 
     mutating func bytes(_ n: Int) -> UnsafeRawPointer {
+        if n < 0 || n > limit - pos {
+            fail("the header runs past the end of the file at byte \(pos)")
+        }
         let p = base + pos
-        pos += n
-        precondition(pos <= limit, "gguf overrun")
+        pos += fault == nil ? n : 0
         return p
     }
 
-    mutating func u32() -> UInt32 { bytes(4).loadUnaligned(as: UInt32.self) }
+    mutating func load<T: FixedWidthInteger>(_ type: T.Type) -> T {
+        let p = bytes(MemoryLayout<T>.size)
+        return fault == nil ? p.loadUnaligned(as: T.self) : 0
+    }
 
-    mutating func u64() -> UInt64 { bytes(8).loadUnaligned(as: UInt64.self) }
+    mutating func real<T: BinaryFloatingPoint>(_ type: T.Type) -> Double {
+        let p = bytes(MemoryLayout<T>.size)
+        return fault == nil ? Double(p.loadUnaligned(as: T.self)) : 0
+    }
+
+    mutating func u32() -> UInt32 { load(UInt32.self) }
+
+    mutating func u64() -> UInt64 { load(UInt64.self) }
+
+    mutating func counted(_ n: UInt64) -> Int {
+        if n > UInt64(max(0, limit - pos)) {
+            fail("a count of \(n) at byte \(pos) runs past the end of the file")
+        }
+        return fault == nil ? Int(n) : 0
+    }
+
+    mutating func count() -> Int { counted(u64()) }
 
     mutating func str() -> String {
-        let n = Int(u64())
+        let n = count()
         let p = bytes(n)
-        return String(decoding: UnsafeRawBufferPointer(start: p, count: n),
-                      as: UTF8.self)
+        return fault == nil
+            ? String(decoding: UnsafeRawBufferPointer(start: p, count: n),
+                     as: UTF8.self)
+            : ""
     }
 
-    mutating func value() -> GGUFValue {
-        let t = u32()
-        return scalar(t)
-    }
+    mutating func value() -> GGUFValue { scalar(u32()) }
 
     mutating func scalar(_ t: UInt32) -> GGUFValue {
+        var out = GGUFValue.int(0)
         switch t {
-        case 0:  return .int(Int64(bytes(1).loadUnaligned(as: UInt8.self)))
-        case 1:  return .int(Int64(bytes(1).loadUnaligned(as: Int8.self)))
-        case 2:  return .int(Int64(bytes(2).loadUnaligned(as: UInt16.self)))
-        case 3:  return .int(Int64(bytes(2).loadUnaligned(as: Int16.self)))
-        case 4:  return .int(Int64(bytes(4).loadUnaligned(as: UInt32.self)))
-        case 5:  return .int(Int64(bytes(4).loadUnaligned(as: Int32.self)))
-        case 6:  return .double(Double(bytes(4).loadUnaligned(as: Float32.self)))
-        case 7:  return .bool(bytes(1).loadUnaligned(as: UInt8.self) != 0)
-        case 8:  return .string(str())
-        case 9:  return array()
-        case 10: return .int(Int64(bitPattern: u64()))
-        case 11: return .int(bytes(8).loadUnaligned(as: Int64.self))
-        case 12: return .double(bytes(8).loadUnaligned(as: Double.self))
-        default: fatalError("bad kv type \(t)")
+        case 0: out = .int(Int64(load(UInt8.self)))
+        case 1: out = .int(Int64(load(Int8.self)))
+        case 2: out = .int(Int64(load(UInt16.self)))
+        case 3: out = .int(Int64(load(Int16.self)))
+        case 4: out = .int(Int64(load(UInt32.self)))
+        case 5: out = .int(Int64(load(Int32.self)))
+        case 6: out = .double(real(Float32.self))
+        case 7: out = .bool(load(UInt8.self) != 0)
+        case 8: out = .string(str())
+        case 9: out = array()
+        case 10: out = .int(Int64(bitPattern: load(UInt64.self)))
+        case 11: out = .int(load(Int64.self))
+        case 12: out = .double(real(Double.self))
+        default: fail("a key of type \(t), which no GGUF defines")
         }
+        return out
     }
 
     mutating func array() -> GGUFValue {
         let et = u32()
-        let n = Int(u64())
+        let n = count()
+        var out = GGUFValue.ints([])
         if et == 8 {
             let start = pos
-            for _ in 0..<n { _ = bytes(Int(u64())) }
-            return .stringTable(offset: start, count: n)
+            var i = 0
+            while i < n && fault == nil {
+                _ = bytes(count())
+                i += 1
+            }
+            out = .stringTable(offset: start, count: n)
+        } else {
+            out = numbers(et, n)
         }
-        var out: [Int64] = []; out.reserveCapacity(n)
-        var dbl = false; var dvals: [Double] = []
-        for _ in 0..<n {
-            let v = scalar(et)
-            switch v {
-            case let .int(i): out.append(i)
-            case let .bool(b): out.append(b ? 1 : 0)
-            case let .double(d): dbl = true; dvals.append(d)
+        return out
+    }
+
+    mutating func numbers(_ et: UInt32, _ n: Int) -> GGUFValue {
+        var ints: [Int64] = []
+        var reals: [Double] = []
+        var i = 0
+        while i < n && fault == nil {
+            switch scalar(et) {
+            case let .int(v): ints.append(v)
+            case let .bool(b): ints.append(b ? 1 : 0)
+            case let .double(d): reals.append(d)
             default: break
             }
+            i += 1
         }
-        return dbl ? .doubles(dvals) : .ints(out)
+        return reals.isEmpty ? .ints(ints) : .doubles(reals)
+    }
+
+    mutating func raw() -> Raw {
+        let name = str()
+        let nd = counted(UInt64(u32()))
+        var dims: [Int] = []
+        while dims.count < nd && fault == nil {
+            dims.append(Int(clamping: u64()))
+        }
+        let type = Int32(bitPattern: u32())
+        let off = Int(clamping: u64())
+        if GGUF.elements(dims, most: 8 * limit) == nil || off > limit {
+            fail("\(name) has dims \(dims) at \(off), past what the file "
+                 + "holds")
+        }
+        return Raw(name: name, dims: dims, type: type, off: off)
     }
 }

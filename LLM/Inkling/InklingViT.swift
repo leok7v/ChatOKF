@@ -365,7 +365,7 @@ public final class InklingViT {
             var scores = [Float](repeating: 0, count: n * n)
             matmul(qh, kT, n, n, d, &scores)
             vDSP_vsmul(scores, 1, &scale, &scores, 1, vDSP_Length(n * n))
-            InklingViT.softmaxRows(&scores, n)
+            Vectors.softmaxRows(&scores, n)
             var o = [Float](repeating: 0, count: n * d)
             matmul(scores, vh, n, d, n, &o)
             for s in 0..<n {
@@ -476,24 +476,6 @@ public final class InklingViT {
         for i in 0..<x.count {
             let v = x[i]
             x[i] = 0.5 * v * (1 + erff(v * root))
-        }
-    }
-
-    static func softmaxRows(_ x: inout [Float], _ n: Int) {
-        x.withUnsafeMutableBufferPointer { xp in
-            for r in 0..<n {
-                let row = xp.baseAddress! + r * n
-                var mx: Float = 0
-                var sum: Float = 0
-                vDSP_maxv(row, 1, &mx, vDSP_Length(n))
-                mx = -mx
-                vDSP_vsadd(row, 1, &mx, row, 1, vDSP_Length(n))
-                var cnt = Int32(n)
-                vvexpf(row, row, &cnt)
-                vDSP_sve(row, 1, &sum, vDSP_Length(n))
-                var inv = 1 / sum
-                vDSP_vsmul(row, 1, &inv, row, 1, vDSP_Length(n))
-            }
         }
     }
 }

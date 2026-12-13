@@ -1,0 +1,2588 @@
+{
+  "persona": {
+    "name": "Nadia Kowalczyk",
+    "short": "Nadia"
+  },
+  "events": [
+    {
+      "id": "V001",
+      "date": "2026-01-02",
+      "kind": "mention",
+      "title": "Work at the dental office",
+      "summary": "Nadia says she is the office manager at Harmon Family Dental in Columbus, Ohio, where she has worked since 2019, and that she earns $54,000 a year.",
+      "facts": [
+        {
+          "id": "F001",
+          "text": "Nadia Kowalczyk works at Harmon Family Dental in Columbus, Ohio.",
+          "replaces": null
+        },
+        {
+          "id": "F002",
+          "text": "Nadia Kowalczyk's job title is office manager.",
+          "replaces": null
+        },
+        {
+          "id": "F003",
+          "text": "Nadia Kowalczyk earns a salary of $54,000 per year.",
+          "replaces": null
+        },
+        {
+          "id": "F004",
+          "text": "Nadia Kowalczyk has worked at Harmon Family Dental since 2019.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V002",
+      "date": "2026-01-03",
+      "kind": "mention",
+      "title": "Owen",
+      "summary": "Nadia explains that she lives with her boyfriend Owen Brandt, who works as a chemistry teacher at Westbrook High School, and that they have been a couple since 2020.",
+      "facts": [
+        {
+          "id": "F005",
+          "text": "Owen Brandt is Nadia Kowalczyk's boyfriend.",
+          "replaces": null
+        },
+        {
+          "id": "F006",
+          "text": "Nadia Kowalczyk and Owen Brandt have been a couple since 2020.",
+          "replaces": null
+        },
+        {
+          "id": "F007",
+          "text": "Owen Brandt's job is chemistry teacher at Westbrook High School.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V003",
+      "date": "2026-01-03",
+      "kind": "mention",
+      "title": "Biscuit and Pickle",
+      "summary": "Nadia describes her pets: Biscuit, a six-year-old beagle mix who weighs 31 pounds and eats 1.5 cups of dry food a day, and Pickle, a three-year-old gray tabby cat who eats Purina Cat Chow Indoor dry food.",
+      "facts": [
+        {
+          "id": "F008",
+          "text": "Biscuit is Nadia Kowalczyk's six-year-old beagle mix.",
+          "replaces": null
+        },
+        {
+          "id": "F009",
+          "text": "Nadia Kowalczyk's dog Biscuit weighs 31 pounds.",
+          "replaces": null
+        },
+        {
+          "id": "F010",
+          "text": "Nadia Kowalczyk's dog Biscuit eats 1.5 cups of dry food per day.",
+          "replaces": null
+        },
+        {
+          "id": "F011",
+          "text": "Pickle is Nadia Kowalczyk's three-year-old gray tabby cat.",
+          "replaces": null
+        },
+        {
+          "id": "F012",
+          "text": "Nadia Kowalczyk's cat Pickle eats Purina Cat Chow Indoor dry food.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V004",
+      "date": "2026-01-05",
+      "kind": "life",
+      "title": "Signs up for pottery",
+      "summary": "Nadia signs up for an 8-week beginner wheel-throwing class at Clay Street Studio for $240; it meets on Tuesday evenings and the first class is on 2026-01-13.",
+      "facts": [
+        {
+          "id": "F013",
+          "text": "Nadia Kowalczyk signed up for an 8-week beginner wheel-throwing class at Clay Street Studio.",
+          "replaces": null
+        },
+        {
+          "id": "F014",
+          "text": "Nadia Kowalczyk's pottery class meets on Tuesday evenings.",
+          "replaces": null
+        },
+        {
+          "id": "F015",
+          "text": "Nadia Kowalczyk paid $240 for the 8-week pottery class at Clay Street Studio.",
+          "replaces": null
+        },
+        {
+          "id": "F016",
+          "text": "Nadia Kowalczyk's first pottery class at Clay Street Studio was on 2026-01-13.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V005",
+      "date": "2026-01-08",
+      "kind": "mention",
+      "title": "Savings and debt",
+      "summary": "Nadia asks for budgeting help: she has $1,800 in her emergency fund, wants $6,000 in it by 2026-12-31, and owes $3,200 on her Visa credit card.",
+      "facts": [
+        {
+          "id": "F017",
+          "text": "Nadia Kowalczyk has $1,800 in her emergency fund.",
+          "replaces": null
+        },
+        {
+          "id": "F018",
+          "text": "Nadia Kowalczyk's goal is to have $6,000 in her emergency fund by 2026-12-31.",
+          "replaces": null
+        },
+        {
+          "id": "F019",
+          "text": "Nadia Kowalczyk owes $3,200 on her Visa credit card.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V006",
+      "date": "2026-01-10",
+      "kind": "mention",
+      "title": "The old Civic",
+      "summary": "Nadia asks about winter tires for her silver 2014 Honda Civic, which had about 128,000 miles on the odometer in January 2026.",
+      "facts": [
+        {
+          "id": "F020",
+          "text": "Nadia Kowalczyk drives a silver 2014 Honda Civic.",
+          "replaces": null
+        },
+        {
+          "id": "F021",
+          "text": "Nadia Kowalczyk's 2014 Honda Civic had about 128,000 miles on the odometer in January 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V007",
+      "date": "2026-01-13",
+      "kind": "life",
+      "title": "First pottery class",
+      "summary": "After her first pottery class on 2026-01-13, taught by Gwen Albright, Nadia says she made a lopsided cylinder and met Callum Reyes, a city bus mechanic, at the next wheel.",
+      "facts": [
+        {
+          "id": "F022",
+          "text": "Gwen Albright teaches Nadia Kowalczyk's pottery class at Clay Street Studio.",
+          "replaces": null
+        },
+        {
+          "id": "F023",
+          "text": "Nadia Kowalczyk met Callum Reyes at her first pottery class on 2026-01-13.",
+          "replaces": null
+        },
+        {
+          "id": "F024",
+          "text": "Callum Reyes works as a city bus mechanic.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V008",
+      "date": "2026-01-17",
+      "kind": "mention",
+      "title": "Parents in Toledo",
+      "summary": "Nadia mentions that her parents, Halina and Marek Kowalczyk, live in Toledo, Ohio; Marek is a retired machinist and Halina was born in 1960.",
+      "facts": [
+        {
+          "id": "F025",
+          "text": "Nadia Kowalczyk's parents, Halina and Marek Kowalczyk, live in Toledo, Ohio.",
+          "replaces": null
+        },
+        {
+          "id": "F026",
+          "text": "Marek Kowalczyk is a retired machinist.",
+          "replaces": null
+        },
+        {
+          "id": "F027",
+          "text": "Halina Kowalczyk was born in 1960.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V009",
+      "date": "2026-01-22",
+      "kind": "life",
+      "title": "Reading goal and book club",
+      "summary": "Nadia sets a goal of reading 20 books in 2026 and joins a book club that meets on the first Thursday of each month at Lorraine Fisk's house; the February 2026 pick is The Covenant of Water by Abraham Verghese.",
+      "facts": [
+        {
+          "id": "F028",
+          "text": "Nadia Kowalczyk's reading goal for 2026 is 20 books.",
+          "replaces": null
+        },
+        {
+          "id": "F029",
+          "text": "Nadia Kowalczyk's book club meets at Lorraine Fisk's house.",
+          "replaces": null
+        },
+        {
+          "id": "F030",
+          "text": "Nadia Kowalczyk's book club meets on the first Thursday of each month.",
+          "replaces": null
+        },
+        {
+          "id": "F031",
+          "text": "Nadia Kowalczyk's book club chose 'The Covenant of Water' by Abraham Verghese as its February 2026 book.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V010",
+      "date": "2026-01-26",
+      "kind": "mention",
+      "title": "Cracked phone",
+      "summary": "Nadia asks whether to fix or replace her iPhone 11, whose screen cracked in December 2025; a repair shop quoted her $129 for a new screen.",
+      "facts": [
+        {
+          "id": "F032",
+          "text": "Nadia Kowalczyk uses an iPhone 11.",
+          "replaces": null
+        },
+        {
+          "id": "F033",
+          "text": "Nadia Kowalczyk's iPhone 11 screen cracked in December 2025.",
+          "replaces": null
+        },
+        {
+          "id": "F034",
+          "text": "A repair shop quoted Nadia Kowalczyk $129 to replace her iPhone 11 screen.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V011",
+      "date": "2026-01-29",
+      "kind": "mention",
+      "title": "Dairy and asthma",
+      "summary": "Asking for recipe swaps, Nadia says she is lactose intolerant and has mild asthma, for which she carries an albuterol inhaler.",
+      "facts": [
+        {
+          "id": "F035",
+          "text": "Nadia Kowalczyk is lactose intolerant.",
+          "replaces": null
+        },
+        {
+          "id": "F036",
+          "text": "Nadia Kowalczyk has mild asthma.",
+          "replaces": null
+        },
+        {
+          "id": "F037",
+          "text": "Nadia Kowalczyk carries an albuterol inhaler for her asthma.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V012",
+      "date": "2026-02-02",
+      "kind": "mention",
+      "title": "Sister Agata",
+      "summary": "Nadia talks about her younger sister Agata Shah, an ICU nurse in Pittsburgh, Pennsylvania, who is married to Dev Shah and has one child, a four-year-old son named Milo.",
+      "facts": [
+        {
+          "id": "F038",
+          "text": "Nadia Kowalczyk's younger sister Agata Shah lives in Pittsburgh, Pennsylvania.",
+          "replaces": null
+        },
+        {
+          "id": "F039",
+          "text": "Agata Shah works as an ICU nurse.",
+          "replaces": null
+        },
+        {
+          "id": "F040",
+          "text": "Agata Shah is married to Dev Shah.",
+          "replaces": null
+        },
+        {
+          "id": "F041",
+          "text": "Agata Shah has one child, a four-year-old son named Milo.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V013",
+      "date": "2026-02-03",
+      "kind": "life",
+      "title": "Agata is expecting",
+      "summary": "Agata tells Nadia on 2026-02-03 that she is pregnant with her second child, due on 2026-07-20, and Nadia asks for gift ideas.",
+      "facts": [
+        {
+          "id": "F042",
+          "text": "Agata Shah told Nadia Kowalczyk on 2026-02-03 that she was pregnant with her second child.",
+          "replaces": null
+        },
+        {
+          "id": "F043",
+          "text": "Agata Shah's second baby was due on 2026-07-20.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V014",
+      "date": "2026-02-05",
+      "kind": "life",
+      "title": "Book club meets",
+      "summary": "Nadia reports on the 2026-02-05 book club meeting about The Covenant of Water at the home of Lorraine Fisk, a retired librarian.",
+      "facts": [
+        {
+          "id": "F044",
+          "text": "Nadia Kowalczyk's book club discussed 'The Covenant of Water' on 2026-02-05.",
+          "replaces": null
+        },
+        {
+          "id": "F045",
+          "text": "Lorraine Fisk is a retired librarian.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V015",
+      "date": "2026-02-07",
+      "kind": "mention",
+      "title": "Background",
+      "summary": "Nadia mentions she grew up in Toledo, Ohio and has a bachelor's degree in communications from Ohio State University.",
+      "facts": [
+        {
+          "id": "F046",
+          "text": "Nadia Kowalczyk grew up in Toledo, Ohio.",
+          "replaces": null
+        },
+        {
+          "id": "F047",
+          "text": "Nadia Kowalczyk has a bachelor's degree in communications from Ohio State University.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V016",
+      "date": "2026-02-09",
+      "kind": "life",
+      "title": "Raise",
+      "summary": "At her annual review on 2026-02-09, Dr. Alan Harmon, the owner of Harmon Family Dental, raises Nadia's salary from $54,000 to $56,500 a year.",
+      "facts": [
+        {
+          "id": "F048",
+          "text": "Nadia Kowalczyk earns a salary of $56,500 per year.",
+          "replaces": "F003"
+        },
+        {
+          "id": "F049",
+          "text": "Dr. Alan Harmon owns Harmon Family Dental.",
+          "replaces": null
+        },
+        {
+          "id": "F050",
+          "text": "Nadia Kowalczyk got a raise at her annual review on 2026-02-09.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V017",
+      "date": "2026-02-12",
+      "kind": "life",
+      "title": "Annual physical",
+      "summary": "At her annual physical with Dr. Sandra Okafor on 2026-02-12, Nadia's vitamin D level comes back at 18 ng/mL, and the doctor tells her to take 2,000 IU of vitamin D3 daily.",
+      "facts": [
+        {
+          "id": "F051",
+          "text": "Nadia Kowalczyk had her annual physical with Dr. Sandra Okafor on 2026-02-12.",
+          "replaces": null
+        },
+        {
+          "id": "F052",
+          "text": "Nadia Kowalczyk's most recent vitamin D level is 18 ng/mL.",
+          "replaces": null
+        },
+        {
+          "id": "F053",
+          "text": "Dr. Sandra Okafor told Nadia Kowalczyk to take 2,000 IU of vitamin D3 daily.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V018",
+      "date": "2026-02-14",
+      "kind": "life",
+      "title": "Valentine's Day",
+      "summary": "Nadia and Owen have Valentine's Day dinner on 2026-02-14 at Basil and Rye in the Short North, and Owen gives her a Kindle Paperwhite.",
+      "facts": [
+        {
+          "id": "F054",
+          "text": "Nadia Kowalczyk and Owen Brandt had Valentine's Day dinner at Basil and Rye in the Short North on 2026-02-14.",
+          "replaces": null
+        },
+        {
+          "id": "F055",
+          "text": "Owen Brandt gave Nadia Kowalczyk a Kindle Paperwhite for Valentine's Day 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V019",
+      "date": "2026-02-17",
+      "kind": "mention",
+      "title": "Brother Tom",
+      "summary": "Nadia mentions her older brother Tom Kowalczyk, born in 1982, who lives in Denver, Colorado and works in medical equipment sales.",
+      "facts": [
+        {
+          "id": "F056",
+          "text": "Nadia Kowalczyk's older brother Tom Kowalczyk was born in 1982.",
+          "replaces": null
+        },
+        {
+          "id": "F057",
+          "text": "Tom Kowalczyk lives in Denver, Colorado.",
+          "replaces": null
+        },
+        {
+          "id": "F058",
+          "text": "Tom Kowalczyk works in medical equipment sales.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V020",
+      "date": "2026-02-20",
+      "kind": "mention",
+      "title": "Gym",
+      "summary": "Nadia asks for a beginner running plan; she has a $25-a-month membership at Iron Valley Fitness and goes three times a week.",
+      "facts": [
+        {
+          "id": "F059",
+          "text": "Nadia Kowalczyk's membership at Iron Valley Fitness costs $25 per month.",
+          "replaces": null
+        },
+        {
+          "id": "F060",
+          "text": "Nadia Kowalczyk goes to Iron Valley Fitness three times a week.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V021",
+      "date": "2026-02-24",
+      "kind": "mention",
+      "title": "Renata",
+      "summary": "Nadia talks about her best friend Renata Vasquez, her roommate at Ohio State University, who works as a freelance graphic designer and is dating Marcus Hale.",
+      "facts": [
+        {
+          "id": "F061",
+          "text": "Renata Vasquez has been Nadia Kowalczyk's best friend since they were roommates at Ohio State University.",
+          "replaces": null
+        },
+        {
+          "id": "F062",
+          "text": "Renata Vasquez works as a freelance graphic designer.",
+          "replaces": null
+        },
+        {
+          "id": "F063",
+          "text": "Renata Vasquez is dating Marcus Hale.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V022",
+      "date": "2026-02-26",
+      "kind": "mention",
+      "title": "Owen's car and coaching",
+      "summary": "Nadia mentions that Owen drives a blue 2018 Subaru Outback and coaches the Westbrook High School Science Olympiad team.",
+      "facts": [
+        {
+          "id": "F064",
+          "text": "Owen Brandt drives a blue 2018 Subaru Outback.",
+          "replaces": null
+        },
+        {
+          "id": "F065",
+          "text": "Owen Brandt coaches the Westbrook High School Science Olympiad team.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V023",
+      "date": "2026-03-03",
+      "kind": "life",
+      "title": "Pottery session two",
+      "summary": "After the last class of her first pottery session on 2026-03-03, Nadia signs up for a second session at Clay Street Studio that meets on Thursday evenings, starting 2026-03-12.",
+      "facts": [
+        {
+          "id": "F066",
+          "text": "Nadia Kowalczyk's first pottery session ended on 2026-03-03.",
+          "replaces": null
+        },
+        {
+          "id": "F067",
+          "text": "Nadia Kowalczyk's pottery class meets on Thursday evenings.",
+          "replaces": "F014"
+        },
+        {
+          "id": "F068",
+          "text": "Nadia Kowalczyk's second pottery session at Clay Street Studio started on 2026-03-12.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V024",
+      "date": "2026-03-07",
+      "kind": "mention",
+      "title": "Household budget",
+      "summary": "Nadia reviews household bills: groceries get $600 a month and she shops at Kroger, Spectrum internet costs $70 a month, and Owen is vegetarian.",
+      "facts": [
+        {
+          "id": "F069",
+          "text": "Nadia Kowalczyk's monthly grocery budget is $600.",
+          "replaces": null
+        },
+        {
+          "id": "F070",
+          "text": "Nadia Kowalczyk buys her groceries at Kroger.",
+          "replaces": null
+        },
+        {
+          "id": "F071",
+          "text": "Nadia Kowalczyk pays $70 per month for Spectrum internet.",
+          "replaces": null
+        },
+        {
+          "id": "F072",
+          "text": "Owen Brandt is vegetarian.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V025",
+      "date": "2026-03-09",
+      "kind": "mention",
+      "title": "Coffee and tacos",
+      "summary": "Nadia says she drinks oat milk lattes and that her favorite restaurant is Tia Lupe's, a taqueria on High Street in Columbus.",
+      "facts": [
+        {
+          "id": "F073",
+          "text": "Nadia Kowalczyk drinks oat milk lattes.",
+          "replaces": null
+        },
+        {
+          "id": "F074",
+          "text": "Nadia Kowalczyk's favorite restaurant is Tia Lupe's, a taqueria on High Street in Columbus.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V026",
+      "date": "2026-03-12",
+      "kind": "mention",
+      "title": "Owen's mother",
+      "summary": "Planning a visit, Nadia mentions that Owen's mother Carol Brandt lives in Dayton, Ohio and is allergic to cats.",
+      "facts": [
+        {
+          "id": "F075",
+          "text": "Owen Brandt's mother Carol Brandt lives in Dayton, Ohio.",
+          "replaces": null
+        },
+        {
+          "id": "F076",
+          "text": "Carol Brandt is allergic to cats.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V027",
+      "date": "2026-03-14",
+      "kind": "life",
+      "title": "First 5K",
+      "summary": "Nadia runs the Shamrock Shuffle 5K in Columbus on 2026-03-14 with Renata and finishes in 34 minutes 10 seconds, her best 5K time so far.",
+      "facts": [
+        {
+          "id": "F077",
+          "text": "Nadia Kowalczyk ran the Shamrock Shuffle 5K in Columbus on 2026-03-14.",
+          "replaces": null
+        },
+        {
+          "id": "F078",
+          "text": "Nadia Kowalczyk's 5K personal best is 34 minutes 10 seconds.",
+          "replaces": null
+        },
+        {
+          "id": "F079",
+          "text": "Renata Vasquez ran the Shamrock Shuffle 5K with Nadia Kowalczyk.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V028",
+      "date": "2026-03-19",
+      "kind": "life",
+      "title": "Lisbon idea",
+      "summary": "Nadia and Owen decide to visit Lisbon, Portugal in September 2026 with a budget of $4,000, and Nadia asks what to see.",
+      "facts": [
+        {
+          "id": "F080",
+          "text": "Nadia Kowalczyk and Owen Brandt plan to visit Lisbon, Portugal in September 2026.",
+          "replaces": null
+        },
+        {
+          "id": "F081",
+          "text": "Nadia Kowalczyk and Owen Brandt's budget for the Lisbon trip is $4,000.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V029",
+      "date": "2026-03-21",
+      "kind": "life",
+      "title": "Owen's birthday",
+      "summary": "Owen turns 42 on 2026-03-21, and Nadia gives him a Le Creuset Dutch oven that cost $320.",
+      "facts": [
+        {
+          "id": "F082",
+          "text": "Owen Brandt turned 42 on 2026-03-21.",
+          "replaces": null
+        },
+        {
+          "id": "F083",
+          "text": "Nadia Kowalczyk gave Owen Brandt a Le Creuset Dutch oven for his 42nd birthday.",
+          "replaces": null
+        },
+        {
+          "id": "F084",
+          "text": "The Le Creuset Dutch oven Nadia Kowalczyk gave Owen Brandt cost $320.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V030",
+      "date": "2026-03-22",
+      "kind": "mention",
+      "title": "Dad's knee",
+      "summary": "Nadia tells the AI that her father Marek needs a right knee replacement, scheduled for 2026-05-12, and asks what recovery looks like.",
+      "facts": [
+        {
+          "id": "F085",
+          "text": "Marek Kowalczyk needs a right knee replacement.",
+          "replaces": null
+        },
+        {
+          "id": "F086",
+          "text": "Marek Kowalczyk's knee replacement surgery is scheduled for 2026-05-12.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V031",
+      "date": "2026-03-26",
+      "kind": "mention",
+      "title": "The duplex",
+      "summary": "Nadia describes home: she and Owen rent a duplex on Larkspur Avenue in the Clintonville neighborhood of Columbus for $1,450 a month, the lease renews on 2026-07-01, and neighbor Bethany Cole lives in the other half with her toddler daughter Ruby.",
+      "facts": [
+        {
+          "id": "F087",
+          "text": "Nadia Kowalczyk and Owen Brandt pay $1,450 per month in rent.",
+          "replaces": null
+        },
+        {
+          "id": "F088",
+          "text": "Nadia Kowalczyk and Owen Brandt rent a duplex on Larkspur Avenue in the Clintonville neighborhood of Columbus.",
+          "replaces": null
+        },
+        {
+          "id": "F089",
+          "text": "Nadia Kowalczyk's duplex lease renews on 2026-07-01.",
+          "replaces": null
+        },
+        {
+          "id": "F090",
+          "text": "Bethany Cole lives in the other half of Nadia Kowalczyk's duplex.",
+          "replaces": null
+        },
+        {
+          "id": "F091",
+          "text": "Bethany Cole has a toddler daughter named Ruby.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V032",
+      "date": "2026-03-27",
+      "kind": "mention",
+      "title": "Spring allergies",
+      "summary": "Nadia mentions she takes 10 mg of cetirizine daily for spring pollen allergies.",
+      "facts": [
+        {
+          "id": "F092",
+          "text": "Nadia Kowalczyk takes 10 mg of cetirizine daily for spring pollen allergies.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V033",
+      "date": "2026-03-30",
+      "kind": "life",
+      "title": "Pickle's UTI",
+      "summary": "Dr. Ines Ward at Clintonville Animal Clinic, where Nadia's pets go, diagnoses Pickle with a urinary tract infection on 2026-03-30; the visit costs $285 and Pickle switches to Hill's Prescription Diet c/d urinary care food.",
+      "facts": [
+        {
+          "id": "F093",
+          "text": "Nadia Kowalczyk's cat Pickle was diagnosed with a urinary tract infection on 2026-03-30.",
+          "replaces": null
+        },
+        {
+          "id": "F094",
+          "text": "Nadia Kowalczyk's cat Pickle eats Hill's Prescription Diet c/d urinary care food.",
+          "replaces": "F012"
+        },
+        {
+          "id": "F095",
+          "text": "Pickle's vet visit for the urinary tract infection cost $285.",
+          "replaces": null
+        },
+        {
+          "id": "F096",
+          "text": "Nadia Kowalczyk's pets see Dr. Ines Ward at Clintonville Animal Clinic.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V034",
+      "date": "2026-04-02",
+      "kind": "life",
+      "title": "Book club day changes",
+      "summary": "Nadia's book club moves to the second Wednesday of each month because Lorraine Fisk started volunteering on Thursday nights in April 2026.",
+      "facts": [
+        {
+          "id": "F097",
+          "text": "Nadia Kowalczyk's book club meets on the second Wednesday of each month.",
+          "replaces": "F030"
+        },
+        {
+          "id": "F098",
+          "text": "Lorraine Fisk started volunteering on Thursday nights in April 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V035",
+      "date": "2026-04-04",
+      "kind": "life",
+      "title": "Biscuit at the vet",
+      "summary": "At a checkup on 2026-04-04 Biscuit weighs 34 pounds; Dr. Ines Ward says he should lose about 4 pounds, so Nadia cuts his food from 1.5 to 1.25 cups a day.",
+      "facts": [
+        {
+          "id": "F099",
+          "text": "Nadia Kowalczyk's dog Biscuit weighs 34 pounds.",
+          "replaces": "F009"
+        },
+        {
+          "id": "F100",
+          "text": "Dr. Ines Ward told Nadia Kowalczyk on 2026-04-04 that Biscuit should lose about 4 pounds.",
+          "replaces": null
+        },
+        {
+          "id": "F101",
+          "text": "Nadia Kowalczyk's dog Biscuit eats 1.25 cups of dry food per day.",
+          "replaces": "F010"
+        }
+      ]
+    },
+    {
+      "id": "V036",
+      "date": "2026-04-05",
+      "kind": "life",
+      "title": "Easter in Toledo",
+      "summary": "Nadia and Owen spend Easter, 2026-04-05, at Halina and Marek's house in Toledo, where Halina makes sauerkraut pierogi.",
+      "facts": [
+        {
+          "id": "F102",
+          "text": "Nadia Kowalczyk and Owen Brandt spent Easter 2026, on 2026-04-05, at Halina and Marek Kowalczyk's house in Toledo.",
+          "replaces": null
+        },
+        {
+          "id": "F103",
+          "text": "Halina Kowalczyk made sauerkraut pierogi for Easter 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V037",
+      "date": "2026-04-09",
+      "kind": "life",
+      "title": "Lisbon booked",
+      "summary": "Nadia books the Lisbon trip for 2026-09-18 to 2026-09-27: two round-trip TAP Air Portugal tickets from Columbus with a connection in Newark, $1,640 in total.",
+      "facts": [
+        {
+          "id": "F104",
+          "text": "Nadia Kowalczyk and Owen Brandt's Lisbon trip is booked for 2026-09-18 to 2026-09-27.",
+          "replaces": "F080"
+        },
+        {
+          "id": "F105",
+          "text": "Nadia Kowalczyk paid $1,640 for two round-trip TAP Air Portugal tickets from Columbus to Lisbon.",
+          "replaces": null
+        },
+        {
+          "id": "F106",
+          "text": "Nadia Kowalczyk and Owen Brandt's flights to Lisbon connect in Newark.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V038",
+      "date": "2026-04-11",
+      "kind": "mention",
+      "title": "Dev",
+      "summary": "Nadia mentions that her brother-in-law Dev Shah is a physical therapist, and asks which knee rehab questions she should ask him for her father.",
+      "facts": [
+        {
+          "id": "F107",
+          "text": "Dev Shah works as a physical therapist.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V039",
+      "date": "2026-04-13",
+      "kind": "mention",
+      "title": "Callum",
+      "summary": "Nadia says her pottery friend Callum Reyes, born in 1991, lives in German Village in Columbus with his husband Theo Reyes.",
+      "facts": [
+        {
+          "id": "F108",
+          "text": "Callum Reyes lives in German Village in Columbus.",
+          "replaces": null
+        },
+        {
+          "id": "F109",
+          "text": "Callum Reyes is married to Theo Reyes.",
+          "replaces": null
+        },
+        {
+          "id": "F110",
+          "text": "Callum Reyes was born in 1991.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V040",
+      "date": "2026-04-16",
+      "kind": "life",
+      "title": "Renata's breakup",
+      "summary": "Renata Vasquez broke up with Marcus Hale and is single, and Nadia takes her to Tia Lupe's for tacos on 2026-04-16 to cheer her up.",
+      "facts": [
+        {
+          "id": "F111",
+          "text": "Renata Vasquez is single after breaking up with Marcus Hale.",
+          "replaces": "F063"
+        },
+        {
+          "id": "F112",
+          "text": "Nadia Kowalczyk took Renata Vasquez to Tia Lupe's on 2026-04-16 after Renata's breakup.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V041",
+      "date": "2026-04-20",
+      "kind": "mention",
+      "title": "Work routine",
+      "summary": "Nadia describes her job: she works Monday through Friday, 8:00 a.m. to 5:00 p.m., drives 15 minutes to work, works with dental hygienist Priya Raman, and has a $2,500 yearly health insurance deductible.",
+      "facts": [
+        {
+          "id": "F113",
+          "text": "Nadia Kowalczyk works Monday through Friday from 8:00 a.m. to 5:00 p.m.",
+          "replaces": null
+        },
+        {
+          "id": "F114",
+          "text": "Nadia Kowalczyk's commute to work takes 15 minutes by car.",
+          "replaces": null
+        },
+        {
+          "id": "F115",
+          "text": "Priya Raman is a dental hygienist at Harmon Family Dental.",
+          "replaces": null
+        },
+        {
+          "id": "F116",
+          "text": "Nadia Kowalczyk's health insurance deductible is $2,500 per year.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V042",
+      "date": "2026-04-22",
+      "kind": "mention",
+      "title": "Tom's girlfriend",
+      "summary": "Nadia mentions that her brother Tom's girlfriend is Kayla Brooks, a veterinary technician.",
+      "facts": [
+        {
+          "id": "F117",
+          "text": "Tom Kowalczyk's girlfriend is Kayla Brooks.",
+          "replaces": null
+        },
+        {
+          "id": "F118",
+          "text": "Kayla Brooks is a veterinary technician.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V043",
+      "date": "2026-04-24",
+      "kind": "life",
+      "title": "Garden plot",
+      "summary": "Nadia rents plot 14 at the Clintonville Community Garden for the 2026 season for $45 and plants sugar snap peas and kale on 2026-04-24.",
+      "facts": [
+        {
+          "id": "F119",
+          "text": "Nadia Kowalczyk rented plot 14 at the Clintonville Community Garden for the 2026 season.",
+          "replaces": null
+        },
+        {
+          "id": "F120",
+          "text": "Nadia Kowalczyk paid $45 for her Clintonville Community Garden plot.",
+          "replaces": null
+        },
+        {
+          "id": "F121",
+          "text": "Nadia Kowalczyk planted sugar snap peas and kale in her garden plot on 2026-04-24.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V044",
+      "date": "2026-04-28",
+      "kind": "mention",
+      "title": "Medical basics",
+      "summary": "Filling out a medical form, Nadia notes she is allergic to penicillin and her blood type is O positive.",
+      "facts": [
+        {
+          "id": "F122",
+          "text": "Nadia Kowalczyk is allergic to penicillin.",
+          "replaces": null
+        },
+        {
+          "id": "F123",
+          "text": "Nadia Kowalczyk's blood type is O positive.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V045",
+      "date": "2026-05-02",
+      "kind": "life",
+      "title": "Transmission trouble",
+      "summary": "The transmission of Nadia's Civic started slipping on 2026-05-01; a mechanic quotes $3,400 to repair it, and she decides not to.",
+      "facts": [
+        {
+          "id": "F124",
+          "text": "The transmission of Nadia Kowalczyk's 2014 Honda Civic started slipping on 2026-05-01.",
+          "replaces": null
+        },
+        {
+          "id": "F125",
+          "text": "A mechanic quoted Nadia Kowalczyk $3,400 to repair the transmission of her 2014 Honda Civic.",
+          "replaces": null
+        },
+        {
+          "id": "F126",
+          "text": "Nadia Kowalczyk decided not to repair the transmission of her 2014 Honda Civic.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V046",
+      "date": "2026-05-03",
+      "kind": "life",
+      "title": "Car shopping plan",
+      "summary": "Nadia sets a budget of $22,000 for a used car and starts shopping for a used Toyota RAV4 or Honda CR-V.",
+      "facts": [
+        {
+          "id": "F127",
+          "text": "Nadia Kowalczyk set a budget of $22,000 for a used car in May 2026.",
+          "replaces": null
+        },
+        {
+          "id": "F128",
+          "text": "In May 2026 Nadia Kowalczyk shopped for a used Toyota RAV4 or Honda CR-V.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V047",
+      "date": "2026-05-06",
+      "kind": "life",
+      "title": "Surgery rescheduled",
+      "summary": "The hospital moves Marek's knee replacement from 2026-05-12 to 2026-06-02 because of a scheduling conflict.",
+      "facts": [
+        {
+          "id": "F129",
+          "text": "Marek Kowalczyk's knee replacement surgery is scheduled for 2026-06-02.",
+          "replaces": "F086"
+        },
+        {
+          "id": "F130",
+          "text": "Marek Kowalczyk's knee surgery was moved because of a hospital scheduling conflict.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V048",
+      "date": "2026-05-09",
+      "kind": "life",
+      "title": "Mother's Day",
+      "summary": "Nadia sends Halina a blue hydrangea that costs $65 for Mother's Day, 2026-05-10.",
+      "facts": [
+        {
+          "id": "F131",
+          "text": "Nadia Kowalczyk sent Halina Kowalczyk a blue hydrangea for Mother's Day 2026.",
+          "replaces": null
+        },
+        {
+          "id": "F132",
+          "text": "The hydrangea Nadia Kowalczyk sent for Mother's Day 2026 cost $65.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V049",
+      "date": "2026-05-13",
+      "kind": "life",
+      "title": "Book club",
+      "summary": "Nadia's book club discusses Lessons in Chemistry by Bonnie Garmus on 2026-05-13; Owen read it too in May 2026.",
+      "facts": [
+        {
+          "id": "F133",
+          "text": "Nadia Kowalczyk's book club discussed 'Lessons in Chemistry' by Bonnie Garmus on 2026-05-13.",
+          "replaces": null
+        },
+        {
+          "id": "F134",
+          "text": "Owen Brandt read 'Lessons in Chemistry' in May 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V050",
+      "date": "2026-05-16",
+      "kind": "life",
+      "title": "Savings move",
+      "summary": "Nadia's emergency fund reaches $3,500, and she moves it to an Ally high-yield savings account that earns 3.8 percent APY.",
+      "facts": [
+        {
+          "id": "F135",
+          "text": "Nadia Kowalczyk has $3,500 in her emergency fund.",
+          "replaces": "F017"
+        },
+        {
+          "id": "F136",
+          "text": "Nadia Kowalczyk keeps her emergency fund in an Ally high-yield savings account.",
+          "replaces": null
+        },
+        {
+          "id": "F137",
+          "text": "Nadia Kowalczyk's Ally savings account earns 3.8 percent APY.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V051",
+      "date": "2026-05-20",
+      "kind": "life",
+      "title": "Tomatoes",
+      "summary": "Nadia plants 6 tomato plants, Cherokee Purple and Sungold, in her garden plot on 2026-05-20.",
+      "facts": [
+        {
+          "id": "F138",
+          "text": "Nadia Kowalczyk planted 6 tomato plants in her garden plot on 2026-05-20.",
+          "replaces": null
+        },
+        {
+          "id": "F139",
+          "text": "Nadia Kowalczyk grows Cherokee Purple and Sungold tomatoes.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V052",
+      "date": "2026-05-25",
+      "kind": "life",
+      "title": "Hocking Hills",
+      "summary": "On Memorial Day, 2026-05-25, Nadia, Owen and Biscuit hike at Hocking Hills State Park.",
+      "facts": [
+        {
+          "id": "F140",
+          "text": "Nadia Kowalczyk and Owen Brandt hiked at Hocking Hills State Park on 2026-05-25.",
+          "replaces": null
+        },
+        {
+          "id": "F141",
+          "text": "Biscuit went on the Hocking Hills hike with Nadia Kowalczyk and Owen Brandt.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V053",
+      "date": "2026-05-27",
+      "kind": "mention",
+      "title": "Owen's summer",
+      "summary": "Nadia mentions that Owen teaches summer school chemistry every June and July, with classes from 8:00 a.m. to noon.",
+      "facts": [
+        {
+          "id": "F142",
+          "text": "Owen Brandt teaches summer school chemistry every June and July.",
+          "replaces": null
+        },
+        {
+          "id": "F143",
+          "text": "Owen Brandt's summer school classes run from 8:00 a.m. to noon.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V054",
+      "date": "2026-05-29",
+      "kind": "life",
+      "title": "Visa paid off",
+      "summary": "Nadia makes the final payment on her Visa credit card on 2026-05-29, bringing the balance to $0.",
+      "facts": [
+        {
+          "id": "F144",
+          "text": "Nadia Kowalczyk's Visa credit card balance is $0.",
+          "replaces": "F019"
+        },
+        {
+          "id": "F145",
+          "text": "Nadia Kowalczyk made the final payment on her Visa credit card on 2026-05-29.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V055",
+      "date": "2026-06-02",
+      "kind": "life",
+      "title": "Dad's surgery",
+      "summary": "Marek has his right knee replaced at Lakeside General Hospital in Toledo on 2026-06-02 and stays in the hospital for 2 nights.",
+      "facts": [
+        {
+          "id": "F146",
+          "text": "Marek Kowalczyk had his right knee replaced at Lakeside General Hospital in Toledo on 2026-06-02.",
+          "replaces": null
+        },
+        {
+          "id": "F147",
+          "text": "Marek Kowalczyk stayed in the hospital for 2 nights after his knee replacement.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V056",
+      "date": "2026-06-03",
+      "kind": "life",
+      "title": "Helping in Toledo",
+      "summary": "Nadia takes 3 days of paid time off to help Halina care for Marek, who will use a walker for 3 weeks after the surgery.",
+      "facts": [
+        {
+          "id": "F148",
+          "text": "Nadia Kowalczyk took 3 days of paid time off in June 2026 to help care for Marek Kowalczyk.",
+          "replaces": null
+        },
+        {
+          "id": "F149",
+          "text": "Marek Kowalczyk used a walker for 3 weeks after his knee replacement.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V057",
+      "date": "2026-06-06",
+      "kind": "life",
+      "title": "New car",
+      "summary": "Nadia buys a gray 2021 Toyota RAV4 with 41,000 miles for $23,800 and gets $1,500 for the Civic as a trade-in.",
+      "facts": [
+        {
+          "id": "F150",
+          "text": "Nadia Kowalczyk drives a gray 2021 Toyota RAV4.",
+          "replaces": "F020"
+        },
+        {
+          "id": "F151",
+          "text": "Nadia Kowalczyk paid $23,800 for her 2021 Toyota RAV4.",
+          "replaces": null
+        },
+        {
+          "id": "F152",
+          "text": "Nadia Kowalczyk got $1,500 for her 2014 Honda Civic as a trade-in.",
+          "replaces": null
+        },
+        {
+          "id": "F153",
+          "text": "Nadia Kowalczyk's 2021 Toyota RAV4 had 41,000 miles when she bought it.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V058",
+      "date": "2026-06-10",
+      "kind": "mention",
+      "title": "Book club size",
+      "summary": "Nadia mentions her book club has 7 members and that she reads most of her books on her Kindle Paperwhite.",
+      "facts": [
+        {
+          "id": "F154",
+          "text": "Nadia Kowalczyk's book club has 7 members.",
+          "replaces": null
+        },
+        {
+          "id": "F155",
+          "text": "Nadia Kowalczyk reads most of her books on her Kindle Paperwhite.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V059",
+      "date": "2026-06-13",
+      "kind": "life",
+      "title": "Callum's barbecue",
+      "summary": "Callum Reyes hosts a backyard barbecue in German Village on 2026-06-13; Nadia gives him a serving bowl she made in pottery class and meets Ziggy, the greyhound Callum and Theo own.",
+      "facts": [
+        {
+          "id": "F156",
+          "text": "Callum Reyes hosted a backyard barbecue in German Village on 2026-06-13.",
+          "replaces": null
+        },
+        {
+          "id": "F157",
+          "text": "Nadia Kowalczyk gave Callum Reyes a serving bowl she made in pottery class.",
+          "replaces": null
+        },
+        {
+          "id": "F158",
+          "text": "Callum Reyes and Theo Reyes have a greyhound named Ziggy.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V060",
+      "date": "2026-06-20",
+      "kind": "life",
+      "title": "New 5K best",
+      "summary": "Nadia runs the Clintonville Summer 5K on 2026-06-20 in 31 minutes 40 seconds, a new personal best.",
+      "facts": [
+        {
+          "id": "F159",
+          "text": "Nadia Kowalczyk ran the Clintonville Summer 5K on 2026-06-20.",
+          "replaces": null
+        },
+        {
+          "id": "F160",
+          "text": "Nadia Kowalczyk's 5K personal best is 31 minutes 40 seconds.",
+          "replaces": "F078"
+        }
+      ]
+    },
+    {
+      "id": "V061",
+      "date": "2026-06-24",
+      "kind": "life",
+      "title": "New phone",
+      "summary": "Nadia's cracked iPhone 11 stopped charging on 2026-06-23, so she buys a Google Pixel 9a for $499.",
+      "facts": [
+        {
+          "id": "F161",
+          "text": "Nadia Kowalczyk uses a Google Pixel 9a.",
+          "replaces": "F032"
+        },
+        {
+          "id": "F162",
+          "text": "Nadia Kowalczyk paid $499 for her Google Pixel 9a.",
+          "replaces": null
+        },
+        {
+          "id": "F163",
+          "text": "Nadia Kowalczyk's iPhone 11 stopped charging on 2026-06-23.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V062",
+      "date": "2026-06-26",
+      "kind": "life",
+      "title": "Job interview",
+      "summary": "Nadia interviews on 2026-06-26 for a practice administrator job at Scioto Valley Orthodontics, which Dr. Mei Lin owns.",
+      "facts": [
+        {
+          "id": "F164",
+          "text": "Nadia Kowalczyk interviewed for a practice administrator job at Scioto Valley Orthodontics on 2026-06-26.",
+          "replaces": null
+        },
+        {
+          "id": "F165",
+          "text": "Dr. Mei Lin owns Scioto Valley Orthodontics.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V063",
+      "date": "2026-06-28",
+      "kind": "mention",
+      "title": "Dessert",
+      "summary": "Asking for a dairy-free dessert idea, Nadia says her favorite dessert is lemon sorbet.",
+      "facts": [
+        {
+          "id": "F166",
+          "text": "Nadia Kowalczyk's favorite dessert is lemon sorbet.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V064",
+      "date": "2026-07-01",
+      "kind": "life",
+      "title": "Lease renewal",
+      "summary": "Nadia and Owen renew their lease for 12 months, ending 2027-06-30, and the rent rises from $1,450 to $1,525 a month on 2026-07-01.",
+      "facts": [
+        {
+          "id": "F167",
+          "text": "Nadia Kowalczyk and Owen Brandt pay $1,525 per month in rent.",
+          "replaces": "F087"
+        },
+        {
+          "id": "F168",
+          "text": "Nadia Kowalczyk and Owen Brandt's renewed lease ends on 2027-06-30.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V065",
+      "date": "2026-07-02",
+      "kind": "life",
+      "title": "Job offer accepted",
+      "summary": "Scioto Valley Orthodontics offers Nadia the practice administrator job at $62,000 a year; she accepts on 2026-07-02, gives Dr. Alan Harmon her notice the same day, and will start on 2026-08-03.",
+      "facts": [
+        {
+          "id": "F169",
+          "text": "Nadia Kowalczyk accepted a job offer from Scioto Valley Orthodontics on 2026-07-02.",
+          "replaces": null
+        },
+        {
+          "id": "F170",
+          "text": "Nadia Kowalczyk's first day at Scioto Valley Orthodontics was 2026-08-03.",
+          "replaces": null
+        },
+        {
+          "id": "F171",
+          "text": "Nadia Kowalczyk gave Dr. Alan Harmon her notice on 2026-07-02.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V066",
+      "date": "2026-07-04",
+      "kind": "life",
+      "title": "Fireworks",
+      "summary": "Nadia and Owen watch the 2026-07-04 fireworks from their front porch while Biscuit hides in the bathtub, and Nadia asks how to calm a scared dog.",
+      "facts": [
+        {
+          "id": "F172",
+          "text": "Nadia Kowalczyk's dog Biscuit hid in the bathtub during the fireworks on 2026-07-04.",
+          "replaces": null
+        },
+        {
+          "id": "F173",
+          "text": "Nadia Kowalczyk and Owen Brandt watched the 2026-07-04 fireworks from their front porch.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V067",
+      "date": "2026-07-08",
+      "kind": "life",
+      "title": "Lisbon moved",
+      "summary": "Because Scioto Valley Orthodontics allows no time off in an employee's first 60 days, Nadia moves the Lisbon trip to 2026-10-09 to 2026-10-18, pays a change fee of $200 per ticket, and raises the trip budget to $4,600.",
+      "facts": [
+        {
+          "id": "F174",
+          "text": "Nadia Kowalczyk and Owen Brandt's Lisbon trip is booked for 2026-10-09 to 2026-10-18.",
+          "replaces": "F104"
+        },
+        {
+          "id": "F175",
+          "text": "Nadia Kowalczyk paid a change fee of $200 per ticket to move the Lisbon flights.",
+          "replaces": null
+        },
+        {
+          "id": "F176",
+          "text": "Scioto Valley Orthodontics allows no time off in an employee's first 60 days.",
+          "replaces": null
+        },
+        {
+          "id": "F177",
+          "text": "Nadia Kowalczyk and Owen Brandt's budget for the Lisbon trip is $4,600.",
+          "replaces": "F081"
+        }
+      ]
+    },
+    {
+      "id": "V068",
+      "date": "2026-07-11",
+      "kind": "life",
+      "title": "Zofia is born",
+      "summary": "Agata gives birth to a daughter, Zofia Shah, on 2026-07-11, weighing 7 pounds 6 ounces; Agata now has two children, Milo and Zofia.",
+      "facts": [
+        {
+          "id": "F178",
+          "text": "Agata Shah has two children, Milo and Zofia.",
+          "replaces": "F041"
+        },
+        {
+          "id": "F179",
+          "text": "Agata Shah gave birth to her daughter Zofia Shah on 2026-07-11.",
+          "replaces": null
+        },
+        {
+          "id": "F180",
+          "text": "Zofia Shah weighed 7 pounds 6 ounces at birth.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V069",
+      "date": "2026-07-12",
+      "kind": "mention",
+      "title": "Pittsburgh plan",
+      "summary": "Nadia plans to visit Agata in Pittsburgh on 2026-07-25 to meet her new niece and has bought Zofia a $40 knitted baby blanket.",
+      "facts": [
+        {
+          "id": "F181",
+          "text": "Nadia Kowalczyk planned to visit Agata Shah in Pittsburgh on 2026-07-25.",
+          "replaces": null
+        },
+        {
+          "id": "F182",
+          "text": "Nadia Kowalczyk bought a $40 knitted baby blanket for Zofia Shah.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V070",
+      "date": "2026-07-15",
+      "kind": "mention",
+      "title": "Bethany's work",
+      "summary": "Nadia mentions that her neighbor Bethany Cole works as a pharmacist and that Bethany's daughter Ruby turned 2 in July 2026.",
+      "facts": [
+        {
+          "id": "F183",
+          "text": "Bethany Cole works as a pharmacist.",
+          "replaces": null
+        },
+        {
+          "id": "F184",
+          "text": "Bethany Cole's daughter Ruby turned 2 in July 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V071",
+      "date": "2026-07-18",
+      "kind": "life",
+      "title": "Tom moves to Austin",
+      "summary": "Tom Kowalczyk moves from Denver to Austin, Texas for a regional sales manager job, and Kayla Brooks moves with him.",
+      "facts": [
+        {
+          "id": "F185",
+          "text": "Tom Kowalczyk lives in Austin, Texas.",
+          "replaces": "F057"
+        },
+        {
+          "id": "F186",
+          "text": "Tom Kowalczyk moved to Austin for a regional sales manager job.",
+          "replaces": null
+        },
+        {
+          "id": "F187",
+          "text": "Kayla Brooks moved to Austin with Tom Kowalczyk.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V072",
+      "date": "2026-07-25",
+      "kind": "life",
+      "title": "Meeting Zofia",
+      "summary": "Nadia drives her RAV4 about 3 hours from Columbus to Pittsburgh on 2026-07-25 to meet Zofia and brings her nephew Milo a toy fire truck.",
+      "facts": [
+        {
+          "id": "F188",
+          "text": "Nadia Kowalczyk met her niece Zofia Shah in Pittsburgh on 2026-07-25.",
+          "replaces": null
+        },
+        {
+          "id": "F189",
+          "text": "The drive from Columbus to Pittsburgh took Nadia Kowalczyk about 3 hours.",
+          "replaces": null
+        },
+        {
+          "id": "F190",
+          "text": "Nadia Kowalczyk gave her nephew Milo a toy fire truck.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V073",
+      "date": "2026-07-31",
+      "kind": "life",
+      "title": "Last day at Harmon",
+      "summary": "Nadia's last day at Harmon Family Dental is 2026-07-31, and Priya Raman organizes a farewell lunch for her.",
+      "facts": [
+        {
+          "id": "F191",
+          "text": "Nadia Kowalczyk's last day at Harmon Family Dental was 2026-07-31.",
+          "replaces": null
+        },
+        {
+          "id": "F192",
+          "text": "Priya Raman organized a farewell lunch for Nadia Kowalczyk.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V074",
+      "date": "2026-08-03",
+      "kind": "life",
+      "title": "First day at new job",
+      "summary": "Nadia starts as practice administrator at Scioto Valley Orthodontics in Columbus on 2026-08-03, at a salary of $62,000 a year.",
+      "facts": [
+        {
+          "id": "F193",
+          "text": "Nadia Kowalczyk works at Scioto Valley Orthodontics in Columbus, Ohio.",
+          "replaces": "F001"
+        },
+        {
+          "id": "F194",
+          "text": "Nadia Kowalczyk's job title is practice administrator.",
+          "replaces": "F002"
+        },
+        {
+          "id": "F195",
+          "text": "Nadia Kowalczyk earns a salary of $62,000 per year.",
+          "replaces": "F048"
+        }
+      ]
+    },
+    {
+      "id": "V075",
+      "date": "2026-08-04",
+      "kind": "life",
+      "title": "New schedule",
+      "summary": "Nadia's new schedule is Monday through Thursday, 7:30 a.m. to 6:00 p.m., and her commute is now 25 minutes by car.",
+      "facts": [
+        {
+          "id": "F196",
+          "text": "Nadia Kowalczyk works Monday through Thursday from 7:30 a.m. to 6:00 p.m.",
+          "replaces": "F113"
+        },
+        {
+          "id": "F197",
+          "text": "Nadia Kowalczyk's commute to work takes 25 minutes by car.",
+          "replaces": "F114"
+        }
+      ]
+    },
+    {
+      "id": "V076",
+      "date": "2026-08-07",
+      "kind": "mention",
+      "title": "Benefits",
+      "summary": "Nadia asks about her new benefits: a $1,000 yearly health insurance deductible, a 401(k) with a 4 percent employer match, and 15 days of paid time off per year.",
+      "facts": [
+        {
+          "id": "F198",
+          "text": "Nadia Kowalczyk's health insurance deductible is $1,000 per year.",
+          "replaces": "F116"
+        },
+        {
+          "id": "F199",
+          "text": "Scioto Valley Orthodontics matches 4 percent of Nadia Kowalczyk's salary in her 401(k).",
+          "replaces": null
+        },
+        {
+          "id": "F200",
+          "text": "Nadia Kowalczyk's job at Scioto Valley Orthodontics gives her 15 days of paid time off per year.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V077",
+      "date": "2026-08-12",
+      "kind": "life",
+      "title": "Vitamin D recheck",
+      "summary": "At a recheck on 2026-08-12 Nadia's vitamin D level is 34 ng/mL, and Dr. Okafor tells her to keep taking 2,000 IU daily.",
+      "facts": [
+        {
+          "id": "F201",
+          "text": "Nadia Kowalczyk's most recent vitamin D level is 34 ng/mL.",
+          "replaces": "F052"
+        },
+        {
+          "id": "F202",
+          "text": "Nadia Kowalczyk had her vitamin D level rechecked on 2026-08-12.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V078",
+      "date": "2026-08-15",
+      "kind": "life",
+      "title": "Engaged",
+      "summary": "Owen proposes to Nadia on 2026-08-15 at the Columbus Park of Roses with a vintage sapphire ring that belonged to Carol Brandt's mother.",
+      "facts": [
+        {
+          "id": "F203",
+          "text": "Owen Brandt is Nadia Kowalczyk's fiance.",
+          "replaces": "F005"
+        },
+        {
+          "id": "F204",
+          "text": "Owen Brandt proposed to Nadia Kowalczyk on 2026-08-15 at the Columbus Park of Roses.",
+          "replaces": null
+        },
+        {
+          "id": "F205",
+          "text": "Nadia Kowalczyk's engagement ring is a vintage sapphire ring that belonged to Carol Brandt's mother.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V079",
+      "date": "2026-08-16",
+      "kind": "life",
+      "title": "Telling the family",
+      "summary": "Nadia calls Halina and Marek on 2026-08-16 with the engagement news and says she and Owen plan to marry in fall 2027.",
+      "facts": [
+        {
+          "id": "F206",
+          "text": "Nadia Kowalczyk told her parents about her engagement on 2026-08-16.",
+          "replaces": null
+        },
+        {
+          "id": "F207",
+          "text": "Nadia Kowalczyk and Owen Brandt plan to marry in fall 2027.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V080",
+      "date": "2026-08-17",
+      "kind": "life",
+      "title": "Owen promoted",
+      "summary": "Owen becomes science department head at Westbrook High School, a role with a $3,000 yearly stipend.",
+      "facts": [
+        {
+          "id": "F208",
+          "text": "Owen Brandt's job is science department head at Westbrook High School.",
+          "replaces": "F007"
+        },
+        {
+          "id": "F209",
+          "text": "Owen Brandt's department head role pays a $3,000 yearly stipend.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V081",
+      "date": "2026-08-22",
+      "kind": "life",
+      "title": "Tomato harvest",
+      "summary": "By 2026-08-22 Nadia has harvested about 40 pounds of tomatoes and cans 12 jars of tomato sauce.",
+      "facts": [
+        {
+          "id": "F210",
+          "text": "Nadia Kowalczyk had harvested about 40 pounds of tomatoes by 2026-08-22.",
+          "replaces": null
+        },
+        {
+          "id": "F211",
+          "text": "Nadia Kowalczyk canned 12 jars of tomato sauce in August 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V082",
+      "date": "2026-08-26",
+      "kind": "life",
+      "title": "Gym price rise",
+      "summary": "Iron Valley Fitness raises its price, so Nadia's membership costs $30 a month, effective 2026-09-01.",
+      "facts": [
+        {
+          "id": "F212",
+          "text": "Nadia Kowalczyk's membership at Iron Valley Fitness costs $30 per month.",
+          "replaces": "F059"
+        },
+        {
+          "id": "F213",
+          "text": "The Iron Valley Fitness price increase took effect on 2026-09-01.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V083",
+      "date": "2026-08-29",
+      "kind": "mention",
+      "title": "Birthday plan",
+      "summary": "Nadia plans to celebrate her 39th birthday with dinner at Basil and Rye on 2026-09-19 and mentions that Callum's husband Theo Reyes works as a pediatric nurse.",
+      "facts": [
+        {
+          "id": "F214",
+          "text": "Nadia Kowalczyk plans to celebrate her 39th birthday with dinner at Basil and Rye on 2026-09-19.",
+          "replaces": null
+        },
+        {
+          "id": "F215",
+          "text": "Theo Reyes works as a pediatric nurse.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V084",
+      "date": "2026-09-02",
+      "kind": "life",
+      "title": "Biscuit slimmer",
+      "summary": "When Dr. Ines Ward weighs him on 2026-09-02, Biscuit is down to 29 pounds, 5 pounds less than on 2026-04-04.",
+      "facts": [
+        {
+          "id": "F216",
+          "text": "Nadia Kowalczyk's dog Biscuit weighs 29 pounds.",
+          "replaces": "F099"
+        },
+        {
+          "id": "F217",
+          "text": "Dr. Ines Ward weighed Biscuit on 2026-09-02.",
+          "replaces": null
+        },
+        {
+          "id": "F218",
+          "text": "Biscuit lost 5 pounds between 2026-04-04 and 2026-09-02.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V085",
+      "date": "2026-09-05",
+      "kind": "life",
+      "title": "Bethany moves away",
+      "summary": "Bethany Cole moves to Cincinnati, Ohio for a new pharmacist job, and Nadia helps her pack.",
+      "facts": [
+        {
+          "id": "F219",
+          "text": "Bethany Cole lives in Cincinnati, Ohio.",
+          "replaces": "F090"
+        },
+        {
+          "id": "F220",
+          "text": "Bethany Cole moved to Cincinnati for a new pharmacist job.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V086",
+      "date": "2026-09-09",
+      "kind": "life",
+      "title": "Reading goal raised",
+      "summary": "At the 2026-09-09 book club meeting on James by Percival Everett, Nadia says she has read 21 books in 2026 and raises her goal from 20 to 30 books.",
+      "facts": [
+        {
+          "id": "F221",
+          "text": "Nadia Kowalczyk's book club discussed 'James' by Percival Everett on 2026-09-09.",
+          "replaces": null
+        },
+        {
+          "id": "F222",
+          "text": "Nadia Kowalczyk had read 21 books in 2026 by 2026-09-09.",
+          "replaces": null
+        },
+        {
+          "id": "F223",
+          "text": "Nadia Kowalczyk's reading goal for 2026 is 30 books.",
+          "replaces": "F028"
+        }
+      ]
+    },
+    {
+      "id": "V087",
+      "date": "2026-09-12",
+      "kind": "life",
+      "title": "New neighbors",
+      "summary": "Joel and Anita Park move into the other half of the duplex on 2026-09-12; Joel is a high school band director, and Nadia brings them a jar of tomato sauce.",
+      "facts": [
+        {
+          "id": "F224",
+          "text": "Joel and Anita Park moved into the other half of Nadia Kowalczyk's duplex on 2026-09-12.",
+          "replaces": null
+        },
+        {
+          "id": "F225",
+          "text": "Joel Park works as a high school band director.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V088",
+      "date": "2026-09-14",
+      "kind": "life",
+      "title": "39th birthday",
+      "summary": "Nadia turns 39 on 2026-09-14; Basil and Rye closed for renovations in September 2026, so her party moves to a backyard cookout at Callum Reyes's house on 2026-09-19.",
+      "facts": [
+        {
+          "id": "F226",
+          "text": "Nadia Kowalczyk turned 39 on 2026-09-14.",
+          "replaces": null
+        },
+        {
+          "id": "F227",
+          "text": "Nadia Kowalczyk plans to celebrate her 39th birthday with a backyard cookout at Callum Reyes's house on 2026-09-19.",
+          "replaces": "F214"
+        },
+        {
+          "id": "F228",
+          "text": "Basil and Rye closed for renovations in September 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V089",
+      "date": "2026-09-19",
+      "kind": "life",
+      "title": "Birthday cookout",
+      "summary": "14 guests come to Nadia's birthday cookout at Callum's house on 2026-09-19, and Renata bakes her a dairy-free lemon cake.",
+      "facts": [
+        {
+          "id": "F229",
+          "text": "14 guests came to Nadia Kowalczyk's birthday cookout on 2026-09-19.",
+          "replaces": null
+        },
+        {
+          "id": "F230",
+          "text": "Renata Vasquez baked a dairy-free lemon cake for Nadia Kowalczyk's 39th birthday.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V090",
+      "date": "2026-09-22",
+      "kind": "life",
+      "title": "Renata's new job",
+      "summary": "Renata Vasquez accepts a full-time job as an art director at Brightfold Creative and will start on 2026-09-28.",
+      "facts": [
+        {
+          "id": "F231",
+          "text": "Renata Vasquez works as an art director at Brightfold Creative.",
+          "replaces": "F062"
+        },
+        {
+          "id": "F232",
+          "text": "Renata Vasquez started at Brightfold Creative on 2026-09-28.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V091",
+      "date": "2026-09-27",
+      "kind": "life",
+      "title": "10K signup",
+      "summary": "Nadia registers for the Columbus Harvest 10K, which takes place on 2026-11-08, and pays a $55 entry fee.",
+      "facts": [
+        {
+          "id": "F233",
+          "text": "Nadia Kowalczyk registered for the Columbus Harvest 10K, which takes place on 2026-11-08.",
+          "replaces": null
+        },
+        {
+          "id": "F234",
+          "text": "Nadia Kowalczyk paid a $55 entry fee for the Columbus Harvest 10K.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V092",
+      "date": "2026-09-29",
+      "kind": "mention",
+      "title": "Flying nerves",
+      "summary": "Ahead of the Lisbon trip, Nadia says she gets anxious on long flights and prefers an aisle seat.",
+      "facts": [
+        {
+          "id": "F235",
+          "text": "Nadia Kowalczyk gets anxious on long flights.",
+          "replaces": null
+        },
+        {
+          "id": "F236",
+          "text": "Nadia Kowalczyk prefers an aisle seat on planes.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V093",
+      "date": "2026-10-01",
+      "kind": "life",
+      "title": "Emergency fund goal reached",
+      "summary": "Nadia's emergency fund hits $6,000 on 2026-10-01, three months before her 2026-12-31 deadline.",
+      "facts": [
+        {
+          "id": "F237",
+          "text": "Nadia Kowalczyk has $6,000 in her emergency fund.",
+          "replaces": "F135"
+        },
+        {
+          "id": "F238",
+          "text": "Nadia Kowalczyk reached her emergency fund goal on 2026-10-01.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V094",
+      "date": "2026-10-04",
+      "kind": "life",
+      "title": "5K best again",
+      "summary": "Nadia runs the Bexley Fall Classic 5K on 2026-10-04 in 29 minutes 55 seconds, her first 5K under 30 minutes.",
+      "facts": [
+        {
+          "id": "F239",
+          "text": "Nadia Kowalczyk ran the Bexley Fall Classic 5K on 2026-10-04.",
+          "replaces": null
+        },
+        {
+          "id": "F240",
+          "text": "Nadia Kowalczyk's 5K personal best is 29 minutes 55 seconds.",
+          "replaces": "F160"
+        }
+      ]
+    },
+    {
+      "id": "V095",
+      "date": "2026-10-07",
+      "kind": "life",
+      "title": "Trip and holiday logistics",
+      "summary": "Callum agrees to pet-sit Biscuit and Pickle during the Lisbon trip for $35 a day, and Nadia says she plans to spend Thanksgiving 2026 at her parents' house in Toledo.",
+      "facts": [
+        {
+          "id": "F241",
+          "text": "Callum Reyes agreed to pet-sit Biscuit and Pickle during the Lisbon trip.",
+          "replaces": null
+        },
+        {
+          "id": "F242",
+          "text": "Nadia Kowalczyk agreed to pay Callum Reyes $35 per day for pet-sitting.",
+          "replaces": null
+        },
+        {
+          "id": "F243",
+          "text": "Nadia Kowalczyk plans to spend Thanksgiving 2026 at her parents' house in Toledo.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V096",
+      "date": "2026-10-09",
+      "kind": "life",
+      "title": "Flying to Lisbon",
+      "summary": "Nadia and Owen fly from Columbus to Lisbon via Newark on 2026-10-09; the Newark to Lisbon leg takes about 7 hours, and they check into an apartment in the Alfama district.",
+      "facts": [
+        {
+          "id": "F244",
+          "text": "Nadia Kowalczyk and Owen Brandt flew to Lisbon on 2026-10-09.",
+          "replaces": null
+        },
+        {
+          "id": "F245",
+          "text": "Nadia Kowalczyk and Owen Brandt stayed in an apartment in the Alfama district of Lisbon.",
+          "replaces": null
+        },
+        {
+          "id": "F246",
+          "text": "The flight from Newark to Lisbon took about 7 hours.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V097",
+      "date": "2026-10-12",
+      "kind": "life",
+      "title": "Sintra",
+      "summary": "Nadia and Owen take a day trip to Sintra on 2026-10-12 and tour Pena Palace.",
+      "facts": [
+        {
+          "id": "F247",
+          "text": "Nadia Kowalczyk and Owen Brandt took a day trip to Sintra on 2026-10-12.",
+          "replaces": null
+        },
+        {
+          "id": "F248",
+          "text": "Nadia Kowalczyk and Owen Brandt toured Pena Palace in Sintra.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V098",
+      "date": "2026-10-13",
+      "kind": "life",
+      "title": "Tiles and pastries",
+      "summary": "In Lisbon Nadia finds a vegan pastel de nata she can eat and buys 6 hand-painted azulejo tiles for 48 euros.",
+      "facts": [
+        {
+          "id": "F249",
+          "text": "Nadia Kowalczyk ate a vegan pastel de nata in Lisbon.",
+          "replaces": null
+        },
+        {
+          "id": "F250",
+          "text": "Nadia Kowalczyk bought 6 hand-painted azulejo tiles in Lisbon for 48 euros.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V099",
+      "date": "2026-10-18",
+      "kind": "life",
+      "title": "Home from Lisbon",
+      "summary": "Nadia and Owen fly home from Lisbon on 2026-10-18; the whole trip cost $4,350, under their $4,600 budget.",
+      "facts": [
+        {
+          "id": "F251",
+          "text": "Nadia Kowalczyk and Owen Brandt flew home from Lisbon on 2026-10-18.",
+          "replaces": null
+        },
+        {
+          "id": "F252",
+          "text": "Nadia Kowalczyk and Owen Brandt spent $4,350 in total on the Lisbon trip.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V100",
+      "date": "2026-10-21",
+      "kind": "life",
+      "title": "Switching internet",
+      "summary": "Nadia switches from Spectrum to a 500 Mbps Clearwave Fiber plan that costs $55 a month.",
+      "facts": [
+        {
+          "id": "F253",
+          "text": "Nadia Kowalczyk pays $55 per month for Clearwave Fiber internet.",
+          "replaces": "F071"
+        },
+        {
+          "id": "F254",
+          "text": "Nadia Kowalczyk's Clearwave Fiber internet plan has a speed of 500 Mbps.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V101",
+      "date": "2026-10-24",
+      "kind": "life",
+      "title": "Pottery sale",
+      "summary": "Nadia sells 9 mugs at the Clay Street Studio fall sale on 2026-10-24 and earns $180.",
+      "facts": [
+        {
+          "id": "F255",
+          "text": "Nadia Kowalczyk sold 9 mugs at the Clay Street Studio fall sale on 2026-10-24.",
+          "replaces": null
+        },
+        {
+          "id": "F256",
+          "text": "Nadia Kowalczyk earned $180 at the Clay Street Studio fall sale.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V102",
+      "date": "2026-10-31",
+      "kind": "life",
+      "title": "Halloween",
+      "summary": "On Halloween, 2026-10-31, Nadia gives candy to about 60 trick-or-treaters while Biscuit wears a hot dog costume.",
+      "facts": [
+        {
+          "id": "F257",
+          "text": "Nadia Kowalczyk gave candy to about 60 trick-or-treaters on 2026-10-31.",
+          "replaces": null
+        },
+        {
+          "id": "F258",
+          "text": "Biscuit wore a hot dog costume on Halloween 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V103",
+      "date": "2026-11-03",
+      "kind": "life",
+      "title": "Thanksgiving moves",
+      "summary": "Halina's oven broke in early November 2026, so Nadia will host Thanksgiving 2026 at her duplex in Columbus instead of going to Toledo.",
+      "facts": [
+        {
+          "id": "F259",
+          "text": "Nadia Kowalczyk plans to host Thanksgiving 2026 at her duplex in Columbus.",
+          "replaces": "F243"
+        },
+        {
+          "id": "F260",
+          "text": "Halina Kowalczyk's oven broke in early November 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V104",
+      "date": "2026-11-08",
+      "kind": "life",
+      "title": "Harvest 10K",
+      "summary": "Nadia finishes the Columbus Harvest 10K on 2026-11-08 in 1 hour 4 minutes 30 seconds, with Owen cheering at the finish line.",
+      "facts": [
+        {
+          "id": "F261",
+          "text": "Nadia Kowalczyk finished the Columbus Harvest 10K in 1 hour 4 minutes 30 seconds.",
+          "replaces": null
+        },
+        {
+          "id": "F262",
+          "text": "Owen Brandt cheered for Nadia Kowalczyk at the finish line of the Columbus Harvest 10K.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V105",
+      "date": "2026-11-11",
+      "kind": "life",
+      "title": "Reading goal met",
+      "summary": "Nadia finishes her 30th book of 2026, Tom Lake by Ann Patchett, on 2026-11-11, meeting her raised reading goal.",
+      "facts": [
+        {
+          "id": "F263",
+          "text": "Nadia Kowalczyk finished her 30th book of 2026 on 2026-11-11.",
+          "replaces": null
+        },
+        {
+          "id": "F264",
+          "text": "Nadia Kowalczyk's 30th book of 2026 was 'Tom Lake' by Ann Patchett.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V106",
+      "date": "2026-11-14",
+      "kind": "life",
+      "title": "Wedding date set",
+      "summary": "Nadia and Owen set their wedding for 2027-06-12 at Fernwood Barn in Delaware, Ohio, and pay a $2,000 deposit.",
+      "facts": [
+        {
+          "id": "F265",
+          "text": "Nadia Kowalczyk and Owen Brandt plan to marry on 2027-06-12.",
+          "replaces": "F207"
+        },
+        {
+          "id": "F266",
+          "text": "Nadia Kowalczyk and Owen Brandt booked Fernwood Barn in Delaware, Ohio for their wedding.",
+          "replaces": null
+        },
+        {
+          "id": "F267",
+          "text": "Nadia Kowalczyk and Owen Brandt paid a $2,000 deposit to Fernwood Barn.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V107",
+      "date": "2026-11-15",
+      "kind": "life",
+      "title": "Wedding party",
+      "summary": "Nadia asks Renata to be her maid of honor, and Owen asks Callum to be a groomsman; both say yes.",
+      "facts": [
+        {
+          "id": "F268",
+          "text": "Renata Vasquez is Nadia Kowalczyk's maid of honor.",
+          "replaces": null
+        },
+        {
+          "id": "F269",
+          "text": "Callum Reyes is a groomsman for Owen Brandt.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V108",
+      "date": "2026-11-18",
+      "kind": "life",
+      "title": "Grocery budget cut",
+      "summary": "To save for the wedding, Nadia cuts the grocery budget from $600 to $520 a month and puts the $80 she saves each month into a wedding fund.",
+      "facts": [
+        {
+          "id": "F270",
+          "text": "Nadia Kowalczyk's monthly grocery budget is $520.",
+          "replaces": "F069"
+        },
+        {
+          "id": "F271",
+          "text": "Nadia Kowalczyk puts $80 per month into a wedding fund.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V109",
+      "date": "2026-11-21",
+      "kind": "life",
+      "title": "Pickle checkup",
+      "summary": "At a checkup on 2026-11-21 Pickle has no urinary symptoms and weighs 11 pounds.",
+      "facts": [
+        {
+          "id": "F272",
+          "text": "Nadia Kowalczyk's cat Pickle had no urinary symptoms at a checkup on 2026-11-21.",
+          "replaces": null
+        },
+        {
+          "id": "F273",
+          "text": "Nadia Kowalczyk's cat Pickle weighed 11 pounds on 2026-11-21.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V110",
+      "date": "2026-11-26",
+      "kind": "life",
+      "title": "Thanksgiving",
+      "summary": "Nadia hosts 9 people for Thanksgiving on 2026-11-26, roasting a 14-pound turkey and making a mushroom wellington for Owen; Carol Brandt takes an allergy pill because of Pickle.",
+      "facts": [
+        {
+          "id": "F274",
+          "text": "Nadia Kowalczyk hosted 9 people for Thanksgiving on 2026-11-26.",
+          "replaces": null
+        },
+        {
+          "id": "F275",
+          "text": "Nadia Kowalczyk roasted a 14-pound turkey for Thanksgiving 2026.",
+          "replaces": null
+        },
+        {
+          "id": "F276",
+          "text": "Nadia Kowalczyk made a mushroom wellington for Owen Brandt at Thanksgiving 2026.",
+          "replaces": null
+        },
+        {
+          "id": "F277",
+          "text": "Carol Brandt took an allergy pill at Thanksgiving 2026 because of Nadia Kowalczyk's cat Pickle.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V111",
+      "date": "2026-11-29",
+      "kind": "mention",
+      "title": "Holiday movie",
+      "summary": "Nadia says her favorite holiday movie is Elf and that she watches it every year on the weekend after Thanksgiving.",
+      "facts": [
+        {
+          "id": "F278",
+          "text": "Nadia Kowalczyk's favorite holiday movie is 'Elf'.",
+          "replaces": null
+        },
+        {
+          "id": "F279",
+          "text": "Nadia Kowalczyk watches 'Elf' every year on the weekend after Thanksgiving.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V112",
+      "date": "2026-12-02",
+      "kind": "mention",
+      "title": "Christmas plans",
+      "summary": "Nadia says she and Owen will spend Christmas 2026 in Toledo with Halina and Marek and visit Carol Brandt in Dayton on 2026-12-26.",
+      "facts": [
+        {
+          "id": "F280",
+          "text": "Nadia Kowalczyk and Owen Brandt plan to spend Christmas 2026 in Toledo with Halina and Marek Kowalczyk.",
+          "replaces": null
+        },
+        {
+          "id": "F281",
+          "text": "Nadia Kowalczyk and Owen Brandt plan to visit Carol Brandt in Dayton on 2026-12-26.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V113",
+      "date": "2026-12-05",
+      "kind": "life",
+      "title": "Christmas tree",
+      "summary": "Nadia and Owen buy a 7-foot Fraser fir Christmas tree for $85.",
+      "facts": [
+        {
+          "id": "F282",
+          "text": "Nadia Kowalczyk and Owen Brandt bought a 7-foot Fraser fir Christmas tree.",
+          "replaces": null
+        },
+        {
+          "id": "F283",
+          "text": "Nadia Kowalczyk and Owen Brandt paid $85 for their 2026 Christmas tree.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V114",
+      "date": "2026-12-09",
+      "kind": "life",
+      "title": "Book swap",
+      "summary": "Nadia's book club holds a holiday book swap on 2026-12-09, and Nadia gives Lorraine Fisk a mug she made.",
+      "facts": [
+        {
+          "id": "F284",
+          "text": "Nadia Kowalczyk's book club held a holiday book swap on 2026-12-09.",
+          "replaces": null
+        },
+        {
+          "id": "F285",
+          "text": "Nadia Kowalczyk gave Lorraine Fisk a handmade mug at the holiday book swap.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V115",
+      "date": "2026-12-12",
+      "kind": "life",
+      "title": "Office holiday party",
+      "summary": "Scioto Valley Orthodontics holds its holiday party at the reopened Basil and Rye on 2026-12-12, and Dr. Mei Lin gives Nadia a $500 year-end bonus.",
+      "facts": [
+        {
+          "id": "F286",
+          "text": "Scioto Valley Orthodontics held its holiday party at Basil and Rye on 2026-12-12.",
+          "replaces": null
+        },
+        {
+          "id": "F287",
+          "text": "Dr. Mei Lin gave Nadia Kowalczyk a $500 year-end bonus in December 2026.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V116",
+      "date": "2026-12-13",
+      "kind": "life",
+      "title": "Wedding dress",
+      "summary": "With Halina, Agata and Renata along on 2026-12-13, Nadia buys a wedding dress at Lavender Bridal in Worthington, Ohio for $1,150.",
+      "facts": [
+        {
+          "id": "F288",
+          "text": "Nadia Kowalczyk bought her wedding dress at Lavender Bridal in Worthington, Ohio.",
+          "replaces": null
+        },
+        {
+          "id": "F289",
+          "text": "Nadia Kowalczyk's wedding dress cost $1,150.",
+          "replaces": null
+        },
+        {
+          "id": "F290",
+          "text": "Halina Kowalczyk, Agata Shah and Renata Vasquez went wedding dress shopping with Nadia Kowalczyk on 2026-12-13.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V117",
+      "date": "2026-12-19",
+      "kind": "life",
+      "title": "Shahs visit",
+      "summary": "Agata, Dev, Milo and Zofia visit Columbus on 2026-12-19 and stay 2 nights at a hotel near the duplex.",
+      "facts": [
+        {
+          "id": "F291",
+          "text": "Agata Shah's family visited Nadia Kowalczyk in Columbus on 2026-12-19.",
+          "replaces": null
+        },
+        {
+          "id": "F292",
+          "text": "Agata Shah's family stayed 2 nights at a hotel near Nadia Kowalczyk's duplex.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V118",
+      "date": "2026-12-24",
+      "kind": "life",
+      "title": "Christmas Eve in Toledo",
+      "summary": "Nadia and Owen drove to Toledo on 2026-12-23; on Christmas Eve, 2026-12-24, Halina serves a 12-dish Wigilia supper and Marek walks without a cane.",
+      "facts": [
+        {
+          "id": "F293",
+          "text": "Nadia Kowalczyk and Owen Brandt drove to Toledo on 2026-12-23.",
+          "replaces": null
+        },
+        {
+          "id": "F294",
+          "text": "Halina Kowalczyk served a 12-dish Wigilia supper on 2026-12-24.",
+          "replaces": null
+        },
+        {
+          "id": "F295",
+          "text": "Marek Kowalczyk walked without a cane on 2026-12-24.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V119",
+      "date": "2026-12-26",
+      "kind": "life",
+      "title": "Visit to Carol",
+      "summary": "Nadia and Owen drive to Dayton on 2026-12-26 to visit Carol Brandt, who gives Nadia a handwritten family recipe book.",
+      "facts": [
+        {
+          "id": "F296",
+          "text": "Nadia Kowalczyk and Owen Brandt visited Carol Brandt in Dayton on 2026-12-26.",
+          "replaces": null
+        },
+        {
+          "id": "F297",
+          "text": "Carol Brandt gave Nadia Kowalczyk a handwritten family recipe book.",
+          "replaces": null
+        }
+      ]
+    },
+    {
+      "id": "V120",
+      "date": "2026-12-31",
+      "kind": "life",
+      "title": "Year in review",
+      "summary": "On 2026-12-31 Nadia counts 33 books read in 2026, notes she made 41 pieces of pottery this year, and sets a 2027 goal of saving $10,000 for the wedding.",
+      "facts": [
+        {
+          "id": "F298",
+          "text": "Nadia Kowalczyk read 33 books in 2026.",
+          "replaces": null
+        },
+        {
+          "id": "F299",
+          "text": "Nadia Kowalczyk made 41 pieces of pottery in 2026.",
+          "replaces": null
+        },
+        {
+          "id": "F300",
+          "text": "Nadia Kowalczyk's savings goal for 2027 is $10,000 for the wedding.",
+          "replaces": null
+        }
+      ]
+    }
+  ]
+}

@@ -62,20 +62,29 @@ private struct TintedOnPhone: ViewModifier {
 
 }
 
+struct BareToolbarItem<Content: View>: ToolbarContent {
+
+    let placement: ToolbarItemPlacement
+    @ViewBuilder let content: () -> Content
+
+    var body: some ToolbarContent {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            ToolbarItem(placement: placement, content: content)
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: placement, content: content)
+        }
+    }
+
+}
+
 struct DoneToolbar: ToolbarContent {
 
     let action: () -> Void
 
     var body: some ToolbarContent {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            ToolbarItem(placement: .confirmationAction) {
-                DoneButton(action: action)
-            }
-            .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .confirmationAction) {
-                DoneButton(action: action)
-            }
+        BareToolbarItem(placement: .confirmationAction) {
+            DoneButton(action: action)
         }
     }
 
@@ -86,15 +95,8 @@ struct CloseToolbar: ToolbarContent {
     let action: () -> Void
 
     var body: some ToolbarContent {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            ToolbarItem(placement: .primaryAction) {
-                CloseButton(action: action)
-            }
-            .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .primaryAction) {
-                CloseButton(action: action)
-            }
+        BareToolbarItem(placement: .primaryAction) {
+            CloseButton(action: action)
         }
     }
 

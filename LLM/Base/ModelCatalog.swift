@@ -97,6 +97,11 @@ public enum ModelCatalog {
             revision: "21409272353b247877f295e5f0ae8c114a168a41",
             bytes: 17_651_384_320,
             files: ["Inkling-2-Mini-UD-Q4_K_M-MTP.ggxf"]),
+        "Qwen4-35B-A3B": Source(
+            repo: "leok7v/Qwen4-35B-A3B",
+            revision: "363991a8b711763822bee6468353eb746fa2749c",
+            bytes: 36_514_889_728,
+            files: ["Qwen4-35B-A3B-UD-Q4_K_M-ALL.ggxf"]),
         "gemma-4-E2B": Source(
             repo: "leok7v/gemma-4-e2b-it-qat",
             revision: "a98d8daed9141ec98f68f54fafa7a08efa8ca580",
@@ -110,8 +115,8 @@ public enum ModelCatalog {
         "gemma-4-12B": Source(
             repo: "leok7v/gemma-4-12b-it-qat",
             revision: "5e2780b22b34c107f97f7437042b893f41549067",
-            bytes: 6_822_641_664,
-            files: ["gemma-4-12b-it-qat.ggxf"]),
+            bytes: 7_060_897_792,
+            files: ["gemma-4-12b-it-qat-mtp.ggxf"]),
         "gemma-4-E2B-MTP": Source(
             repo: "leok7v/gemma-4-e2b-it-qat",
             revision: "9572f8df2aa70e2ca5a10faa680bfe1e52563328",
@@ -147,40 +152,17 @@ public enum ModelCatalog {
         "Inkling-2-Mini": [Earlier(
             revision: "8078d149286eec7193795413b9e0643da6d11fa1",
             file: "Inkling-2-Mini-UD-Q4_K_M.gguf")],
+        "gemma-4-12B": [Earlier(
+            revision: "5e2780b22b34c107f97f7437042b893f41549067",
+            file: "gemma-4-12b-it-qat.ggxf")],
     ]
 
     public static func source(_ name: String) -> Source? {
         sources[name]
     }
 
-    public static let ggufFiles: [String: String] = [
-        "Qwen3.5-2B": "Qwen3.5-2B-IQ4_NL.ggxf",
-        "Qwen3.5-4B": "Qwen3.5-4B-UD-Q4_K_XL.ggxf",
-        "Qwen3.5-9B": "Qwen3.5-9B-UD-Q4_K_XL.ggxf",
-        "Qwen3.8-27B-IQ1_S": "Qwen3.8-27B-IQ1_S.ggxf",
-        "Qwen3.8-27B-IQ2_XXS": "Qwen3.8-27B-IQ2_XXS.ggxf",
-        "Qwen3.8-27B-IQ3_XXS": "Qwen3.8-27B-IQ3_XXS.ggxf",
-        "Qwen3.8-27B-IQ4_XS": "Qwen3.8-27B-IQ4_XS.ggxf",
-        "Qwen3.8-27B-Q4_K_S": "Qwen3.8-27B-Q4_K_S.ggxf",
-        "Ternary-Bonsai-27B": "Ternary-Bonsai-27B-Q2_0.ggxf",
-        "Ternary-Bonsai-1.7B": "Ternary-Bonsai-1.7B-Q2_0.ggxf",
-        "Ternary-Bonsai-2-2B": "Ternary-Bonsai-2-2B-PTQ1_0.ggxf",
-        "Ternary-Bonsai-2-4B": "Ternary-Bonsai-2-4B-PTQ1_0-MTP.ggxf",
-        "Ternary-Bonsai-2-9B": "Ternary-Bonsai-2-9B-PTQ1_0-MTP.ggxf",
-        "Ternary-Bonsai-2-27B": "Ternary-Bonsai-2-27B-Q2_0.ggxf",
-        "Ternary-Bonsai-2.5-27B": "Ternary-Bonsai-2.5-27B-PTQ1_0-MTP.ggxf",
-        "Inkling-2-Mini": "Inkling-2-Mini-UD-Q4_K_M-MTP.ggxf",
-        "gemma-4-E2B": "gemma-4-e2b-it-qat.ggxf",
-        "gemma-4-E4B": "gemma-4-e4b-it-qat.ggxf",
-        "gemma-4-12B": "gemma-4-12b-it-qat.ggxf",
-        "gemma-4-E2B-MTP": "gemma-4-e2b-it-qat-mtp.ggxf",
-        "gemma-4-E4B-MTP": "gemma-4-e4b-it-qat-mtp.ggxf",
-        "gemma-4-12B-MTP": "gemma-4-12b-it-qat-mtp.ggxf",
-    ]
-
-    public static func isGguf(_ name: String) -> Bool {
-        ggufFiles[name] != nil
-    }
+    public static let ggufFiles: [String: String] =
+        sources.compactMapValues { src in src.files?.first }
 
     public static func ggufPath(_ name: String, in dest: URL) -> String? {
         var result: String? = nil
@@ -188,8 +170,12 @@ public enum ModelCatalog {
             let old = earlier[name]?.first { e in
                 e.revision == set.lastPathComponent
             }
+            let new = set.appendingPathComponent(pinned).path
+            let landed = set.lastPathComponent == source(name)?.revision
+                && FileManager.default.fileExists(atPath: new)
             dropStale(name, in: dest)
-            result = set.appendingPathComponent(old?.file ?? pinned).path
+            result = landed ? new
+                : set.appendingPathComponent(old?.file ?? pinned).path
         }
         return result
     }

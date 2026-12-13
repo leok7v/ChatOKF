@@ -1,7 +1,5 @@
 import Foundation
 
-public typealias QwenBackend = EngineBackend<QwenEngine, Tokenizer>
-
 public struct QwenChat {
     public let engine: QwenEngine
     public let tokenizer: Tokenizer
@@ -29,7 +27,7 @@ public struct QwenChat {
                                                   path: ggufPath)
     }
 
-    public func backend() -> QwenBackend {
-        QwenBackend(engine: engine, tokenizer: tokenizer)
+    public func backend() -> Lane {
+        Lane(engine: engine, tokenizer: tokenizer)
     }
 }

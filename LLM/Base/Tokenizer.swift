@@ -38,8 +38,6 @@ public struct Tokenizer: Sendable {
         }
 
         let b2u = Tokenizer.bytesToUnicode()
-        var u2b = [Character: UInt8](minimumCapacity: 256)
-        for (b, c) in b2u { u2b[c] = b }
 
         var special: [(String, Int32)] = []
         for t in root["added_tokens"] as! [[String: Any]] {
@@ -51,19 +49,7 @@ public struct Tokenizer: Sendable {
         special.sort { $0.0.count > $1.0.count }
 
         let specialSet = Set(special.map { $0.0 })
-        var i2b = [Int32: [UInt8]](minimumCapacity: 250_000)
-        for (piece, id) in v {
-            if specialSet.contains(piece) {
-                i2b[id] = Array(piece.utf8)
-            } else {
-                var bytes: [UInt8] = []
-                bytes.reserveCapacity(piece.count)
-                for ch in piece where u2b[ch] != nil {
-                    bytes.append(u2b[ch]!)
-                }
-                i2b[id] = bytes
-            }
-        }
+        let i2b = Tokenizer.tokenBytes(v, specialSet, b2u)
 
         let pre = root["pre_tokenizer"] as! [String: Any]
         let seq = pre["pretokenizers"] as! [[String: Any]]
@@ -133,8 +119,6 @@ public struct Tokenizer: Sendable {
         for (i, piece) in tokens.enumerated() { v[piece] = Int32(i) }
 
         let b2u = Tokenizer.bytesToUnicode()
-        var u2b = [Character: UInt8](minimumCapacity: 256)
-        for (b, c) in b2u { u2b[c] = b }
 
         var special: [(String, Int32)] = []
         var specialSet = Set<String>()
@@ -144,17 +128,7 @@ public struct Tokenizer: Sendable {
         }
         special.sort { $0.0.count > $1.0.count }
 
-        var i2b = [Int32: [UInt8]](minimumCapacity: tokens.count)
-        for (piece, id) in v {
-            if specialSet.contains(piece) {
-                i2b[id] = Array(piece.utf8)
-            } else {
-                var bytes: [UInt8] = []
-                bytes.reserveCapacity(piece.count)
-                for ch in piece where u2b[ch] != nil { bytes.append(u2b[ch]!) }
-                i2b[id] = bytes
-            }
-        }
+        let i2b = Tokenizer.tokenBytes(v, specialSet, b2u)
 
         self.vocab = v
         self.idToBytes = i2b
@@ -197,6 +171,28 @@ public struct Tokenizer: Sendable {
             map[UInt8(b)] = Character(UnicodeScalar(c)!)
         }
         return map
+    }
+
+    private static func tokenBytes(_ vocab: [String: Int32],
+                                   _ specials: Set<String>,
+                                   _ b2u: [UInt8: Character])
+        -> [Int32: [UInt8]] {
+        var u2b = [Character: UInt8](minimumCapacity: 256)
+        for (b, c) in b2u { u2b[c] = b }
+        var i2b = [Int32: [UInt8]](minimumCapacity: vocab.count)
+        for (piece, id) in vocab {
+            if specials.contains(piece) {
+                i2b[id] = Array(piece.utf8)
+            } else {
+                var bytes: [UInt8] = []
+                bytes.reserveCapacity(piece.count)
+                for ch in piece where u2b[ch] != nil {
+                    bytes.append(u2b[ch]!)
+                }
+                i2b[id] = bytes
+            }
+        }
+        return i2b
     }
 
     public func encode(_ text: String,

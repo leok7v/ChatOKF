@@ -1,0 +1,1 @@
+Brug Eulers formel e^(ix) = cos(x) + i*sin(x) og din lommeregner til at udforske: e^i (én radian rundt på enhedscirklen), Eulers identitet e^(i*pi) + 1 = 0, i^i, sqrt(i) og ln(-1). Beregn hver af dem, og forklar kort, hvad de betyder geometrisk.

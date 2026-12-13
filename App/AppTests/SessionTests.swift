@@ -4,20 +4,27 @@ import XCTest
 @testable import Chat
 import LLM
 
-private final class MockBackend: AgentBackend, @unchecked Sendable {
-    let eos: Int32 = -1
+private final class MockBackend: Loom, Tokenizing, @unchecked Sendable {
+    let eosId: Int32 = -1
+    var eosIds: Set<Int32> { [eosId] }
+    var bosToken: String { "" }
+    var vocabCount: Int { 256 }
+    var sampler: Sampler?
     private let scripts: [[Int32]]
     private let bytesOf: [Int32: [UInt8]]
     private var round = -1
     private var cursor = 0
-    private var pos = 0
+    private(set) var pos = 0
     private var savedMark = 0
+    private var serial = 0
+    private var markSerial = -1
+    private(set) var refusal: EngineError?
     var stopNextExtend = false
     var pauseOnExtend = false
     var pauseOnDecode = false
     private let lock = NSLock()
     private var paused = false
-    private var gate: CheckedContinuation<Void, Never>?
+    private let gate = DispatchSemaphore(value: 0)
     private var stopped = false
 
     var isPaused: Bool {
@@ -26,14 +33,11 @@ private final class MockBackend: AgentBackend, @unchecked Sendable {
         return paused
     }
 
-    private func pause() async {
-        await withCheckedContinuation {
-            (k: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            gate = k
-            paused = true
-            lock.unlock()
-        }
+    private func pause() {
+        lock.lock()
+        paused = true
+        lock.unlock()
+        gate.wait()
     }
 
     init(scripts: [[Int32]], vocab: [Int32: [UInt8]]) {
@@ -41,28 +45,24 @@ private final class MockBackend: AgentBackend, @unchecked Sendable {
         self.bytesOf = vocab
     }
 
-    func encode(_ text: String) -> [Int32] {
+    func encode(_ text: String, addSpecial: Bool) -> [Int32] {
         text.utf8.map { byte in Int32(byte) }
     }
 
-    func tokenBytes(_ id: Int32) -> [UInt8] { bytesOf[id] ?? [] }
-
-    func text(_ ids: [Int32]) -> String {
-        var b: [UInt8] = []
-        for id in ids { b.append(contentsOf: bytesOf[id] ?? []) }
-        return String(decoding: b, as: UTF8.self)
+    func decodeBytes(_ ids: [Int32]) -> [UInt8] {
+        ids.flatMap { id in bytesOf[id] ?? [] }
     }
 
-    var position: Int { get async { pos } }
+    func decode(_ ids: [Int32]) -> String {
+        String(decoding: decodeBytes(ids), as: UTF8.self)
+    }
 
-    func reset() async {
+    func reset() {
         round += 1
         cursor = 1
         pos = 0
         stopped = false
     }
-
-    func useSampler(_ s: Sampler?) async {}
 
     func requestStop() { stopped = true }
     func shouldStop() -> Bool { stopped }
@@ -71,59 +71,89 @@ private final class MockBackend: AgentBackend, @unchecked Sendable {
         round >= 0 && round < scripts.count ? scripts[round] : []
     }
 
-    func extend(_ ids: [Int32]) async throws -> Int32 {
+    func extend(_ ids: [Int32]) -> Int32 {
+        var out = eosId
+        refusal = nil
         stopped = false
         if pauseOnExtend {
             pauseOnExtend = false
-            await pause()
+            pause()
         }
-        if stopNextExtend {
+        if stopNextExtend || stopped {
             stopNextExtend = false
-            throw EngineError.stopped
+            refusal = .stopped
+        } else {
+            pos += ids.count
+            let s = script()
+            out = s.isEmpty ? eosId : s[0]
         }
-        if stopped {
-            throw EngineError.stopped
-        }
-        pos += ids.count
-        let s = script()
-        return s.isEmpty ? eos : s[0]
-    }
-
-    func mark() async throws { savedMark = pos }
-
-    func rewind() async throws {
-        round += 1
-        cursor = 1
-        pos = savedMark
+        return out
     }
 
     func release() {
         lock.lock()
-        let waiting = gate
-        gate = nil
+        let waiting = paused
         paused = false
         lock.unlock()
-        waiting?.resume()
+        if waiting { gate.signal() }
     }
 
-    func decode(_ token: Int32) async throws -> Int32 {
+    func decode(_ token: Int32) -> Int32 {
+        refusal = nil
         if pauseOnDecode {
             pauseOnDecode = false
-            await pause()
+            pause()
         }
         let s = script()
-        let out = cursor < s.count ? s[cursor] : eos
+        let out = cursor < s.count ? s[cursor] : eosId
         cursor += 1
         pos += 1
         return out
     }
 
-    struct State: BackendState { let pos: Int; let mark: Int }
-    func saveState() async throws -> any BackendState {
-        State(pos: pos, mark: savedMark)
+    func attach(_ dir: URL) throws {}
+
+    func export(_ dir: URL) throws {
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
     }
-    func loadState(_ state: any BackendState) async throws {
-        if let s = state as? State { pos = s.pos; savedMark = s.mark }
+
+    struct Bookmark: Sendable {
+        let serial: Int
+        let pos: Int
+        let mark: Int
+        let saved: Int
+    }
+
+    func bookmark() -> Bookmark {
+        serial += 1
+        return Bookmark(serial: serial, pos: pos, mark: markSerial,
+                        saved: savedMark)
+    }
+
+    func retain(from position: Int) {
+        markSerial = serial
+        savedMark = pos
+    }
+
+    func restore(_ b: Bookmark) {
+        if b.serial == markSerial {
+            round += 1
+            cursor = 1
+            pos = savedMark
+        } else {
+            pos = b.pos
+            markSerial = b.mark
+            savedMark = b.saved
+        }
+    }
+
+    private var slots = Slots<Bookmark>()
+
+    func mark() -> Int { slots.put(bookmark()) }
+
+    func back(_ slot: Int) {
+        if let b = slots.get(slot) { restore(b) }
     }
 }
 
@@ -143,17 +173,21 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
     func execute(_ name: String, _ args: [ToolArg]) async -> String { reply }
 }
 
-@MainActor final class SessionDriverTests: XCTestCase {
-
-    private let template = "{%- if messages[0].role == 'system' -%}"
+func systemFirstTemplate(gen: String = "") -> String {
+    "{%- if messages[0].role == 'system' -%}"
         + "<|im_start|>system\n{{ messages[0].content }}<|im_end|>\n"
         + "{%- endif -%}"
         + "{%- for m in messages -%}"
         + "{%- if m.role != 'system' -%}"
         + "<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
         + "{%- endif -%}{%- endfor -%}"
-        + "{%- if add_generation_prompt -%}<|im_start|>assistant\n"
+        + "{%- if add_generation_prompt -%}<|im_start|>assistant\n" + gen
         + "{%- endif -%}"
+}
+
+@MainActor final class SessionDriverTests: XCTestCase {
+
+    private let template = systemFirstTemplate()
 
     private func vocab(_ pairs: [(Int32, String)]) -> [Int32: [UInt8]] {
         var out: [Int32: [UInt8]] = [:]
@@ -164,7 +198,8 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
     private func driven(_ backend: MockBackend, runner: (any ToolRunner)? = nil)
         -> Session {
         let session = Session(modelName: "test", systemPrompt: "You are a bot.")
-        session.installBackend(backend, template: template, vocabSize: 256,
+        session.installBackend(Lane(engine: backend, tokenizer: backend),
+                               template: template, vocabSize: 256,
                                presets: .greedy)
         session.toolRunnerOverride = runner
         let config = Session.SessionConfig(
@@ -185,6 +220,23 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
         var outcome: ChatSession.TurnOutcome? = nil
         if case .finished(let found, _) = events.last { outcome = found }
         return outcome
+    }
+
+    private func stoppedAtThePause(_ session: Session,
+                                   _ backend: MockBackend) async throws
+        -> [TurnEvent] {
+        let sent = try XCTUnwrap(session.sendText(
+            prompt: "count", display: "count", docs: [],
+            thinkTokenCap: 200, thinkingActive: false))
+        var collected: [TurnEvent] = []
+        let consumer = Task { @MainActor in
+            for await event in sent.events { collected.append(event) }
+        }
+        while !backend.isPaused { await Task.yield() }
+        session.stop()
+        backend.release()
+        await consumer.value
+        return collected
     }
 
     // A plain turn: the driver's sendText streams the model's answer as
@@ -282,17 +334,7 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
         let backend = MockBackend(scripts: [[1]], vocab: vocab([(1, "x")]))
         backend.pauseOnExtend = true
         let session = driven(backend)
-        let sent = try XCTUnwrap(session.sendText(
-            prompt: "count", display: "count", docs: [],
-            thinkTokenCap: 200, thinkingActive: false))
-        var collected: [TurnEvent] = []
-        let consumer = Task { @MainActor in
-            for await event in sent.events { collected.append(event) }
-        }
-        while !backend.isPaused { await Task.yield() }
-        session.stop()
-        backend.release()
-        await consumer.value
+        let collected = try await stoppedAtThePause(session, backend)
         let answered = collected.contains { event in
             if case .answer = event { return true }
             return false
@@ -310,17 +352,7 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
             scripts: [[1, 2]], vocab: vocab([(1, "hello "), (2, "there")]))
         backend.pauseOnDecode = true
         let session = driven(backend)
-        let sent = try XCTUnwrap(session.sendText(
-            prompt: "count", display: "count", docs: [],
-            thinkTokenCap: 200, thinkingActive: false))
-        var collected: [TurnEvent] = []
-        let consumer = Task { @MainActor in
-            for await event in sent.events { collected.append(event) }
-        }
-        while !backend.isPaused { await Task.yield() }
-        session.stop()
-        backend.release()
-        await consumer.value
+        let collected = try await stoppedAtThePause(session, backend)
         let answer = collected.compactMap { event -> String? in
             if case .answer(let piece) = event { return piece }
             return nil
@@ -340,7 +372,8 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
     func testVoiceRulesRideTheSystemTextWithTheToolsOn() {
         let backend = MockBackend(scripts: [], vocab: [:])
         let session = Session(modelName: "test", systemPrompt: "You are a bot.")
-        session.installBackend(backend, template: template, vocabSize: 256,
+        session.installBackend(Lane(engine: backend, tokenizer: backend),
+                               template: template, vocabSize: 256,
                                presets: .greedy)
         session.toolRunnerOverride = TestRunner(reply: "4")
         let plain = Session.SessionConfig(
@@ -400,15 +433,7 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
 
 @MainActor final class ReplayTests: XCTestCase {
 
-    private let template = "{%- if messages[0].role == 'system' -%}"
-        + "<|im_start|>system\n{{ messages[0].content }}<|im_end|>\n"
-        + "{%- endif -%}"
-        + "{%- for m in messages -%}"
-        + "{%- if m.role != 'system' -%}"
-        + "<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
-        + "{%- endif -%}{%- endfor -%}"
-        + "{%- if add_generation_prompt -%}<|im_start|>assistant\n"
-        + "{%- endif -%}"
+    private let template = systemFirstTemplate()
 
     private let config = Session.SessionConfig(
         thinking: false, reasoningEffortRaw: "medium",
@@ -417,7 +442,8 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
     private func driver() -> Session {
         let backend = MockBackend(scripts: [], vocab: [:])
         let session = Session(modelName: "test", systemPrompt: "You are a bot.")
-        session.installBackend(backend, template: template, vocabSize: 256,
+        session.installBackend(Lane(engine: backend, tokenizer: backend),
+                               template: template, vocabSize: 256,
                                presets: .greedy)
         return session
     }
@@ -511,7 +537,8 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
     func testACancelledReplayStopsInsteadOfLayingOn() async throws {
         let backend = MockBackend(scripts: [], vocab: [:])
         let session = Session(modelName: "test", systemPrompt: "You are a bot.")
-        session.installBackend(backend, template: template, vocabSize: 256,
+        session.installBackend(Lane(engine: backend, tokenizer: backend),
+                               template: template, vocabSize: 256,
                                presets: .greedy)
         let turns = (1 ... 3).map { i in
             PlannedTurn(prompt: "ask \(i)", answer: "answer \(i)",
@@ -554,21 +581,60 @@ private final class TestRunner: ToolRunner, @unchecked Sendable {
 
 }
 
-private final class LaneBackend: AgentBackend, @unchecked Sendable {
-    let eos: Int32 = -1
+struct ByteMarks {
+    struct Bookmark: Sendable {
+        let serial: Int
+        let pos: Int
+        let marked: Int
+        let mark: Int
+    }
+
+    var at = 0
+    private var marked = 0
+    private var serial = 0
+    private var markSerial = -1
+
+    mutating func bookmark() -> Bookmark {
+        serial += 1
+        return Bookmark(serial: serial, pos: at, marked: marked,
+                        mark: markSerial)
+    }
+
+    mutating func retain() {
+        marked = at
+        markSerial = serial
+    }
+
+    mutating func restore(_ b: Bookmark) {
+        if b.serial == markSerial {
+            at = marked
+        } else {
+            at = b.pos
+            marked = b.marked
+            markSerial = b.mark
+        }
+    }
+}
+
+private final class LaneBackend: Loom, Tokenizing, @unchecked Sendable {
+    let eosId: Int32 = -1
+    var eosIds: Set<Int32> { [eosId] }
+    var bosToken: String { "" }
+    var vocabCount: Int { 256 }
+    var sampler: Sampler?
     private let lock = NSLock()
     private var inside = 0
     private var overlaps = 0
-    private var pos = 0
-    private var marked = 0
+    private var marks = ByteMarks()
     private var fed: [UInt8] = []
     private var holding = false
-    private var held: CheckedContinuation<Void, Never>?
+    private var held = false
+    private let gate = DispatchSemaphore(value: 0)
     private var heard: (@Sendable (String) -> Void)?
 
     var crossed: Int { lock.withLock { overlaps } }
 
-    var isHeld: Bool { lock.withLock { held != nil } }
+    var isHeld: Bool { lock.withLock { held } }
 
     func holdNextExtend() { lock.withLock { holding = true } }
 
@@ -577,27 +643,22 @@ private final class LaneBackend: AgentBackend, @unchecked Sendable {
     }
 
     func release() {
-        let waiting = lock.withLock {
-            () -> CheckedContinuation<Void, Never>? in
-            let k = held
-            held = nil
-            return k
+        let waiting = lock.withLock { () -> Bool in
+            let w = held
+            held = false
+            return w
         }
-        waiting?.resume()
+        if waiting { gate.signal() }
     }
 
-    private func hold() async {
+    private func hold() {
         let wanted = lock.withLock { () -> Bool in
             let w = holding
             holding = false
+            held = w
             return w
         }
-        if wanted {
-            await withCheckedContinuation {
-                (k: CheckedContinuation<Void, Never>) in
-                lock.withLock { held = k }
-            }
-        }
+        if wanted { gate.wait() }
     }
 
     var fedText: String {
@@ -606,98 +667,80 @@ private final class LaneBackend: AgentBackend, @unchecked Sendable {
 
     func forget() { lock.withLock { fed = [] } }
 
-    private func guarded<T>(_ body: () throws -> T) async rethrows -> T {
+    private func guarded<T>(_ body: () throws -> T) rethrows -> T {
         lock.withLock {
             inside += 1
             if inside > 1 { overlaps += 1 }
         }
-        for _ in 0 ..< 3 { await Task.yield() }
+        usleep(200)
         defer { lock.withLock { inside -= 1 } }
         return try body()
     }
 
-    func encode(_ text: String) -> [Int32] {
+    func encode(_ text: String, addSpecial: Bool) -> [Int32] {
         text.utf8.map { byte in Int32(byte) }
     }
 
-    func tokenBytes(_ id: Int32) -> [UInt8] {
-        id >= 0 && id < 256 ? [UInt8(id)] : []
+    func decodeBytes(_ ids: [Int32]) -> [UInt8] {
+        ids.flatMap { id in id >= 0 && id < 256 ? [UInt8(id)] : [] }
     }
 
-    func text(_ ids: [Int32]) -> String {
-        String(decoding: ids.flatMap { id in tokenBytes(id) }, as: UTF8.self)
+    func decode(_ ids: [Int32]) -> String {
+        String(decoding: decodeBytes(ids), as: UTF8.self)
     }
 
-    var position: Int {
-        get async { await guarded { lock.withLock { pos } } }
+    var pos: Int { guarded { lock.withLock { marks.at } } }
+
+    func reset() {
+        guarded { lock.withLock { marks.at = 0 } }
     }
 
-    func reset() async {
-        await guarded { lock.withLock { pos = 0 } }
-    }
-
-    func useSampler(_ s: Sampler?) async {}
-
-    func extend(_ ids: [Int32]) async throws -> Int32 {
-        await hold()
-        await guarded {
+    func extend(_ ids: [Int32]) -> Int32 {
+        hold()
+        guarded {
             lock.withLock {
-                pos += ids.count
+                marks.at += ids.count
                 fed += ids.map { id in UInt8(truncatingIfNeeded: id) }
             }
         }
         let hook = lock.withLock { heard }
-        hook?(text(ids))
-        return eos
+        hook?(decode(ids))
+        return eosId
     }
 
-    func decode(_ token: Int32) async throws -> Int32 {
-        await guarded { lock.withLock { pos += 1 } }
-        return eos
+    func decode(_ token: Int32) -> Int32 {
+        guarded { lock.withLock { marks.at += 1 } }
+        return eosId
     }
 
-    func mark() async throws {
-        await guarded { lock.withLock { marked = pos } }
+    func bookmark() -> ByteMarks.Bookmark {
+        guarded { lock.withLock { marks.bookmark() } }
     }
 
-    func rewind() async throws {
-        await guarded { lock.withLock { pos = marked } }
+    func retain(from position: Int) {
+        guarded { lock.withLock { marks.retain() } }
     }
 
-    struct State: BackendState { let pos: Int; let mark: Int }
-
-    func saveState() async throws -> any BackendState {
-        await guarded { lock.withLock { State(pos: pos, mark: marked) } }
+    func restore(_ b: ByteMarks.Bookmark) {
+        guarded { lock.withLock { marks.restore(b) } }
     }
 
-    func loadState(_ state: any BackendState) async throws {
-        await guarded {
-            if let s = state as? State {
-                lock.withLock {
-                    pos = s.pos
-                    marked = s.mark
-                }
-            }
-        }
+    private var slots = Slots<ByteMarks.Bookmark>()
+
+    func mark() -> Int {
+        let b = bookmark()
+        return lock.withLock { slots.put(b) }
     }
 
-    func attach(_ dir: URL) async throws {
-        try await guarded { throw EngineError.missingModel("lane") }
+    func back(_ slot: Int) {
+        if let b = lock.withLock({ slots.get(slot) }) { restore(b) }
     }
 
-    func detach() async { await guarded {} }
-
-    func park(to dir: URL, meta: Data) async throws { await guarded {} }
-
-    func resume(from dir: URL) async throws -> Data {
-        try await guarded { throw EngineError.missingModel("lane") }
+    func attach(_ dir: URL) throws {
+        try guarded { throw EngineError.missingModel("lane") }
     }
 
-    func prime(from cooked: URL, into live: URL) async throws -> Data {
-        try await guarded { throw EngineError.missingModel("lane") }
-    }
-
-    func precook(to cooked: URL, meta: Data) async throws { await guarded {} }
+    func detach() { guarded {} }
 }
 
 private struct SplitMix {
@@ -716,16 +759,8 @@ private struct SplitMix {
 
 @MainActor final class SessionLaneTests: XCTestCase {
 
-    private let template = "{%- if messages[0].role == 'system' -%}"
-        + "<|im_start|>system\n{{ messages[0].content }}<|im_end|>\n"
-        + "{%- endif -%}"
-        + "{%- for m in messages -%}"
-        + "{%- if m.role != 'system' -%}"
-        + "<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
-        + "{%- endif -%}{%- endfor -%}"
-        + "{%- if add_generation_prompt -%}<|im_start|>assistant\n"
-        + "{%- if enable_thinking -%}[T]{%- endif -%}"
-        + "{%- endif -%}"
+    private let template = systemFirstTemplate(
+        gen: "{%- if enable_thinking -%}[T]{%- endif -%}")
 
     private func config(_ thinking: Bool) -> Session.SessionConfig {
         Session.SessionConfig(thinking: thinking, reasoningEffortRaw: "medium",
@@ -781,7 +816,8 @@ private struct SplitMix {
         let backend = LaneBackend()
         let session = Session(modelName: "lane-test",
                               systemPrompt: "You are a bot.")
-        session.installBackend(backend, template: template, vocabSize: 256,
+        session.installBackend(Lane(engine: backend, tokenizer: backend),
+                               template: template, vocabSize: 256,
                                presets: .greedy)
         session.makeSession(config(false)) { _ in }
         session.primeSession()
@@ -813,7 +849,8 @@ private struct SplitMix {
         let backend = LaneBackend()
         let session = Session(modelName: "lane-test",
                               systemPrompt: "You are a bot.")
-        session.installBackend(backend, template: template, vocabSize: 256,
+        session.installBackend(Lane(engine: backend, tokenizer: backend),
+                               template: template, vocabSize: 256,
                                presets: .greedy)
         session.makeSession(config(false)) { _ in }
         let chat = try XCTUnwrap(session.session)

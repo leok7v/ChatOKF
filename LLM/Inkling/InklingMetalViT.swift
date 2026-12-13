@@ -194,7 +194,7 @@ public final class InklingMetalViT {
         try GPUGate.shared.layers(
             "inkling vit", what: "the vision tower", count: k,
             state: bX, floats: n * cfg.embd, stop: stop) { il in
-            encoded { f in block(f, blocks[il], n, t) }
+            GPUGate.encoded(ctx) { f in block(f, blocks[il], n, t) }
         }
         return t
     }
@@ -212,18 +212,9 @@ public final class InklingMetalViT {
         }
     }
 
-    private func encoded(_ body: (MetalEnc) -> Void) -> MTLCommandBuffer {
-        let cb = ctx.queue.makeCommandBuffer()!
-        let enc = cb.makeComputeCommandEncoder()!
-        body(MetalEnc(ctx: ctx, e: enc))
-        enc.endEncoding()
-        return cb
-    }
-
     private func pass(_ body: (MetalEnc) -> Void) throws {
-        if !GPUGate.shared.run("inkling vit", { encoded(body) }) {
-            throw GPUFault(description: "the vision tower did not run")
-        }
+        try GPUGate.shared.pass("inkling vit", what: "the vision tower", ctx,
+                                body)
     }
 
     private func embed(_ f: MetalEnc, _ t: Tables) {

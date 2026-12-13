@@ -84,7 +84,7 @@ public final class SpeechGate: @unchecked Sendable {
     }
 
     private func step(_ frame: [Float]) -> Utterance? {
-        let e = energy(frame)
+        let e = SpeechGate.energy(frame)
         let bar = threshold()
         recent = bar > 0 ? e / bar : 0
         if e > loudestFrame { loudestFrame = e }
@@ -115,7 +115,7 @@ public final class SpeechGate: @unchecked Sendable {
                 out = close(hard: false)
             }
         } else {
-            note(energy(frame))
+            note(SpeechGate.energy(frame))
             preRollRing.append(contentsOf: frame)
             let cap = Int(rate * SpeechGate.preRoll)
             if preRollRing.count > cap {
@@ -167,7 +167,7 @@ public final class SpeechGate: @unchecked Sendable {
             ? mainLevel() * SpeechGate.underMain : 0
     }
 
-    private func energy(_ frame: [Float]) -> Float {
+    static func energy(_ frame: [Float]) -> Float {
         var lifted = frame
         for i in stride(from: frame.count - 1, to: 0, by: -1) {
             lifted[i] = frame[i] - 0.97 * frame[i - 1]

@@ -1,0 +1,1 @@
+Hoiukontol on alguses 1000 dollarit ja sellele lisandub igal aastal 5% intressi, nii et iga aastaga korrutub saldo 1,05-ga. Arvuta kalkulaatoriga, milline on saldo 22 aasta pärast.

@@ -365,15 +365,8 @@ public final class Gemma4Audio {
     }
 
     func project(_ tower: [Float], _ n: Int) -> [Float] {
-        let d = cfg.outDim
-        let w = gguf.tensor("mm.audio.weight")
-        let outDim = w.dims[1]
-        var h = tower
-        GK.rmsnormRowsNoWeight(&h, d: d, rows: n, eps: cfg.eps)
-        var out = [Float](repeating: 0, count: n * outDim)
-        vDSP_mmul(h, 1, mat("mm.audio.weight", d, outDim), 1, &out, 1,
-                  vDSP_Length(n), vDSP_Length(outDim), vDSP_Length(d))
-        return out
+        GK.projected(gguf.tensor("mm.audio.weight"), tower, n, cfg.outDim,
+                     eps: cfg.eps)
     }
 
     private func mat(_ name: String, _ inDim: Int,
@@ -384,14 +377,7 @@ public final class Gemma4Audio {
     // Every quantized matmul goes through here so no site skips the clamp.
     private func linear(_ name: String, _ x: [Float], _ n: Int,
                         _ inDim: Int, _ outDim: Int) -> [Float] {
-        let s = srq[name] ?? SRQ.none
-        var h = x
-        SRQ.apply(&h, s.input)
-        var out = [Float](repeating: 0, count: n * outDim)
-        vDSP_mmul(h, 1, mat(name, inDim, outDim), 1, &out, 1,
-                  vDSP_Length(n), vDSP_Length(outDim), vDSP_Length(inDim))
-        SRQ.apply(&out, s.output)
-        return out
+        (srq[name] ?? SRQ.none).dense(gguf.tensor(name), x, n, inDim, outDim)
     }
 
     private func rms(_ x: inout [Float], _ d: Int, _ rows: Int,

@@ -195,17 +195,12 @@ struct Sidebar: View {
             : (searching ? ConversationSearch.rank(store.list, store.words,
                                                    asked)
                          : store.list)
-        var out: [SidebarSection] = []
-        if flat {
-            let rows = items.map { convo in chatRow(convo) }
-            if !rows.isEmpty { out = [SidebarSection(id: "", rows: rows)] }
-        } else {
-            out = Sidebar.dated(items).map { group in
+        return sectioned(items, row: { convo in chatRow(convo) }) { list in
+            Sidebar.dated(list).map { group in
                 SidebarSection(id: group.title,
                                rows: group.items.map { c in chatRow(c) })
             }
         }
-        return out
     }
 
     private var memorySections: [SidebarSection] {
@@ -213,15 +208,24 @@ struct Sidebar: View {
             ? model.memoryTrash
             : (searching ? MemorySearch.rank(model.memoryList, asked)
                          : model.memoryList)
-        var out: [SidebarSection] = []
-        if flat {
-            let rows = items.map { note in memoryRow(note) }
-            if !rows.isEmpty { out = [SidebarSection(id: "", rows: rows)] }
-        } else {
-            out = Sidebar.byArea(items).map { group in
+        return sectioned(items, row: { note in memoryRow(note) }) { list in
+            Sidebar.byArea(list).map { group in
                 SidebarSection(id: Sidebar.areaTitle(group.area),
                                rows: group.notes.map { n in memoryRow(n) })
             }
+        }
+    }
+
+    private func sectioned<Item>(_ items: [Item],
+                                 row: (Item) -> SidebarRow,
+                                 grouped: ([Item]) -> [SidebarSection])
+        -> [SidebarSection] {
+        var out: [SidebarSection] = []
+        if flat {
+            let rows = items.map { item in row(item) }
+            if !rows.isEmpty { out = [SidebarSection(id: "", rows: rows)] }
+        } else {
+            out = grouped(items)
         }
         return out
     }
@@ -327,36 +331,30 @@ struct Sidebar: View {
     }
 
     private var emptyTrash: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "trash")
-                .appFont(.largeTitle)
-                .foregroundStyle(.tertiary)
-            Text("Trash is empty")
-                .appFont(.callout)
-                .foregroundStyle(.secondary)
-            Text(tab == .chats ? "Deleted chats are kept for 30 days."
-                               : "Deleted memories are kept for 30 days.")
-                .appFont(.caption)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        placard("trash", title: "Trash is empty",
+                note: tab == .chats ? "Deleted chats are kept for 30 days."
+                                    : "Deleted memories are kept for 30 days.")
     }
 
     private var emptyState: some View {
+        placard(tab == .chats ? "bubble.left.and.bubble.right" : "brain",
+                title: tab == .chats ? "No conversations yet"
+                                     : "Nothing remembered yet",
+                note: tab == .chats
+                    ? "Your chats will appear here."
+                    : "Notes the assistant keeps will appear here.")
+    }
+
+    private func placard(_ symbol: String, title: LocalizedStringKey,
+                         note: LocalizedStringKey) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: tab == .chats
-                  ? "bubble.left.and.bubble.right" : "brain")
+            Image(systemName: symbol)
                 .appFont(.largeTitle)
                 .foregroundStyle(.tertiary)
-            Text(tab == .chats ? "No conversations yet"
-                               : "Nothing remembered yet")
+            Text(title)
                 .appFont(.callout)
                 .foregroundStyle(.secondary)
-            Text(tab == .chats
-                 ? "Your chats will appear here."
-                 : "Notes the assistant keeps will appear here.")
+            Text(note)
                 .appFont(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
@@ -560,15 +558,27 @@ struct Sidebar: View {
     }
 
     @ViewBuilder
+    private func trashedMenu(_ row: SidebarRow) -> some View {
+        Button { putBack(row) } label: {
+            Label("Put Back", systemImage: "arrow.uturn.backward")
+        }
+        Divider()
+        Button(role: .destructive) { requestDelete(row) } label: {
+            Label("Delete Forever", systemImage: "trash")
+        }
+    }
+
+    private func deleteItem(_ row: SidebarRow) -> some View {
+        Button(role: .destructive) { requestDelete(row) } label: {
+            Label("Delete", systemImage: "trash")
+        }
+        .disabled(blocked(row))
+    }
+
+    @ViewBuilder
     private func chatMenu(_ row: SidebarRow) -> some View {
         if showingTrash {
-            Button { putBack(row) } label: {
-                Label("Put Back", systemImage: "arrow.uturn.backward")
-            }
-            Divider()
-            Button(role: .destructive) { requestDelete(row) } label: {
-                Label("Delete Forever", systemImage: "trash")
-            }
+            trashedMenu(row)
         } else {
             if let convo = Sidebar.convo(row.id) {
                 Button { onRename(convo) } label: {
@@ -585,23 +595,14 @@ struct Sidebar: View {
                 }
                 Divider()
             }
-            Button(role: .destructive) { requestDelete(row) } label: {
-                Label("Delete", systemImage: "trash")
-            }
-            .disabled(blocked(row))
+            deleteItem(row)
         }
     }
 
     @ViewBuilder
     private func memoryMenu(_ row: SidebarRow) -> some View {
         if showingTrash {
-            Button { putBack(row) } label: {
-                Label("Put Back", systemImage: "arrow.uturn.backward")
-            }
-            Divider()
-            Button(role: .destructive) { requestDelete(row) } label: {
-                Label("Delete Forever", systemImage: "trash")
-            }
+            trashedMenu(row)
         } else {
             if let source = Sidebar.sourceChat(model, row.id) {
                 Button { onOpen(source) } label: {
@@ -610,10 +611,7 @@ struct Sidebar: View {
                 .disabled(model.busy)
                 Divider()
             }
-            Button(role: .destructive) { requestDelete(row) } label: {
-                Label("Delete", systemImage: "trash")
-            }
-            .disabled(blocked(row))
+            deleteItem(row)
         }
     }
 

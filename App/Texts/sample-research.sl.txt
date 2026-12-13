@@ -1,0 +1,8 @@
+Kot glavni vir uporabi spletno enciklopedijo Wikipedia in razišči temno snov in temno energijo.
+
+Pripravi strogo dejstven, strukturiran povzetek trenutnega stanja znanosti na tem področju, razdeljen na:
+1. Osnovne definicije
+2. Ključne razlike
+3. Trenutni znanstveni dokazi
+
+Piši preprosto in neposredno, brez uvodnih in zaključnih pripomb.

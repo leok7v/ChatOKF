@@ -1,0 +1,1 @@
+Padeiros pesam cada ingrediente como uma porcentagem do peso da farinha. Na minha receita de cookies, a manteiga é 65% da farinha. Tenho 350 gramas de farinha. Use a calculadora para descobrir quantos gramas de manteiga eu preciso.
