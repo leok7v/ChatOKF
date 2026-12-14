@@ -5,6 +5,8 @@ import LLM
     let memories: Memories
     let runner: MemoryToolRunner
     private var recalled: Set<String> = []
+    private var chat = UUID()
+    private var said: [String] = []
     static let pp = 100.0
 
     init(root: String, network: Bool) {
@@ -37,10 +39,15 @@ import LLM
         var block = ""
     }
 
-    func newChat() { recalled = [] }
+    func newChat() {
+        recalled = []
+        said = []
+        chat = UUID()
+    }
 
     func before(_ user: String, pp: Double) async -> Asked {
         var out = Asked(text: user)
+        said.append(user)
         let rate = pp > 0 ? pp : MemoryDrill.pp
         let found = await memories.recall(user, also: [], pp: rate,
                                           excluding: recalled)
@@ -57,15 +64,21 @@ import LLM
         return out
     }
 
-    func after(_ session: ChatSession, said: String,
-               answer: String) async -> [String] {
-        let got = await memories.extract(
-            said: said, exchange: "user: " + said + "\nassistant: " + answer,
-            name: "", source: nil, excluding: recalled) { instruction in
-            await session.extractNotes(instruction)
-        }
-        err(got.line + "\n")
-        return got.kept.map { note in note.id }
+    func after(_ session: ChatSession) async -> [String] {
+        let began = Date()
+        let raw = await session.extractNotes(ConversationNote.instruction)
+        let lines = ConversationNote.parsed(raw)
+        let note = ConversationNote(conversation: chat, title: "",
+                                    asked: said, concludes: true)
+        let kept = await memories.keep(note, lines, title: "",
+                                       recalled: recalled)
+        let id = ConversationNote.id(chat)
+        err(String(format: "[episode] %@ %d line(s), %@ in %.1fs; raw: %@\n",
+                   id, lines.count, kept ? "kept" : "not kept",
+                   Date().timeIntervalSince(began),
+                   String(raw.prefix(240))
+                       .replacingOccurrences(of: "\n", with: " | ")))
+        return kept ? [id] : []
     }
 
     func caption(_ session: ChatSession, picture: String,

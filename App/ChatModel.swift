@@ -1863,11 +1863,6 @@ import UniformTypeIdentifiers
             && messages.count >= 2 && chars > 200
         let remembers = session.memories.active && messages.count >= 2
             && (!scriptedVoice || Memories.folder != ChatModel.ownNotes)
-        let extraction = remembers && !Models.isSimple(modelName)
-            && !ChatModel.sampleTexts.contains(lastSaid)
-            ? Session.Extraction(said: lastSaid, exchange: lastExchange,
-                                 conversation: currentConversationId)
-            : nil
         let conversation = remembers ? conversationNote : nil
         let pictures = remembers && !lastTurnImages.isEmpty
             ? Session.PictureNote(
@@ -1877,12 +1872,11 @@ import UniformTypeIdentifiers
             : nil
         lastTurnImages = []
         let hinted = offersFollowupHint && !scriptedVoice
-        if !readOnly, titled || hinted || extraction != nil
-            || conversation != nil || pictures != nil {
+        if !readOnly, titled || hinted || conversation != nil
+            || pictures != nil {
             session.runMetaTurns(
                 titled: titled, wantsFollowup: hinted,
-                extraction: extraction, conversation: conversation,
-                pictures: pictures,
+                conversation: conversation, pictures: pictures,
                 onTitle: { [weak self] t in
                     self?.generatedTitle = t
                     self?.transcriptDirty = true
@@ -1895,8 +1889,7 @@ import UniformTypeIdentifiers
                         self?.commitCurrent()
                     }
                 },
-                onRemembered: { [weak self] notes in
-                    self?.remembered += notes
+                onNoted: { [weak self] in
                     self?.extractedAt = Date()
                     self?.transcriptDirty = true
                     self?.commitCurrent()
@@ -1919,13 +1912,9 @@ import UniformTypeIdentifiers
             messages.filter { m in m.fromUser && !m.placeholder }
                 .map { m in m.text },
             samples: ChatModel.sampleTexts)
-        let heard = ([AboutYou.shared.line] + messages.flatMap { m in
-            [m.text] + m.toolRounds.compactMap { round in round.result }
-        }).joined(separator: "\n")
         return currentConversationId.flatMap { id in
             asked.isEmpty ? nil : ConversationNote(
                 conversation: id, title: conversationTitle(), asked: asked,
-                exchange: heard,
                 concludes: !Models.isSimple(modelName)
                     && ConversationNote.asked([lastSaid], samples: [])
                         == asked.suffix(1))
@@ -1934,14 +1923,6 @@ import UniformTypeIdentifiers
 
     private var lastSaid: String {
         messages.suffix(2).first { m in m.fromUser }?.text ?? ""
-    }
-
-    private var lastExchange: String {
-        let tail = messages.suffix(2)
-        return tail.map { m in
-            (m.fromUser ? "User: " : "Assistant: ")
-                + String(m.text.prefix(1500))
-        }.joined(separator: "\n\n")
     }
 
     var remembered: [Memories.Remembered] = []

@@ -8,7 +8,7 @@ struct ProbeQuestion: Decodable {
 }
 
 enum RecallProbe {
-    static let kept = 5
+    static let kept = 10
 
     static func day(_ at: Date?) -> String {
         let f = DateFormatter()
@@ -52,6 +52,14 @@ enum RecallProbe {
         return ["id": asked.id, "top": top.map { hit in hit.id },
                 "scores": top.map { hit in Double(hit.score) }]
     }
+
+    static func searched(_ store: Store, _ asked: ProbeQuestion)
+        -> [String: Any] {
+        let hits = store.search([asked.asked], filter: Filter(type: "Note"),
+                                limit: RecallProbe.kept).hits
+        return ["id": asked.id, "top": hits.map { hit in hit.concept.id },
+                "scores": hits.map { hit in Double(hit.relevance) }]
+    }
 }
 
 @MainActor func runRecallProbe(_ args: CommandArgs) {
@@ -65,8 +73,10 @@ enum RecallProbe {
         store.load()
         let notes = store.concepts.filter { note in note.type == "Note" }
         let t0 = Date()
+        let app = args.value("--probe-search") == "app"
         for question in asked {
-            let row = RecallProbe.ranked(store, notes, question)
+            let row = app ? RecallProbe.searched(store, question)
+                : RecallProbe.ranked(store, notes, question)
             if let data = try? JSONSerialization.data(withJSONObject: row) {
                 rows += String(decoding: data, as: UTF8.self) + "\n"
             }

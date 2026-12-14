@@ -31,21 +31,24 @@ func scriptChats(_ path: String) -> [[ScriptLine]] {
 }
 
 @MainActor func laid(_ session: ChatSession, _ line: ScriptLine,
-                     _ answer: String, _ index: Int) async -> [String] {
-    var kept: [String] = []
+                     _ answer: String, _ index: Int) async {
     let turn = ChatSession.ReplayTurn(
         prompt: dated(line.prompt, index), answer: answer, parts: [],
         spans: [], labelled: false)
     do {
         _ = try await session.replay([turn])
-        if let drill = memoryDrill {
-            kept = await drill.after(session, said: line.prompt,
-                                     answer: answer)
-        }
     } catch {
         err("[script] \(line.chat) turn \(index) did not lay: \(error)\n")
     }
-    return kept
+}
+
+@MainActor func episode(_ session: ChatSession,
+                        _ chat: [ScriptLine]) async {
+    let told = chat.contains { line in line.answer != nil }
+    if told, let drill = memoryDrill {
+        traceWrite(["chat": chat[0].chat, "today": chat[0].today,
+                    "kept": await drill.after(session)])
+    }
 }
 
 @MainActor func scriptStep(_ session: ChatSession, _ loaded: LoadedChat,
@@ -53,7 +56,7 @@ func scriptChats(_ path: String) -> [[ScriptLine]] {
     var row: [String: Any] = ["chat": line.chat, "index": index,
                               "today": line.today]
     if let answer = line.answer {
-        row["kept"] = await laid(session, line, answer, index)
+        await laid(session, line, answer, index)
     } else {
         let record = await runTurn(session, loaded, line.prompt, index)
         row["recalled"] = record.asked.ids
@@ -73,6 +76,7 @@ func scriptChats(_ path: String) -> [[ScriptLine]] {
         for (index, line) in chat.enumerated() {
             await scriptStep(session, loaded, line, index)
         }
+        await episode(session, chat)
         err(String(format: "[script] chat %d of %d, %@, %.0fs\n",
                    number + 1, chats.count, chat[0].chat,
                    Date().timeIntervalSince(t0)))

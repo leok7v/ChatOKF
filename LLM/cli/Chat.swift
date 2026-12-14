@@ -567,8 +567,8 @@ struct TurnRecord {
         let path = String(body[..<(body.firstIndex(of: " ")
                                    ?? body.endIndex)])
         await drill.caption(session, picture: path, answer: content)
-    } else {
-        _ = await drill.after(session, said: user, answer: content)
+    } else if Flags.on("memory-writes") {
+        _ = await drill.after(session)
     }
 }
 

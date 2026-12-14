@@ -415,8 +415,8 @@ func systemFirstTemplate(gen: String = "") -> String {
             prompt: "hi", display: "hi", docs: [],
             thinkTokenCap: 200, thinkingActive: false)).events)
         session.runMetaTurns(titled: true, wantsFollowup: false,
-                             extraction: nil, onTitle: { _ in },
-                             onFollowup: { _ in }, onRemembered: { _ in })
+                             onTitle: { _ in }, onFollowup: { _ in },
+                             onNoted: {})
         XCTAssertTrue(session.metaTaskRunning)
         await withCheckedContinuation {
             (k: CheckedContinuation<Void, Never>) in
@@ -799,8 +799,8 @@ private struct SplitMix {
             waits.append(turn(session))
         case 6:
             session.runMetaTurns(titled: true, wantsFollowup: true,
-                                 extraction: nil, onTitle: { _ in },
-                                 onFollowup: { _ in }, onRemembered: { _ in })
+                                 onTitle: { _ in }, onFollowup: { _ in },
+                                 onNoted: {})
         case 7:
             session.stop()
         case 8:

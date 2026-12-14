@@ -181,148 +181,12 @@ actor MemoryStore {
         return out
     }
 
-    func remember(_ drafts: [Memories.Draft], said: String, source: UUID?,
-                  excluding seen: Set<String>, by model: String)
-        -> (kept: [Memories.Remembered], snapshot: MemorySnapshot?) {
-        var kept: [Memories.Remembered] = []
-        if let store {
-            let meant = Memories.meaningGround
-                ? scores(said, drafts.map { draft in draft.description })
-                : []
-            let grounded = drafts.indices.map { at in
-                Memories.meaningGround
-                    ? MemoryStore.meant(drafts[at], said, meant[at])
-                    : Memories.grounded(drafts[at], in: said)
-            }
-            for (draft, held) in zip(drafts, grounded) where !held {
-                Diag.shared.report(.turn, "[extract] \"" + draft.title
-                                   + "\" is not what the user said")
-            }
-            for (draft, held) in zip(drafts, grounded) where held {
-                if let id = write(store, draft, source: source,
-                                  excluding: seen, by: model) {
-                    kept.append(Memories.Remembered(id: id,
-                                                    title: draft.title))
-                    store.reload(id: id)
-                    if store.keepsTokens, let note = store.concept(id) {
-                        _ = store.noteTokens(note)
-                    }
-                }
-            }
-        }
-        return (kept, kept.isEmpty ? nil : snapshot())
-    }
-
-    private func write(_ store: Store, _ draft: Memories.Draft,
-                       source: UUID?, excluding seen: Set<String>,
-                       by model: String) -> String? {
-        let area = draft.area.isEmpty
-            ? self.area(for: draft.title + ". " + draft.description)
-            : draft.area
-        let kept = draft.isPrivate
-            || MemoryStore.privateAreas.contains(area)
-        let tags = [area] + (kept ? [MemoryRow.privateTag] : [])
-        var id = area + "/" + MemoryTools.slug(draft.title, words: 6)
-        if store.concept(id) == nil, let same = store.duplicate(
-            title: draft.title, description: draft.description,
-            tags: tags, type: MemoryStore.factType),
-           store.concept(same.id)?.type != ConversationNote.type {
-            Diag.shared.report(.turn, String(
-                format: "[extract] %@ restates %@ (%.3f)", id, same.id,
-                same.score))
-            id = same.id
-        }
-        let existing = store.concept(id)
-        var lines = [Memories.generatedLine(model)]
-        if let source {
-            lines += ["sources:",
-                      "  - resource: chatokf://conversation/"
-                          + source.uuidString]
-        }
-        var wrote: URL? = nil
-        if existing?.trust != .human, !seen.contains(id),
-           MemoryTools.validId(id) {
-            wrote = try? store.write(
-                id: id, type: MemoryStore.factType, title: draft.title,
-                description: draft.description, tags: tags,
-                body: Memories.lines ? MemoryStore.history(
-                    existing?.body ?? "", draft.description) : "",
-                status: "",
-                adding: (existing == nil ? lines : [])
-                    + [Memories.changedLine()],
-                dropping: ["changed"])
-        }
-        return wrote == nil ? nil : id
-    }
-
-    static let meantAt = Float(Flags.double("ground-cut") ?? 0.35)
-
-    static func meant(_ draft: Memories.Draft, _ said: String,
-                      _ score: Float) -> Bool {
-        score >= MemoryStore.meantAt
-            && Memories.numbers(Memories.undated(draft.description))
-                .isSubset(of: Memories.numbers(said))
-    }
-
     static func localDay(_ at: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone.current
         f.dateFormat = "yyyy-MM-dd"
         return f.string(from: at)
-    }
-
-    static func history(_ body: String, _ said: String,
-                        at: Date = Flags.now()) -> String {
-        let line = "- " + MemoryStore.localDay(at) + ": " + said
-        let last = body.components(separatedBy: "\n").last ?? ""
-        var out = body + "\n" + line
-        if body.isEmpty {
-            out = line
-        } else if last.hasSuffix(": " + said) {
-            out = body
-        }
-        return out
-    }
-
-    static let factType = "Note"
-    static let privateAreas: Set<String> = ["health", "money"]
-
-    static let areas: [(name: String, gloss: String)] = [
-        ("person", "the user: name, age, tastes, preferences, habits"),
-        ("family", "family, partner, children, parents, friends"),
-        ("pets", "pets and animals the user keeps"),
-        ("home", "house, flat, garden, car, things the user owns"),
-        ("work", "job, profession, projects, colleagues, studies"),
-        ("health", "health, illness, medicine, diet, exercise"),
-        ("money", "money, income, savings, debts, purchases"),
-        ("travel", "trips, places lived in or visited, plans to go"),
-    ]
-
-    private var areaVectors: [[Float]] = []
-
-    func area(for text: String) -> String {
-        var out = MemoryStore.areas[0].name
-        if let embedder {
-            if areaVectors.isEmpty {
-                areaVectors = MemoryStore.areas.map { area in
-                    embedder.embedPassage(area.name + ": " + area.gloss)
-                }
-            }
-            let asked = embedder.embedQuery(text)
-            var best = -Float.greatestFiniteMagnitude
-            for (at, vector) in areaVectors.enumerated() {
-                var score: Float = 0
-                for i in 0..<min(asked.count, vector.count) {
-                    score += asked[i] * vector[i]
-                }
-                if score > best {
-                    best = score
-                    out = MemoryStore.areas[at].name
-                }
-            }
-        }
-        return out
     }
 
     func scores(_ query: String, _ texts: [String]) -> [Float] {
@@ -341,27 +205,81 @@ actor MemoryStore {
         return out
     }
 
-    func keep(_ note: ConversationNote, title: String, concluded: String,
+    private func heard(_ store: Store, _ recalled: Set<String>) -> [[Float]] {
+        let texts = recalled.compactMap { id in store.concept(id) }
+            .flatMap { note in
+                [note.description] + note.body.components(separatedBy: "\n")
+                    .map { line in
+                        ConversationNote.parsed(line).first?.text ?? line
+                    }
+            }.filter { text in !text.isEmpty }
+        return texts.compactMap { text in embedder?.embedPassage(text) }
+    }
+
+    private func echo(_ text: String, _ heard: [[Float]]) -> Float {
+        let said = embedder?.embedPassage(text) ?? []
+        return heard.map { vector in
+            zip(said, vector).reduce(Float(0)) { sum, pair in
+                sum + pair.0 * pair.1
+            }
+        }.max() ?? 0
+    }
+
+    private func echoes(_ text: String, _ heard: [[Float]],
+                        _ said: [[Float]]) -> Bool {
+        let recalled = echo(text, heard)
+        let own = echo(text, said)
+        Diag.shared.report(.turn, String(
+            format: "[episode] recalled %.3f said %.3f %@", recalled, own,
+            String(text.prefix(60))))
+        return recalled > own
+    }
+
+    func unechoed(_ lines: [ConversationNote.Line], said: [String],
+                  recalled: Set<String>) -> [ConversationNote.Line] {
+        var out = lines
+        if let store, !recalled.isEmpty {
+            let vectors = heard(store, recalled)
+            let own = said.compactMap { text in
+                embedder?.embedPassage(text)
+            }
+            out = lines.filter { line in
+                !ConversationNote.echoable(line)
+                    || !echoes(line.text, vectors, own)
+            }
+        }
+        return out
+    }
+
+    func keep(_ note: ConversationNote, _ given: [ConversationNote.Line],
+              title: String, recalled: Set<String>,
               by model: String) -> MemorySnapshot? {
         var out: MemorySnapshot? = nil
         let id = ConversationNote.id(note.conversation)
-        if let store, !note.asked.isEmpty {
-            let earlier = store.concept(id)
-            let fresh = earlier == nil
-            let lines = [Memories.generatedLine(model), "sources:",
-                         "  - resource: " + MemoryStore.sourceMark
-                             + note.conversation.uuidString]
-            let reached = note.reached(concluded,
-                                       after: earlier?.body ?? "")
+        let lines = unechoed(given, said: note.asked, recalled: recalled)
+        if lines.count < given.count {
+            Diag.shared.report(.turn, String(
+                format: "[episode] %@ dropped %d line(s) that echo a "
+                    + "recalled note", id, given.count - lines.count))
+        }
+        if let store, ConversationNote.informs(lines) {
+            let fresh = store.concept(id) == nil
+            let head = [Memories.generatedLine(model), "sources:",
+                        "  - resource: " + MemoryStore.sourceMark
+                            + note.conversation.uuidString]
             let wrote = try? store.write(
-                id: id, type: ConversationNote.type, title: title,
-                description: note.description(reached),
-                tags: [ConversationNote.tag], body: note.body(reached),
-                status: "",
-                adding: (fresh ? lines : []) + [Memories.changedLine()],
+                id: id, type: ConversationNote.type,
+                title: ConversationNote.titled(lines, or: title),
+                description: ConversationNote.described(lines),
+                tags: [ConversationNote.tag],
+                body: ConversationNote.body(lines), status: "",
+                adding: (fresh ? head : []) + [Memories.changedLine()],
                 dropping: ["changed"])
             if wrote != nil {
                 store.reload(id: id)
+                if store.keepsTokens, let kept = store.concept(id) {
+                    _ = store.noteTokens(kept)
+                }
                 out = snapshot()
             }
         }

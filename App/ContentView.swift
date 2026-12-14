@@ -1348,7 +1348,8 @@ struct ContentView: View {
                     loopStopNote
                 } else if isAnswerless(m) {
                     noAnswerNote(m)
-                } else if m.reasoning.isEmpty, m.toolRounds.isEmpty {
+                } else if m.reasoning.isEmpty,
+                          m.toolRounds.isEmpty || isLive(m) {
                     WaitingMark()
                 }
             }

@@ -210,13 +210,14 @@ import XCTest
         XCTAssertEqual(Memories.freshestFirst([]).count, 0)
     }
 
-    func testAFactRidesBeforeAConversationThatEchoesTheQuestion() {
-        let chat = ConversationNote.type
+    func testAnEpisodeRidesWithTheFactsAndAnOldConversationNoteAfter() {
+        let chat = ConversationNote.legacyType
         let hits = [hit("chat/a", 0.90, "", type: chat),
                     hit("chat/b", 0.85, "", type: chat),
+                    hit("chat/c", 0.80, "", type: ConversationNote.type),
                     hit("money/fund", 0.60, ""),
                     hit("pets/pickle", 0.40, "")]
         XCTAssertEqual(Memories.factsFirst(hits).map { h in h.concept.id },
-                       ["money/fund", "pets/pickle", "chat/a"])
+                       ["chat/c", "money/fund", "pets/pickle", "chat/a"])
     }
 }

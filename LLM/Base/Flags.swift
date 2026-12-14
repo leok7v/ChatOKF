@@ -161,31 +161,18 @@ public enum Flags {
             scope: .engine, defaultValue: "1"),
         Knob(name: "memory-writes", takesValue: false, help:
             "a turn may write notes; --no-memory-writes recalls and writes "
-            + "no fact, no conversation note and no caption, so a scripted "
+            + "no episode note and no caption, so a scripted "
             + "run of questions leaves the notes as it found them",
             scope: .diagnostic, defaultValue: "1"),
         Knob(name: "note-tools", takesValue: false, help:
             "offer the model the tools that write, replace and retire "
-            + "notes; off, the extraction turn is the only writer",
+            + "notes; off, the episode note is the only writer",
             scope: .experiment, defaultValue: ""),
-        Knob(name: "memory-lines", takesValue: false, help:
-            "the extraction keeps events and changes as well as lasting "
-            + "facts, and a note keeps each write as a dated line in its "
-            + "body; off, a write replaces the note", scope: .engine,
-            defaultValue: "1"),
-        Knob(name: "ground-meaning", takesValue: false, help:
-            "a draft note is kept when the encoder's cosine of the note and "
-            + "the message clears a cut and its digits are in the message; "
-            + "off, the note's words must appear in the message",
-            scope: .experiment, defaultValue: "0"),
-        Knob(name: "ground-cut", takesValue: true, help:
-            "the least encoder cosine of a draft note and the message that "
-            + "ground-meaning keeps", scope: .experiment, defaultValue: "0.35"),
         Knob(name: "recall-tokens", takesValue: false, help:
             "a recall ranks every note by MaxSim over the encoder's token "
             + "states of the message and of the note, with no word pass; "
-            + "a note under recall-floor stays out", scope: .experiment,
-            defaultValue: "0"),
+            + "a note under recall-floor stays out", scope: .engine,
+            defaultValue: "1"),
         Knob(name: "recall-floor", takesValue: true, help:
             "the least MaxSim a note needs to ride a recall under "
             + "recall-tokens; under it the judge decides", scope: .experiment,
@@ -193,10 +180,6 @@ public enum Flags {
         Knob(name: "recall-notes", takesValue: true, help:
             "the most notes a silent recall sends with a turn",
             scope: .experiment, defaultValue: "3"),
-        Knob(name: "memory-dated", takesValue: false, help:
-            "a recalled note of dated lines rides as those lines, each "
-            + "with its age in days, with no title and no noted date",
-            scope: .experiment, defaultValue: "0"),
         Knob(name: "about-you", takesValue: true, help:
             "the line that introduces the user in the first turn, in place "
             + "of the one built from Settings, System",

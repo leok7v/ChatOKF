@@ -1288,18 +1288,6 @@ public enum TurnEvent: Sendable {
         return result
     }
 
-    public struct Extraction: Sendable {
-        public let said: String
-        public let exchange: String
-        public let conversation: UUID?
-
-        public init(said: String, exchange: String, conversation: UUID?) {
-            self.said = said
-            self.exchange = exchange
-            self.conversation = conversation
-        }
-    }
-
     public struct PictureNote: Sendable {
         public let names: [String]
         public let stamp: String
@@ -1313,23 +1301,23 @@ public enum TurnEvent: Sendable {
     }
 
     public func runMetaTurns(
-        titled: Bool, wantsFollowup: Bool, extraction: Extraction?,
+        titled: Bool, wantsFollowup: Bool,
         conversation: ConversationNote? = nil,
         pictures: PictureNote? = nil,
         onTitle: @escaping @MainActor (String) -> Void,
         onFollowup: @escaping @MainActor (String) -> Void,
-        onRemembered: @escaping @MainActor ([Memories.Remembered]) -> Void
+        onNoted: @escaping @MainActor () -> Void
     ) {
-        if session != nil, titled || wantsFollowup || extraction != nil
-            || conversation != nil || pictures != nil {
+        if session != nil, titled || wantsFollowup || conversation != nil
+            || pictures != nil {
             beginWork()
             metaTask = inLane {
                 if let session = self.session {
                     await self.metaTurns(
                         session, titled: titled, wantsFollowup: wantsFollowup,
-                        extraction: extraction, conversation: conversation,
-                        pictures: pictures, onTitle: onTitle,
-                        onFollowup: onFollowup, onRemembered: onRemembered)
+                        conversation: conversation, pictures: pictures,
+                        onTitle: onTitle, onFollowup: onFollowup,
+                        onNoted: onNoted)
                 }
                 self.metaTask = nil
                 self.endWork()
@@ -1339,11 +1327,10 @@ public enum TurnEvent: Sendable {
 
     private func metaTurns(
         _ session: ChatSession, titled: Bool, wantsFollowup: Bool,
-        extraction: Extraction?, conversation: ConversationNote?,
-        pictures: PictureNote?,
+        conversation: ConversationNote?, pictures: PictureNote?,
         onTitle: @escaping @MainActor (String) -> Void,
         onFollowup: @escaping @MainActor (String) -> Void,
-        onRemembered: @escaping @MainActor ([Memories.Remembered]) -> Void
+        onNoted: @escaping @MainActor () -> Void
     ) async {
         var made = ""
         if titled, !Task.isCancelled {
@@ -1357,13 +1344,11 @@ public enum TurnEvent: Sendable {
         if let pictures, Session.writesNotes, !Task.isCancelled {
             await caption(pictures, session)
         }
-        if let extraction, Session.writesNotes, !Task.isCancelled {
-            let got = await extract(extraction)
-            if !got.isEmpty, !Task.isCancelled { onRemembered(got) }
-        }
         if let conversation, Session.writesNotes, !Task.isCancelled {
-            await keep(conversation,
-                       title: made.isEmpty ? conversation.title : made)
+            let kept = await keep(conversation,
+                                  title: made.isEmpty ? conversation.title
+                                                      : made)
+            if kept, !Task.isCancelled { onNoted() }
         }
     }
 
@@ -1397,45 +1382,25 @@ public enum TurnEvent: Sendable {
         }
     }
 
-    private func keep(_ note: ConversationNote, title: String) async {
-        if let session, memories.active, memories.isOpen,
+    private func keep(_ note: ConversationNote, title: String) async
+        -> Bool {
+        var kept = false
+        if let session, memories.active, memories.isOpen, note.concludes,
            !note.asked.isEmpty {
             let began = Date()
-            var concluded = ""
-            if note.concludes {
-                concluded = ConversationNote.concluded(
-                    await session.conclude(note.instruction),
-                    in: note.exchange, asked: note.asked)
-            }
+            let lines = ConversationNote.parsed(
+                await session.extractNotes(ConversationNote.instruction))
             if !Task.isCancelled {
-                await memories.keep(note, title: title, concluded: concluded)
+                kept = await memories.keep(note, lines, title: title,
+                                           recalled: recalledIds)
                 Diag.shared.report(.turn, String(
-                    format: "[conversation] %@ %d asked, concluded %@ in "
-                        + "%.1fs", ConversationNote.id(note.conversation),
-                    note.asked.count,
-                    concluded.isEmpty ? "nothing" : concluded.debugDescription,
+                    format: "[episode] %@ %d line(s), %@ in %.1fs",
+                    ConversationNote.id(note.conversation), lines.count,
+                    kept ? "kept" : "not kept",
                     Date().timeIntervalSince(began)))
             }
         }
-    }
-
-    private func extract(_ extraction: Extraction) async
-        -> [Memories.Remembered] {
-        var out: [Memories.Remembered] = []
-        if let session, memories.active, memories.isOpen {
-            let began = Date()
-            let got = await memories.extract(
-                said: extraction.said, exchange: extraction.exchange,
-                name: AboutYou.called(AboutYou.shared.name),
-                source: extraction.conversation,
-                excluding: recalledIds) { instruction in
-                await session.extractNotes(instruction)
-            }
-            out = got.kept
-            Diag.shared.report(.turn, got.line + String(
-                format: " (%.1fs)", Date().timeIntervalSince(began)))
-        }
-        return out
+        return kept
     }
 
     public static let spokenPrompt = "Reply to what I just said."

@@ -43,8 +43,8 @@ import XCTest
             description: "Three TP-Link Deco X55 units wired back to the "
                 + "router.", tags: ["tech"], body: "One per floor.")
         _ = try store.write(
-            id: "person/pet-name", type: "Note", title: "The user's pet name",
-            description: "The user's dog is called Biscuit.",
+            id: "person/pet-name", type: "Note", title: "The dog Biscuit",
+            description: "My dog is called Biscuit.",
             tags: ["person"], body: "A beagle, three years old.")
         let memories = Memories(root: root)
         memories.enabled = true
@@ -106,24 +106,22 @@ import XCTest
         try? FileManager.default.removeItem(at: memories.root)
     }
 
-    func testTheListingNamesEveryFactAndCandidatesSkipConversations()
-        async throws {
+    func testTheListingNamesAnEpisodeAmongTheConversations() async throws {
         let memories = try seeded()
         await memories.awaitOpen()
         let note = ConversationNote(conversation: UUID(), title: "Greeting",
-                                    asked: ["Hi there"], exchange: "Hi there",
-                                    concludes: false)
-        await memories.keep(note, title: "Greeting", concluded: "")
+                                    asked: ["Hi there"], concludes: true)
+        let kept = await memories.keep(note, ConversationNote.parsed(
+            "title: A walk with Biscuit\nasked: where to walk the dog\n"
+            + "facts: walks Biscuit by the river"), title: "Greeting")
+        XCTAssertTrue(kept)
         let listed = memories.listing(pp: 400)
         XCTAssertEqual(listed?.ids.count, 5)
-        XCTAssertTrue(listed?.block.contains("Biscuit") == true)
         XCTAssertTrue(listed?.block.contains("Our earlier conversations:\n"
-                                            + "- Greeting") == true)
+                                            + "- A walk with Biscuit") == true,
+                      listed?.block ?? "")
         let near = await memories.candidates("hello", excluding: [], limit: 9)
-        XCTAssertEqual(near.count, 4)
-        XCTAssertFalse(near.contains { note in
-            note.type == ConversationNote.type
-        })
+        XCTAssertEqual(near.count, 5)
         try? FileManager.default.removeItem(at: memories.root)
     }
 
@@ -429,86 +427,86 @@ import XCTest
     }
 }
 
-@MainActor final class ExtractionTests: XCTestCase {
+@MainActor final class EpisodeTests: XCTestCase {
 
-    func testParseDraftsKeepsSentencesAboutTheUser() {
-        let raw = """
-        ```text
-        - The user's cat is called Marmalade and is 7 years old. She naps.
-        2. The user works as a marine biologist in Lisbon.
-        FACT
-        title:
-        I work as a marine biologist.
-        the user is allergic to shellfish
-        The user likes tea.
+    static let clean = """
+        title: Nadia makes pancakes without buttermilk for Owen
+        asked: How to replace buttermilk with milk and bottled lemon juice
+        decided: Use 2 tablespoons of lemon juice in 2 cups of 2% milk
+        done: Nadia made pancakes for the family
+        people: Owen Brandt, her boyfriend
+        things: bottled lemon juice
+        numbers: 2 cups of buttermilk
+        cue: Nadia is out of buttermilk again
+        """
+
+    static let messy = """
+        Sure! Here is the note:
+
+        **Title:** Car repair at the shop: the Honda Civic
+        - Asked : what the brake noise means
+        * DECIDED: take the car in on Friday
+          1. planned:   repair on 2026-03-06, as said "Friday"
+        done:
+        cues: the brakes squeak again
+        Some trailing sentence with no label.
+        \u{2022} Numbers: about 128,000 miles
         ```
         """
-        let drafts = Memories.parseDrafts(raw)
-        let titles = ["Cat is called Marmalade",
-                      "Works as a marine biologist",
-                      "Is allergic to shellfish", "Likes tea"]
-        XCTAssertEqual(drafts.map { d in d.title },
-                       Array(titles.prefix(Memories.draftLimit)),
-                       "draftLimit at most")
-        XCTAssertEqual(drafts[0].description,
-                       "The user's cat is called Marmalade and is 7 years "
-                       + "old.")
-        XCTAssertEqual(Memories.parseDrafts("NONE\n```").count, 0)
-        XCTAssertEqual(Memories.parseDrafts("The user.").count, 0)
-        let named = Memories.parseDrafts(
-            "Leo's cat is called Marmalade.\nLeo works in Lisbon.\n"
-            + "Marmalade is a cat.", name: "Leo")
-        XCTAssertEqual(named.map { d in d.title },
-                       ["Cat is called Marmalade", "Works in Lisbon"])
-        XCTAssertFalse(Memories.extractionInstruction.contains("/"),
-                       "the form shows no id to copy")
+
+    func testAnEpisodeKeepsEachLabelledLineAndDropsTheCue() {
+        let lines = ConversationNote.parsed(EpisodeTests.clean)
+        XCTAssertEqual(lines.map { line in line.label },
+                       ["title", "asked", "decided", "done", "people",
+                        "things", "numbers"])
+        XCTAssertEqual(lines[2].text,
+                       "Use 2 tablespoons of lemon juice in 2 cups of 2% milk")
+        XCTAssertEqual(ConversationNote.titled(lines, or: "x"),
+                       "Nadia makes pancakes without buttermilk for Owen")
+        XCTAssertTrue(ConversationNote.informs(lines))
     }
 
-    func testAFactThatEndsInANumberKeepsTheNumber() {
-        let drafts = Memories.parseDrafts(
-            "- The user ran a personal best of 31:42.\n"
-            + "2. The user got engaged on August 16, 2026.")
-        XCTAssertEqual(drafts.map { d in d.description },
-                       ["The user ran a personal best of 31:42.",
-                        "The user got engaged on August 16, 2026."])
+    func testAMessyAnswerKeepsItsLabelsInAnyCaseAndMarkup() {
+        let lines = ConversationNote.parsed(EpisodeTests.messy)
+        XCTAssertEqual(ConversationNote.body(lines), """
+            title: Car repair at the shop: the Honda Civic
+            asked: what the brake noise means
+            decided: take the car in on Friday
+            planned: repair on 2026-03-06, as said "Friday"
+            numbers: about 128,000 miles
+            """)
     }
 
-    func testOnlyAMessageAboutTheUserIsWorthAnExtraction() {
-        XCTAssertTrue(Memories.speaksOfSelf(
-            "Remember that my dog is called Biscuit."))
-        XCTAssertTrue(Memories.speaksOfSelf("I'm allergic to nuts"))
-        XCTAssertTrue(Memories.speaksOfSelf(
-            "\u{041C}\u{043E}\u{044E} \u{043A}\u{043E}\u{0448}\u{043A}"
-            + "\u{0443} \u{0437}\u{043E}\u{0432}\u{0443}\u{0442} "
-            + "\u{041C}\u{0443}\u{0440}\u{043A}\u{0430}, "
-            + "\u{0437}\u{0430}\u{043F}\u{043E}\u{043C}\u{043D}\u{0438}"))
-        XCTAssertFalse(Memories.speaksOfSelf("What is 17 times 23?"))
-        XCTAssertFalse(Memories.speaksOfSelf(
-            "If I put 1000 dollars in savings, how much do I have later?"))
-        XCTAssertTrue(Memories.speaksOfSelf(
-            "I moved to Lisbon last year. What should I see there?"))
-        XCTAssertFalse(Memories.speaksOfSelf(
-            "Explain dark matter and dark energy in a few sentences."))
+    func testFillerAndBareRolesAreDropped() {
+        let lines = ConversationNote.parsed("""
+            title: A question about tides
+            asked: why the tide is high twice a day
+            decided: None
+            planned: no specific plans
+            people: User, Assistant
+            numbers: not mentioned
+            things: N/A
+            """)
+        XCTAssertEqual(lines.map { line in line.label }, ["title", "asked"])
+        XCTAssertFalse(ConversationNote.informs(lines),
+                       "a note of a bare question is not kept")
+        let looked = ConversationNote.parsed(
+            "title: Tides\nasked: why\ndecided: the notes do not say\n"
+            + "done: the assistant searched the notes")
+        XCTAssertFalse(ConversationNote.informs(looked),
+                       "what was decided or done alone is not kept")
+        let named = ConversationNote.parsed("people: the user and Owen")
+        XCTAssertEqual(named.count, 1)
     }
 
-    func testADateNearTodayIsGroundedAndAQuantityIsNot() {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "MMMM d, yyyy"
-        let yesterday = f.string(from: Date().addingTimeInterval(-86400))
-        let said = "So I finally started a sourdough starter yesterday."
-        XCTAssertTrue(Memories.grounded(Memories.Draft(
-            title: "Started a sourdough starter",
-            description: "The user started a sourdough starter on "
-                + yesterday + "."), in: said))
-        XCTAssertFalse(Memories.grounded(Memories.Draft(
-            title: "Started a sourdough starter",
-            description: "The user started a sourdough starter on "
-                + "March 3, 1999."), in: said))
-        XCTAssertFalse(Memories.grounded(Memories.Draft(
-            title: "Started 3 sourdough starters",
-            description: "The user started 3 sourdough starters."),
-            in: said))
+    func testAnEpisodeInRussianKeepsItsText() {
+        let said = "\u{041D}\u{0430}\u{0434}\u{044F} \u{0441}\u{043F}\u{0435}"
+            + "\u{043A}\u{043B}\u{0430} \u{0431}\u{043B}\u{0438}\u{043D}"
+            + "\u{044B}"
+        let lines = ConversationNote.parsed("title: " + said + "\nfacts: "
+                                            + said)
+        XCTAssertEqual(lines.map { line in line.text }, [said, said])
+        XCTAssertTrue(ConversationNote.informs(lines))
     }
 
     private func local(day: Int, hour: Int) -> Date {
@@ -537,59 +535,38 @@ import XCTest
                                                      + "29 November 2026"))
     }
 
-    func testADatedLineTakesTheLocalDayOfTheWrite() {
-        let said = "The user planted three rows of garlic."
-        let first = MemoryStore.history("", said, at: local(day: 13, hour: 23))
-        let morning = local(day: 14, hour: 8)
-        XCTAssertEqual(first, "- 2026-11-13: " + said)
-        XCTAssertEqual(MemoryStore.history(first, said, at: morning), first)
-        XCTAssertEqual(
-            MemoryStore.history(first, "The user changed the filter.",
-                                at: morning),
-            first + "\n- 2026-11-14: The user changed the filter.")
-    }
-
-    func testADatedLineRidesWithItsAgeInDays() {
+    func testAnEpisodeRidesWithItsDayAndAgeAndTheNewestIsMarked() {
+        let older = Concept(
+            id: "chat/aaaa0000", path: URL(fileURLWithPath: "/a.md"),
+            type: ConversationNote.type, title: "Garlic",
+            description: "", tags: [], status: "", staleAfter: nil,
+            generatedBy: "m", verifiers: [],
+            generatedAt: local(day: 3, hour: 8), extraFrontmatter: [],
+            body: "title: Planting garlic\ndone: planted three rows\n"
+                + "things: a hoe", links: [], hash: 0)
+        let newer = Concept(
+            id: "chat/bbbb0000", path: URL(fileURLWithPath: "/b.md"),
+            type: ConversationNote.type, title: "Garlic",
+            description: "", tags: [], status: "", staleAfter: nil,
+            generatedBy: "m", verifiers: [],
+            generatedAt: local(day: 26, hour: 8), extraFrontmatter: [],
+            body: "title: Garlic sprouts\ndone: the garlic came up.",
+            links: [], hash: 0)
         let now = local(day: 29, hour: 18)
-        XCTAssertEqual(
-            Memories.aged("- 2026-11-26: The user hosted Thanksgiving.", now),
-            "- 2026-11-26, 3 days ago: The user hosted Thanksgiving.")
-        XCTAssertEqual(Memories.aged("- a line with no date", now),
-                       "- a line with no date")
+        XCTAssertEqual(Memories.episode(older, latest: false, now: now),
+                       "- 3 November 2026, 26 days ago: Planting garlic. "
+                       + "planted three rows.\n")
+        let block = Memories.recall(of: [older, newer], pp: 400).block
+        let first = block.range(of: "Garlic sprouts")?.lowerBound
+        let second = block.range(of: "Planting garlic")?.lowerBound
+        XCTAssertNotNil(first)
+        XCTAssertLessThan(first ?? block.endIndex, second ?? block.startIndex,
+                          "newest first")
+        XCTAssertTrue(block.contains("ago (latest): Garlic sprouts"), block)
     }
 
-    func testATitleTheUserNeverSaidIsNotGrounded() {
-        let asked = "If I put 1000 dollars in a savings account at 5 percent "
-            + "compound interest, how much is it after 22 years?"
-        XCTAssertFalse(Memories.grounded(Memories.Draft(
-            title: "Black Holes",
-            description: "The user asked about compound interest."),
-            in: asked))
-        XCTAssertTrue(Memories.grounded(Memories.Draft(
-            title: "Savings account",
-            description: "Has 1000 dollars in savings."), in: asked))
-        XCTAssertTrue(Memories.grounded(Memories.Draft(
-            title: "Tea", description: "Drinks green tea."),
-            in: "I drink green tea in the afternoon."))
-        XCTAssertTrue(Memories.grounded(Memories.Draft(
-            title: "Health", description: "Has a shellfish allergy."),
-            in: "I work in Lisbon and I am allergic to shellfish."))
-        XCTAssertFalse(Memories.grounded(Memories.Draft(
-            title: "User's name", description: "Leo"),
-            in: "How much was that savings balance?"))
+    func testAQuestionIsSplitIntoItsClauses() {
         XCTAssertEqual(MemoryTools.slug("User's cat", words: 6), "users-cat")
-        let cat = "Remember that my cat is called Marmalade and she is 7 "
-            + "years old."
-        XCTAssertTrue(Memories.grounded(Memories.Draft(
-            title: "Cat is 7 years old",
-            description: "The user's cat is 7 years old."), in: cat))
-        XCTAssertFalse(Memories.grounded(Memories.Draft(
-            title: "Is 63 years old",
-            description: "The user is 63 years old."), in: cat))
-        XCTAssertFalse(Memories.grounded(Memories.Draft(
-            title: "Wants to know",
-            description: "The user wants to know about the cat called "
-                + "Marmalade."), in: cat))
         XCTAssertEqual(
             Memories.clauses("What is my cat called, and what do I do for "
                              + "a living?"),
@@ -597,92 +574,6 @@ import XCTest
         XCTAssertEqual(Memories.clauses("What is my cat called?"), [])
     }
 
-    func testRememberWritesNotesWithProvenance() async throws {
-        guard EncoderPack.onDisk else {
-            throw XCTSkip("no encoder pack in the app container")
-        }
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("extract-" + UUID().uuidString,
-                                    isDirectory: true)
-        let memories = Memories(root: root)
-        memories.enabled = true
-        await memories.awaitOpen()
-        let source = UUID()
-        let said = "User: I drink two espressos of coffee before nine, never "
-            + "after lunch, and green tea in the afternoon."
-        let kept = await memories.remember([Memories.Draft(
-            area: "person", title: "Coffee",
-            description: "Drinks two espressos before nine.")],
-            said: said, source: source, excluding: [])
-        XCTAssertEqual(kept.map { note in note.id }, ["person/coffee"])
-        let seen = await memories.remember([Memories.Draft(
-            area: "person", title: "Tea", description: "Drinks tea.")],
-            said: said, source: source, excluding: ["person/tea"])
-        XCTAssertTrue(seen.isEmpty, "a note this chat already saw")
-        let path = root.appendingPathComponent("person/coffee.md")
-        var text = try String(contentsOf: path, encoding: .utf8)
-        XCTAssertTrue(text.contains("chatokf://conversation/"
-                                    + source.uuidString), text)
-        XCTAssertTrue(text.contains("generated: { by: model"), text)
-        XCTAssertTrue(text.contains("tags: [person]"), text)
-        let again = await memories.remember([Memories.Draft(
-            area: "person", title: "Coffee",
-            description: "Drinks three espressos before nine.",
-            isPrivate: true)], said: said, source: source, excluding: [])
-        XCTAssertEqual(again.map { note in note.id }, ["person/coffee"],
-                       "a later extraction updates the note in place")
-        text = try String(contentsOf: path, encoding: .utf8)
-        XCTAssertTrue(text.contains("three espressos"), text)
-        XCTAssertTrue(text.contains("tags: [person, private]"), text)
-        let allergy = await memories.remember([Memories.Draft(
-            area: "health", title: "Coffee allergy",
-            description: "The user gets a rash from coffee.")],
-            said: said + " I get a rash from coffee, an allergy.",
-            source: source, excluding: [])
-        XCTAssertEqual(allergy.map { note in note.id },
-                       ["health/coffee-allergy"])
-        XCTAssertTrue(try String(contentsOf: root.appendingPathComponent(
-            "health/coffee-allergy.md"), encoding: .utf8)
-            .contains("tags: [health, private]"))
-        let filed = await memories.remember([Memories.Draft(
-            title: "Green tea",
-            description: "Drinks green tea in the afternoon.")],
-            said: said, source: source, excluding: [])
-        XCTAssertEqual(filed.count, 1)
-        XCTAssertTrue(filed.first?.id.hasSuffix("/green-tea") == true,
-                      filed.first?.id ?? "")
-        let known = Memories.extractionInstruction(
-            known: [("person/coffee", "Coffee")])
-        XCTAssertTrue(known.contains("Already on file: Coffee."), known)
-        try? FileManager.default.removeItem(at: root)
-    }
-
-    func testAnEchoOfTheNotesOnFileIsNotRemembered() async throws {
-        guard EncoderPack.onDisk else {
-            throw XCTSkip("no encoder pack in the app container")
-        }
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("echo-" + UUID().uuidString,
-                                    isDirectory: true)
-        let memories = Memories(root: root)
-        memories.enabled = true
-        await memories.awaitOpen()
-        let owned = await memories.remember(
-            [Memories.Draft(area: "home", title: "Subaru Outback",
-                            description: "A 2019 Subaru Outback, green.")],
-            said: "I drive a 2019 Subaru Outback, green, 60k miles.",
-            source: nil, excluding: [])
-        XCTAssertEqual(owned.map { note in note.id }, ["home/subaru-outback"])
-        let asked = "Explain dark matter and dark energy in a few sentences."
-        let echoed = await memories.remember(
-            [Memories.Draft(area: "home", title: "Subaru",
-                            description: "The user owns a Subaru.")],
-            said: asked, source: nil, excluding: [])
-        XCTAssertTrue(echoed.isEmpty)
-        XCTAssertEqual(
-            memories.note("home/subaru-outback")?.text.contains("2019"), true)
-        try? FileManager.default.removeItem(at: root)
-    }
 }
 
 @MainActor final class ConversationNoteTests: XCTestCase {
@@ -701,84 +592,67 @@ import XCTest
                        "question number 20 please")
     }
 
-    func testAConclusionIsKeptOnlyWhenTheExchangeBearsItOut() {
-        let exchange = "How much is 1000 at 5 percent after 22 years?\n"
-            + "After 22 years the balance is $2,925.26. Canberra is far."
-        XCTAssertEqual(
-            ConversationNote.concluded(
-                "```\nThe balance after 22 years is $2,925.26.\n```",
-                in: exchange),
-            "The balance after 22 years is $2,925.26.")
-        XCTAssertEqual(ConversationNote.concluded(
-            "The balance after 22 years is $3,100.", in: exchange), "")
-        XCTAssertEqual(ConversationNote.concluded(
-            "The answer came from Sydney.", in: exchange), "")
-        XCTAssertEqual(ConversationNote.concluded(
-            "Shall we go on?", in: exchange), "")
-        XCTAssertEqual(ConversationNote.concluded("", in: exchange), "")
-        XCTAssertEqual(ConversationNote.concluded(
-            "I have noted that the balance is $2,925.26.", in: exchange), "")
-        XCTAssertEqual(ConversationNote.concluded("391", in: "391"), "")
-        XCTAssertEqual(ConversationNote.concluded(
-            "How much is 1000 at 5 percent after 22 years?", in: exchange,
-            asked: ["How much is 1000 at 5 percent after 22 years?"]), "")
-        XCTAssertEqual(ConversationNote.concluded(
-            "Canberra is far away", in: exchange,
-            asked: ["Canberra is far away, is it not?"]), "")
-    }
-
-    func testTheNoteIsRewrittenInPlaceAndStaysOutOfItsOwnChat() async throws {
+    func testTheEpisodeIsRewrittenInPlaceAndRecalledFromOtherChats()
+        async throws {
         guard EncoderPack.onDisk else {
             throw XCTSkip("no encoder pack in the app container")
         }
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("convnote-" + UUID().uuidString,
+            .appendingPathComponent("episode-" + UUID().uuidString,
                                     isDirectory: true)
         let memories = Memories(root: root)
         memories.enabled = true
         await memories.awaitOpen()
         let chat = UUID()
         let id = ConversationNote.id(chat)
-        let first = ConversationNote(
+        let note = ConversationNote(
             conversation: chat, title: "Roast chicken",
-            asked: ["How long do I roast a chicken?"], exchange: "",
-            concludes: false)
-        await memories.keep(first, title: "Roast chicken", concluded: "")
+            asked: ["How long do I roast a chicken?"], concludes: true)
+        let bare = await memories.keep(note, ConversationNote.parsed(
+            "title: Roast chicken\nasked: how long to roast a chicken"),
+            title: "Roast chicken")
+        XCTAssertFalse(bare, "a bare question writes no note")
+        XCTAssertTrue(memories.list.isEmpty)
+        let first = await memories.keep(note, ConversationNote.parsed(
+            "title: Roasting a chicken for Sunday\n"
+            + "asked: how long to roast a chicken\n"
+            + "numbers: 90 minutes at 200 degrees"), title: "Roast chicken")
+        XCTAssertTrue(first)
         XCTAssertEqual(memories.list.map { row in row.id }, [id])
         XCTAssertEqual(memories.list.first?.source, chat)
-        let second = ConversationNote(
-            conversation: chat, title: "Roast chicken",
-            asked: ["How long do I roast a chicken?",
-                    "And at what temperature?"], exchange: "",
-            concludes: true)
-        await memories.keep(second, title: "Roasting a chicken",
-                            concluded: "About 90 minutes at 200 degrees.")
+        _ = await memories.keep(note, ConversationNote.parsed(
+            "title: Roasting a chicken for Sunday\n"
+            + "asked: how long to roast a chicken\n"
+            + "numbers: 90 minutes at 200 degrees\n"
+            + "done: rested it for ten minutes"), title: "Roast chicken")
         XCTAssertEqual(memories.list.count, 1, "one note per conversation")
         let text = try String(
             contentsOf: root.appendingPathComponent(id + ".md"),
             encoding: .utf8)
-        XCTAssertTrue(text.contains("title: Roasting a chicken"), text)
-        XCTAssertTrue(text.contains("- And at what temperature?"), text)
-        XCTAssertTrue(text.contains("Concluded:\n- About 90 minutes"), text)
-        XCTAssertTrue(text.contains("Asked: How long do I roast"), text)
-        XCTAssertTrue(text.contains("temperature? Concluded: About 90"), text)
-        await memories.keep(second, title: "Roasting a chicken",
-                            concluded: "Rest it for ten minutes.")
-        let later = try String(
-            contentsOf: root.appendingPathComponent(id + ".md"),
-            encoding: .utf8)
-        XCTAssertTrue(later.contains("- About 90 minutes at 200 degrees.\n"
-                                     + "- Rest it for ten minutes."), later)
+        XCTAssertTrue(text.contains("type: Episode"), text)
+        XCTAssertTrue(text.contains("title: Roasting a chicken for Sunday"),
+                      text)
+        XCTAssertTrue(text.contains("done: rested it for ten minutes"), text)
         XCTAssertEqual(text.components(separatedBy: "generated:").count, 2)
         let elsewhere = await memories.recall(
             "how long to roast a chicken", also: [], pp: 400, excluding: [])
         XCTAssertEqual(elsewhere?.ids, [id])
+        XCTAssertTrue(elsewhere?.block.contains(
+            ", today: Roasting a chicken for Sunday.") == true,
+            elsewhere?.block ?? "")
         let within = await memories.recall(
             "how long to roast a chicken", also: [], pp: 400, excluding: [id])
         XCTAssertNil(within)
-        let covered = await memories.coverage("How long do I roast a chicken?")
-        XCTAssertFalse(covered.covered,
-                       "a conversation note never stands in for a fact")
+        let other = ConversationNote(
+            conversation: UUID(), title: "Chicken again",
+            asked: ["How long was that chicken?"], concludes: true)
+        let echo = await memories.keep(other, ConversationNote.parsed(
+            "title: Chicken roasting time\n"
+            + "asked: how long was the chicken\n"
+            + "numbers: 90 minutes at 200 degrees"), title: "Chicken again",
+            recalled: [id])
+        XCTAssertFalse(echo, "a line copied from a recalled note is no news")
+        XCTAssertEqual(memories.list.count, 1)
         await memories.trash(id)
         XCTAssertTrue(memories.list.isEmpty)
         try? FileManager.default.removeItem(at: root)

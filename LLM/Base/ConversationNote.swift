@@ -2,31 +2,44 @@ import Foundation
 
 public struct ConversationNote: Sendable {
 
+    public struct Line: Sendable, Equatable {
+        public let label: String
+        public let text: String
+
+        public init(label: String, text: String) {
+            self.label = label
+            self.text = text
+        }
+    }
+
     public let conversation: UUID
     public let title: String
     public let asked: [String]
-    public let exchange: String
     public let concludes: Bool
 
     public init(conversation: UUID, title: String, asked: [String],
-                exchange: String, concludes: Bool) {
+                concludes: Bool) {
         self.conversation = conversation
         self.title = title
         self.asked = asked
-        self.exchange = exchange
         self.concludes = concludes
     }
 
     public static let area = "chat"
-    public static let type = "Conversation"
+    public static let type = "Episode"
+    public static let legacyType = "Conversation"
     static let tag = "conversation"
     static let promptLimit = 200
     static let promptWords = 3
     static let promptCount = 12
-    static let lineLimit = 240
+    static let describedLimit = 220
 
     public static func id(_ conversation: UUID) -> String {
         area + "/" + String(conversation.uuidString.lowercased().prefix(8))
+    }
+
+    public static func isChat(_ concept: Concept) -> Bool {
+        concept.type == type || concept.type == legacyType
     }
 
     public static func asked(_ prompts: [String],
@@ -41,102 +54,120 @@ public struct ConversationNote: Sendable {
         return Array(kept.suffix(promptCount))
     }
 
-    public var instruction: String {
-        "In one plain sentence, state the answer your last reply gave to "
-            + "the user's last message. Start with the fact itself, no "
-            + "preamble, no question. Reply with the sentence only."
+    public static let labels = ["title", "asked", "facts", "decided", "done",
+                                "planned", "people", "things", "numbers"]
+    static let shown: Set<String> = ["title", "asked", "facts", "decided",
+                                     "done", "planned", "numbers", "people"]
+    static let shownLines = 12
+
+    public static let instruction = "Write an episode note about this "
+        + "conversation. Write it in the language of the conversation. "
+        + "Write only lines in this exact format, nothing else:\n\n"
+        + "title: <5 to 9 words that name the subject, with names>\n"
+        + "asked: <what the user asked or wanted> (1 to 2 lines)\n"
+        + "facts: <a fact the user stated about their life, people, pets, "
+        + "home, work, health or money, with names and numbers> "
+        + "(0 or more lines)\n"
+        + "decided: <what was decided> (0 or more lines)\n"
+        + "done: <what the user did or what happened> (0 or more lines)\n"
+        + "planned: <what is planned, with its date as said> "
+        + "(0 or more lines)\n"
+        + "people: <a name and its role> (0 or more lines)\n"
+        + "things: <an object, pet, product or place> (0 or more lines)\n"
+        + "numbers: <an amount, date or size, as said> (0 or more lines)\n\n"
+        + "Write only what the conversation says. Do not invent. Leave out "
+        + "the notes from earlier chats that came with a message, leave out "
+        + "what the assistant did, looked up or could not find, leave out "
+        + "the date and time of the chat, and leave out a label that has "
+        + "nothing. One item per line, each line "
+        + "starts with its label."
+
+    static let pattern = try! NSRegularExpression(
+        pattern: "^[\\s\\-*+>#\u{2022}\\d.)]*[*_]*\\s*("
+            + labels.joined(separator: "|")
+            + ")s?\\s*[*_]*\\s*:\\s*[*_]*\\s*(.*?)\\s*$",
+        options: [.caseInsensitive])
+
+    static let filler = try! NSRegularExpression(
+        pattern: "^(none|n/?a|nothing|-+)\\b[^a-z]*($|mentioned|specified"
+            + "|stated)|^no (specific |future |other |further |concrete "
+            + "|new )*(plans?|people|persons?|names?|decisions?|numbers?"
+            + "|amounts?|dates?)\\b|\\b(was|were) (not )?(mentioned"
+            + "|specified|stated|discussed)\\b|\\bnot (mentioned|specified"
+            + "|stated|discussed)\\b",
+        options: [.caseInsensitive])
+
+    static let roles = try! NSRegularExpression(
+        pattern: "^((the )?(user|assistant)( \\([^)]*\\))?[,;]? *(and )?)+$",
+        options: [.caseInsensitive])
+
+    static func found(_ regex: NSRegularExpression, _ text: String) -> Bool {
+        regex.firstMatch(in: text, range: NSRange(
+            text.startIndex..., in: text)) != nil
     }
 
-    static let aboutItself = ["i ", "i'", "we ", "as an ai"]
-    static let lineWords = 3
-
-    static func numbers(_ text: String) -> [String] {
-        text.split(whereSeparator: { c in !c.isNumber })
-            .map(String.init)
-    }
-
-    static func names(_ line: String) -> [String] {
-        let words = line.split(whereSeparator: { c in
-            !c.isLetter && c != "-"
-        }).map(String.init)
-        return words.dropFirst().filter { word in
-            word.first?.isUppercase == true && word.count > 1
-        }
-    }
-
-    static func echoes(_ line: String, _ asked: [String]) -> Bool {
-        let said = line.lowercased()
-        return asked.contains { prompt in
-            let lower = prompt.lowercased()
-            return lower.contains(said) || said.contains(lower)
-        }
-    }
-
-    public static func concluded(_ raw: String, in exchange: String,
-                                 asked: [String] = []) -> String {
-        let line = raw.split(whereSeparator: \.isNewline)
-            .map { part in
-                part.trimmingCharacters(
-                    in: CharacterSet(charactersIn: " \t`\"*#"))
+    static func labelled(_ line: String) -> Line? {
+        var out: Line? = nil
+        let ns = line as NSString
+        if let match = pattern.firstMatch(
+            in: line, range: NSRange(location: 0, length: ns.length)) {
+            let label = ns.substring(with: match.range(at: 1)).lowercased()
+            let text = ns.substring(with: match.range(at: 2))
+                .trimmingCharacters(in: CharacterSet(charactersIn: " *_"))
+            let said = text.trimmingCharacters(
+                in: CharacterSet(charactersIn: " *_."))
+            let onlyRoles = label == "people" && found(roles, said)
+            if !said.isEmpty, !found(filler, said), !onlyRoles {
+                out = Line(label: label, text: text)
             }
-            .first { part in !part.isEmpty } ?? ""
-        let known = Set(numbers(exchange))
-        let invented = numbers(line).contains { n in !known.contains(n) }
-            || names(line).contains { name in !exchange.contains(name) }
-        let lower = line.lowercased()
-        let narrated = aboutItself.contains { opening in
-            lower.hasPrefix(opening)
-        }
-        let usable = line.split(separator: " ").count >= lineWords
-            && line.count <= lineLimit
-            && !line.hasSuffix("?") && !invented && !narrated
-            && !echoes(line, asked)
-        return usable ? line : ""
-    }
-
-    static let describedLimit = 220
-    static let concludedCount = 6
-    static let concludedHead = "Concluded:"
-
-    static func latest(_ lines: [String]) -> String {
-        var kept: [String] = []
-        var size = 0
-        for line in lines.reversed()
-        where size + line.count <= ConversationNote.describedLimit {
-            kept.insert(line, at: 0)
-            size += line.count
-        }
-        return kept.joined(separator: " ")
-    }
-
-    func description(_ reached: [String]) -> String {
-        "Asked: " + ConversationNote.latest(asked) + (reached.isEmpty
-            ? "" : " Concluded: " + ConversationNote.latest(reached))
-    }
-
-    func reached(_ concluded: String, after earlier: String) -> [String] {
-        var out = ConversationNote.conclusions(in: earlier)
-            .filter { line in line != concluded }
-        if !concluded.isEmpty { out.append(concluded) }
-        return Array(out.suffix(ConversationNote.concludedCount))
-    }
-
-    static func conclusions(in body: String) -> [String] {
-        let lines = body.components(separatedBy: "\n")
-        let from = lines.firstIndex(of: concludedHead)
-        return from.map { at in
-            lines[(at + 1)...].filter { line in line.hasPrefix("- ") }
-                .map { line in String(line.dropFirst(2)) }
-        } ?? []
-    }
-
-    func body(_ reached: [String]) -> String {
-        var out = "User asked:\n"
-            + asked.map { prompt in "- " + prompt }.joined(separator: "\n")
-        if !reached.isEmpty {
-            out += "\n\n" + ConversationNote.concludedHead + "\n"
-                + reached.map { line in "- " + line }.joined(separator: "\n")
         }
         return out
+    }
+
+    public static func parsed(_ raw: String) -> [Line] {
+        raw.components(separatedBy: .newlines).compactMap { line in
+            labelled(line)
+        }
+    }
+
+    static let content: Set<String> = ["facts", "planned", "people",
+                                       "things", "numbers"]
+    static let framing: Set<String> = ["title", "asked"]
+
+    public static func informs(_ lines: [Line]) -> Bool {
+        lines.contains { line in content.contains(line.label) }
+    }
+
+    static func echoable(_ line: Line) -> Bool {
+        !framing.contains(line.label)
+    }
+
+    static func first(_ lines: [Line], _ label: String) -> String? {
+        lines.first { line in line.label == label }?.text
+    }
+
+    public static func titled(_ lines: [Line], or given: String) -> String {
+        first(lines, "title") ?? given
+    }
+
+    public static func described(_ lines: [Line]) -> String {
+        let asked = lines.filter { line in line.label == "asked" }
+            .map { line in line.text }.joined(separator: " ")
+        return String((asked.isEmpty ? first(lines, "title") ?? "" : asked)
+            .prefix(describedLimit))
+    }
+
+    public static func body(_ lines: [Line]) -> String {
+        lines.map { line in line.label + ": " + line.text }
+            .joined(separator: "\n")
+    }
+
+    static func summary(_ body: String) -> String {
+        parsed(body).filter { line in shown.contains(line.label) }
+            .prefix(shownLines)
+            .map { line in
+                line.text.trimmingCharacters(
+                    in: CharacterSet(charactersIn: ". ")) + "."
+            }.joined(separator: " ")
     }
 }
