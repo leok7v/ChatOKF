@@ -2683,6 +2683,7 @@ import UniformTypeIdentifiers
 
     private func sendConversationTurn() {
         heard.add(ear?.finish() ?? [])
+        if heard.hasSpeech { session.hurryMeta() }
         if !heard.hasSpeech {
             flashNote("Nothing was said")
         } else if canAttachAudio && !(canRunTurn && sendTask == nil) {
@@ -3042,12 +3043,16 @@ import UniformTypeIdentifiers
     func send() {
         if conversing && listening { leaveTheUser() }
         let attached = !attachedImages.isEmpty || !attachedClips.isEmpty
+        let asks = attached || !attachedDocs.isEmpty
+            || !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if asks, !turnLive { session.hurryMeta() }
         let winding = turnLive ? stopPressed : session.metaTaskRunning
         if winding {
-            if pendingSend == nil {
+            if asks, pendingSend == nil {
                 pendingSend = Task { @MainActor in
                     await self.sendTask?.value
                     await self.genTask?.value
+                    self.session.hurryMeta()
                     await self.session.awaitMeta()
                     self.pendingSend = nil
                     self.send()
@@ -3117,6 +3122,7 @@ import UniformTypeIdentifiers
     }
 
     private func sendSpoken(_ said: [SpeechGate.Utterance]) {
+        session.hurryMeta()
         if canRunTurn, sendTask == nil {
             let typed = promptFor(input)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3673,19 +3679,7 @@ import UniformTypeIdentifiers
     }
 
     private static func footprintGiB() -> Double {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(
-            MemoryLayout<task_vm_info_data_t>.stride
-                / MemoryLayout<natural_t>.stride)
-        let kr = withUnsafeMutablePointer(to: &info) { p in
-            p.withMemoryRebound(to: integer_t.self,
-                                capacity: Int(count)) { raw in
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw,
-                          &count)
-            }
-        }
-        let gib = 1_073_741_824.0
-        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / gib : 0
+        Double(Machine.footprint) / 1_073_741_824
     }
 
     var downloadETA: String? {
@@ -3869,8 +3863,11 @@ import UniformTypeIdentifiers
 
     var canOfferDocumentSample: Bool { ChatModel.samplePdf != nil }
 
+    nonisolated static func watches(gigabytes gb: Int) -> Bool { gb >= 4 }
+
     var canOfferVideoSample: Bool {
-        installedGB >= 4 && canAttachVideo && ChatModel.sampleVideo != nil
+        ChatModel.watches(gigabytes: installedGB) && canAttachVideo
+            && ChatModel.sampleVideo != nil
     }
 
     var showSamples: Bool {

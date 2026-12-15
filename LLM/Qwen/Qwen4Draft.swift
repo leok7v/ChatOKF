@@ -5,16 +5,20 @@ struct DraftLayer {
     let attnBase, attnProj, ffnNorm, gate, up, down, ffnBase, ffnProj:
         GGUFTensor
 
-    init(_ g: GGUF, _ il: Int) {
-        func t(_ s: String) -> GGUFTensor { g.tensor("dflash.blk.\(il).\(s)") }
-        attnNorm = t("attn_norm.weight"); wq = t("attn_q.weight")
-        wk = t("attn_k.weight"); wv = t("attn_v.weight")
-        wo = t("attn_output.weight"); qNorm = t("attn_q_norm.weight")
-        kNorm = t("attn_k_norm.weight"); attnBase = t("attn_conv_base")
-        attnProj = t("attn_conv_proj.weight"); ffnNorm = t("ffn_norm.weight")
-        gate = t("ffn_gate.weight"); up = t("ffn_up.weight")
-        down = t("ffn_down.weight"); ffnBase = t("ffn_conv_base")
-        ffnProj = t("ffn_conv_proj.weight")
+    init(_ g: GGUF, _ il: Int) throws {
+        func t(_ s: String) throws -> GGUFTensor {
+            try g.tensor("dflash.blk.\(il).\(s)")
+        }
+        attnNorm = try t("attn_norm.weight"); wq = try t("attn_q.weight")
+        wk = try t("attn_k.weight"); wv = try t("attn_v.weight")
+        wo = try t("attn_output.weight"); qNorm = try t("attn_q_norm.weight")
+        kNorm = try t("attn_k_norm.weight")
+        attnBase = try t("attn_conv_base")
+        attnProj = try t("attn_conv_proj.weight")
+        ffnNorm = try t("ffn_norm.weight")
+        gate = try t("ffn_gate.weight"); up = try t("ffn_up.weight")
+        down = try t("ffn_down.weight"); ffnBase = try t("ffn_conv_base")
+        ffnProj = try t("ffn_conv_proj.weight")
     }
 }
 
@@ -63,15 +67,16 @@ final class Qwen4Draft {
     var keys: [[[Float]]]
     var values: [[[Float]]]
 
-    init(_ g: GGUF, _ s: DraftShape, embed: GGUFTensor, head: GGUFTensor) {
+    init(_ g: GGUF, _ s: DraftShape, embed: GGUFTensor, head: GGUFTensor)
+        throws {
         self.s = s
-        layers = (0..<s.layers).map { il in DraftLayer(g, il) }
-        fc = g.tensor("dflash.fc.weight")
-        encNorm = g.tensor("dflash.enc.output_norm.weight")
-        outNorm = g.tensor("dflash.output_norm.weight")
-        selHidden = g.tensor("dflash.selector_hidden.weight")
-        selPrev = g.tensor("dflash.selector_predecessor.weight")
-        selNext = g.tensor("dflash.selector_successor.weight")
+        layers = try (0..<s.layers).map { il in try DraftLayer(g, il) }
+        fc = try g.tensor("dflash.fc.weight")
+        encNorm = try g.tensor("dflash.enc.output_norm.weight")
+        outNorm = try g.tensor("dflash.output_norm.weight")
+        selHidden = try g.tensor("dflash.selector_hidden.weight")
+        selPrev = try g.tensor("dflash.selector_predecessor.weight")
+        selNext = try g.tensor("dflash.selector_successor.weight")
         self.embed = embed
         self.head = head
         keys = Array(repeating: [], count: s.layers)

@@ -86,6 +86,8 @@ final class ModelNamingTests: XCTestCase {
                              "Ternary-Bonsai-2-2B"].contains(name), name)
             XCTAssertEqual(Models.isSimple(name),
                            name == "Ternary-Bonsai-1.7B", name)
+            XCTAssertEqual(Models.isBrief(name),
+                           name == "Ternary-Bonsai-2-2B", name)
             XCTAssertEqual(Models.alwaysThinks(name), name == Models.inkling,
                            name)
             XCTAssertEqual(Models.blurb(name).hasPrefix("An earlier model"),
@@ -592,6 +594,37 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
         XCTAssertFalse(model.canSend, "Send is live beside a turn")
         await settle(model)
         XCTAssertEqual(model.messages.count, 2)
+    }
+
+    func testAMessageSentWhileANoteIsWrittenCutsTheNote() async throws {
+        let backend = LaneBackend()
+        backend.answer()
+        let model = talking(backend)
+        await settle(model)
+        say(model, "hi")
+        await settle(model)
+        let session = model.session
+        await session.memories.awaitOpen()
+        try XCTSkipUnless(session.memories.isOpen, "no encoder pack")
+        let before = model.messages.count
+        var noted = false
+        backend.holdNextExtend()
+        session.runMetaTurns(titled: false, wantsFollowup: false,
+                             conversation: LaneBackend.note,
+                             onTitle: { _ in }, onFollowup: { _ in },
+                             onNoted: { noted = true })
+        let reached = await backend.reached()
+        XCTAssertTrue(reached, "no note was asked")
+        say(model, "")
+        XCTAssertTrue(session.metaTaskRunning, "no text cuts no note")
+        say(model, "again")
+        XCTAssertNil(model.pendingSend, "the message waits for the note")
+        XCTAssertTrue(model.input.isEmpty)
+        backend.release()
+        await settle(model)
+        XCTAssertEqual(model.messages.count, before + 2)
+        XCTAssertFalse(noted)
+        XCTAssertEqual(backend.crossed, 0)
     }
 
     func testOnlyTheFirstTypedTurnCarriesTheDate() async {

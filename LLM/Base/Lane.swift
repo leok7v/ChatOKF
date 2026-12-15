@@ -15,6 +15,8 @@ public final class Lane: @unchecked Sendable {
     private var live: [Int] = []
     private var saved: [Int] = []
     private var attachedDir: URL?
+    private var trusted: URL?
+    private(set) var torn = false
     static let undeclared = 8
     static let parked = 4
     static let unknown = Int32.min
@@ -29,6 +31,7 @@ public final class Lane: @unchecked Sendable {
         let mark: Int?
         let ids: [Int32]
         let marked: Int?
+        let torn: Bool
     }
 
     public init(engine: any Loom, tokenizer: any Tokenizing) {
@@ -92,17 +95,30 @@ public final class Lane: @unchecked Sendable {
     public func text(_ ids: [Int32]) -> String { tokenizer.decode(ids) }
 
     public func useSampler(_ s: Sampler?) async {
-        engine.dropQueued()
+        drop()
         engine.sampler = s
     }
     public func requestStop() { engine.requestStop() }
     public func shouldStop() -> Bool { engine.shouldStop() }
     public func queuedCount() async -> Int { engine.queued }
-    public func dropQueued() async { engine.dropQueued() }
+    public func dropQueued() async { drop() }
     public func drainSpecTurn() -> SpecTurn? { engine.drainSpecTurn() }
     public func drainGPUSeconds() -> Double { engine.drainGPUSeconds() }
     public func useSpeculation(_ on: Bool) { engine.setSpeculation(on) }
     public func supportsSoftTokens() async -> Bool { engine.softTokens }
+
+    private func drop() {
+        let clean = engine.refusal == nil
+        engine.dropQueued()
+        if clean, engine.refusal != nil { torn = true }
+    }
+
+    private func whole() throws {
+        if torn {
+            engine.requestStop()
+            throw EngineError.stopped
+        }
+    }
 
     private func forget() {
         savedMark = nil
@@ -114,9 +130,25 @@ public final class Lane: @unchecked Sendable {
         engine.hold(live + saved + [savedMark].compactMap { m in m })
     }
 
+    private static func meta(_ dir: URL) -> URL {
+        dir.appendingPathComponent("meta.json")
+    }
+
+    private func distrust() {
+        if let meta = trusted {
+            if unlink(meta.path) != 0 && errno != ENOENT {
+                Diag.shared.report("[park] a stale state stays, errno "
+                                   + "\(errno): \(meta.path)")
+            }
+            trusted = nil
+        }
+    }
+
     public func reset() async {
+        distrust()
         forget()
         engine.reset()
+        torn = false
         update { ids, marked in
             ids = []
             marked = nil
@@ -137,12 +169,16 @@ public final class Lane: @unchecked Sendable {
     }
 
     public func extend(_ list: [Int32]) async throws -> Int32 {
+        distrust()
+        try whole()
         let before = engine.pos
         return try fed(list, from: before, engine.extend(list))
     }
 
     public func extendSoft(_ list: [Int32],
                            spans: [SoftSpan]) async throws -> Int32 {
+        distrust()
+        try whole()
         let before = engine.pos
         if !engine.softTokens {
             reseed()
@@ -152,26 +188,36 @@ public final class Lane: @unchecked Sendable {
     }
 
     public func decode(_ token: Int32) async throws -> Int32 {
+        distrust()
+        try whole()
         let out = engine.decode(token)
-        if let refusal = engine.refusal { throw refusal }
+        if let refusal = engine.refusal {
+            if case .stopped = refusal { torn = true }
+            throw refusal
+        }
         update { ids, _ in ids.append(token) }
         return out
     }
 
     public func mark() async throws {
+        try whole()
         savedMark = engine.mark()
         engine.retain(from: engine.pos)
         update { ids, marked in marked = ids.count }
     }
 
     public func rewind() async throws {
-        if let m = savedMark { try back(engine, to: m) }
+        if let m = savedMark {
+            try back(engine, to: m)
+            torn = false
+        }
         update { ids, marked in
             if let at = marked { ids = Array(ids.prefix(at)) }
         }
     }
 
     public func shift(keep: Int, count: Int) async -> Bool {
+        distrust()
         let shifted = engine.shift(keep: keep, count: count)
         if shifted {
             savedMark = savedMark.flatMap { m in
@@ -189,6 +235,7 @@ public final class Lane: @unchecked Sendable {
     }
 
     public func saveState() async throws -> any BackendState {
+        try whole()
         let b = engine.mark()
         saved = Array((saved + [b]).suffix(Lane.parked))
         declare()
@@ -198,6 +245,7 @@ public final class Lane: @unchecked Sendable {
     public func loadState(_ state: any BackendState) async throws {
         if let park = state as? Park {
             try back(engine, to: park.slot)
+            torn = false
             update { ids, _ in ids = park.ids }
         }
         reseed()
@@ -210,13 +258,14 @@ public final class Lane: @unchecked Sendable {
         live = Array((live + kept).suffix(Lane.undeclared))
         declare()
         return Turn(slot: b, mark: savedMark, ids: now.ids,
-                    marked: now.marked)
+                    marked: now.marked, torn: torn)
     }
 
     public func rollback(_ state: any BackendState) async throws {
         if let turn = state as? Turn {
             try back(engine, to: turn.slot)
             savedMark = turn.mark
+            torn = turn.torn
             update { ids, marked in
                 ids = turn.ids
                 marked = turn.marked
@@ -245,14 +294,19 @@ public final class Lane: @unchecked Sendable {
     private func open(_ dir: URL) throws {
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
+        trusted = nil
         try engine.attach(dir)
+        torn = false
         attachedDir = dir
+        trusted = Lane.meta(dir)
         forget()
     }
 
     private func shut() {
         engine.detach()
+        torn = false
         attachedDir = nil
+        trusted = nil
         savedMark = nil
     }
 
@@ -271,8 +325,7 @@ public final class Lane: @unchecked Sendable {
     public func park(to dir: URL, meta: Data) async throws {
         if let from = attachedDir {
             try engine.flush(from)
-            try meta.write(to: from.appendingPathComponent("meta.json"),
-                           options: .atomic)
+            try meta.write(to: Lane.meta(from), options: .atomic)
             shut()
             if from.standardizedFileURL != dir.standardizedFileURL {
                 try? FileManager.default.removeItem(at: dir)
@@ -283,7 +336,7 @@ public final class Lane: @unchecked Sendable {
     }
 
     private func reopen(_ dir: URL) throws -> Data {
-        let meta = try Data(contentsOf: dir.appendingPathComponent("meta.json"))
+        let meta = try Data(contentsOf: Lane.meta(dir))
         try open(dir)
         update { _, marked in marked = nil }
         return meta
@@ -307,8 +360,7 @@ public final class Lane: @unchecked Sendable {
             let cooking = cooked.appendingPathExtension("cooking")
             try? fm.removeItem(at: cooking)
             try engine.export(cooking)
-            try meta.write(to: cooking.appendingPathComponent("meta.json"),
-                           options: .atomic)
+            try meta.write(to: Lane.meta(cooking), options: .atomic)
             try? fm.removeItem(at: cooked)
             try fm.moveItem(at: cooking, to: cooked)
         }

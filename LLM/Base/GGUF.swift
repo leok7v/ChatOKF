@@ -62,6 +62,7 @@ struct GGUFTensor {
 
 final class GGUF {
     private let mapping: MappedFile
+    let file: String
     let meta: [String: GGUFValue]
     let tensors: [String: GGUFTensor]
 
@@ -73,9 +74,11 @@ final class GGUF {
             GGUFErr.io(failure)
         }
         mapping = mapped
+        file = URL(fileURLWithPath: path).lastPathComponent
+        let hidden = GGUF.hides.names(path)
         let map = mapped.base
         let head = try GGUF.header(mapped)
-        meta = head.meta
+        meta = head.meta.filter { pair in !hidden.contains(pair.key) }
         let raws = head.raws
         let alignment = head.alignment
         let dataStart = head.dataStart
@@ -86,7 +89,7 @@ final class GGUF {
 
         var tensors: [String: GGUFTensor] = [:]
         tensors.reserveCapacity(raws.count)
-        for r in raws {
+        for r in raws where !hidden.contains(r.name) {
             let upstream = r.type == GGUFType.q2_0.rawValue && q2Block == 64
             let found = upstream ? .q2_64 : GGUFType(rawValue: r.type)
             if found == nil {
@@ -315,9 +318,25 @@ final class GGUF {
         return covered
     }
 
-    func tensor(_ name: String) -> GGUFTensor {
+    static let hides = TensorHides()
+
+    func tensor(_ name: String) throws -> GGUFTensor {
         let t = tensors[name]
-        precondition(t != nil, "missing tensor \(name)")
+        if t == nil { throw GGUFErr.absent(tensor: name, file: file) }
+        return t!
+    }
+
+    func all(_ names: [String]) throws -> [GGUFTensor] {
+        try names.map { name in try tensor(name) }
+    }
+
+    func block(_ layer: Int, _ leaf: String) throws -> GGUFTensor {
+        try tensor("blk.\(layer).\(leaf)")
+    }
+
+    func known(_ name: String) -> GGUFTensor {
+        let t = tensors[name]
+        precondition(t != nil, "no load resolved the tensor \(name)")
         return t!
     }
 
@@ -338,7 +357,28 @@ public struct WeightWarm: @unchecked Sendable {
     public func run() -> Int { gguf.fault(picked) }
 }
 
-enum GGUFErr: Error { case io(String), parse(String) }
+enum GGUFErr: Error {
+    case io(String), parse(String)
+    case absent(tensor: String, file: String)
+}
+
+final class TensorHides: @unchecked Sendable {
+    private let lock = NSLock()
+    private var hidden: [String: Set<String>] = [:]
+
+    func hide(_ names: Set<String>, of path: String) {
+        lock.lock()
+        hidden[path] = names
+        lock.unlock()
+    }
+
+    func names(_ path: String) -> Set<String> {
+        lock.lock()
+        let names = hidden[path] ?? []
+        lock.unlock()
+        return names
+    }
+}
 
 private struct Raw {
     let name: String

@@ -19,24 +19,21 @@ public struct InklingViTConfig {
     public var patchDim: Int { 3 * patch * patch }
     public var align: Int { patch * merge }
 
-    init(_ g: GGUF) {
-        func i(_ k: String) -> Int { g.int("clip.vision." + k)! }
-        func d(_ k: String) -> [Float] {
-            g.doubles("clip.vision." + k)!.map { v in Float(v) }
-        }
-        patch = g.tensor("v.patch_embd.weight").dims[0]
-        merge = i("spatial_merge_size")
-        embd = g.tensor("v.class_embd").dims[0]
-        ff = g.tensor("v.blk.0.ffn_up.weight").dims[1]
-        layers = i("block_count")
-        heads = i("attention.head_count")
-        side = Int(Double(g.tensor("v.position_embd.weight").dims[1])
+    init(_ g: GGUF) throws {
+        let v = "clip.vision."
+        patch = try g.tensor("v.patch_embd.weight").dims[0]
+        merge = try HeaderKey.int(g, v + "spatial_merge_size")
+        embd = try g.tensor("v.class_embd").dims[0]
+        ff = try g.tensor("v.blk.0.ffn_up.weight").dims[1]
+        layers = try HeaderKey.int(g, v + "block_count")
+        heads = try HeaderKey.int(g, v + "attention.head_count")
+        side = Int(Double(try g.tensor("v.position_embd.weight").dims[1])
             .squareRoot())
-        projDim = g.tensor("mm.2.weight").dims[1]
-        eps = Float(g.double("clip.vision.attention.layer_norm_epsilon")!)
+        projDim = try g.tensor("mm.2.weight").dims[1]
+        eps = try HeaderKey.real(g, v + "attention.layer_norm_epsilon")
         theta = 10000
-        mean = d("image_mean")
-        std = d("image_std")
+        mean = try HeaderKey.reals(g, v + "image_mean")
+        std = try HeaderKey.reals(g, v + "image_std")
     }
 }
 
@@ -126,6 +123,27 @@ public enum InklingImage {
     }
 }
 
+private struct InklingViTWeights {
+    let ln1w, ln1b, q, qB, k, kB, v, vB, out, outB, ls1: GGUFTensor
+    let ln2w, ln2b, up, upB, down, downB, ls2: GGUFTensor
+
+    init(_ g: GGUF, _ il: Int) throws {
+        func t(_ s: String) throws -> GGUFTensor {
+            try g.tensor("v.blk.\(il).\(s)")
+        }
+        ln1w = try t("ln1.weight"); ln1b = try t("ln1.bias")
+        q = try t("attn_q.weight"); qB = try t("attn_q.bias")
+        k = try t("attn_k.weight"); kB = try t("attn_k.bias")
+        v = try t("attn_v.weight"); vB = try t("attn_v.bias")
+        out = try t("attn_out.weight"); outB = try t("attn_out.bias")
+        ls1 = try t("ls1.weight")
+        ln2w = try t("ln2.weight"); ln2b = try t("ln2.bias")
+        up = try t("ffn_up.weight"); upB = try t("ffn_up.bias")
+        down = try t("ffn_down.weight"); downB = try t("ffn_down.bias")
+        ls2 = try t("ls2.weight")
+    }
+}
+
 private struct InklingViTLayer {
     let ln1w: [Float], ln1b: [Float]
     let qW: [Float], qB: [Float]
@@ -138,23 +156,19 @@ private struct InklingViTLayer {
     let downW: [Float], downB: [Float]
     let ls2: [Float]
 
-    init(_ g: GGUF, _ il: Int) {
-        func t(_ s: String) -> [Float] {
-            Dense.floats(g.tensor("v.blk.\(il).\(s)"))
-        }
-        func m(_ s: String) -> [Float] {
-            InklingViT.matrix(g, "v.blk.\(il).\(s).weight")
-        }
-        ln1w = t("ln1.weight"); ln1b = t("ln1.bias")
-        qW = m("attn_q"); qB = t("attn_q.bias")
-        kW = m("attn_k"); kB = t("attn_k.bias")
-        vW = m("attn_v"); vB = t("attn_v.bias")
-        outW = m("attn_out"); outB = t("attn_out.bias")
-        ls1 = t("ls1.weight")
-        ln2w = t("ln2.weight"); ln2b = t("ln2.bias")
-        upW = m("ffn_up"); upB = t("ffn_up.bias")
-        downW = m("ffn_down"); downB = t("ffn_down.bias")
-        ls2 = t("ls2.weight")
+    init(_ w: InklingViTWeights) {
+        func t(_ x: GGUFTensor) -> [Float] { Dense.floats(x) }
+        func m(_ x: GGUFTensor) -> [Float] { InklingViT.matrix(x) }
+        ln1w = t(w.ln1w); ln1b = t(w.ln1b)
+        qW = m(w.q); qB = t(w.qB)
+        kW = m(w.k); kB = t(w.kB)
+        vW = m(w.v); vB = t(w.vB)
+        outW = m(w.out); outB = t(w.outB)
+        ls1 = t(w.ls1)
+        ln2w = t(w.ln2w); ln2b = t(w.ln2b)
+        upW = m(w.up); upB = t(w.upB)
+        downW = m(w.down); downB = t(w.downB)
+        ls2 = t(w.ls2)
     }
 }
 
@@ -162,22 +176,31 @@ public final class InklingViT {
     public let cfg: InklingViTConfig
     public var tap: ((String, [Float]) -> Void)?
     private let g: GGUF
+    private let weights: [InklingViTWeights]
+    private let mm1, mm2: GGUFTensor
     private let patchW: [Float]
     private let posEmbd: [Float]
     private let cls: [Float]
     private let preW: [Float], preB: [Float]
 
     public init(path: String) throws {
-        g = try GGUF(path: path)
-        cfg = InklingViTConfig(g)
-        patchW = InklingViT.matrix(g, "v.patch_embd.weight")
-        posEmbd = Dense.floats(g.tensor("v.position_embd.weight"))
-        var c = Dense.floats(g.tensor("v.class_embd"))
-        let cp = Dense.floats(g.tensor("v.class_position_embd.weight"))
+        let file = try GGUF(path: path)
+        g = file
+        cfg = try InklingViTConfig(file)
+        weights = try (0..<cfg.layers).map { il in
+            try InklingViTWeights(file, il)
+        }
+        mm1 = try file.tensor("mm.1.weight")
+        mm2 = try file.tensor("mm.2.weight")
+        patchW = InklingViT.matrix(try file.tensor("v.patch_embd.weight"))
+        posEmbd = Dense.floats(try file.tensor("v.position_embd.weight"))
+        var c = Dense.floats(try file.tensor("v.class_embd"))
+        let cp = Dense.floats(
+            try file.tensor("v.class_position_embd.weight"))
         vDSP_vadd(c, 1, cp, 1, &c, 1, vDSP_Length(c.count))
         cls = c
-        preW = Dense.floats(g.tensor("v.pre_ln.weight"))
-        preB = Dense.floats(g.tensor("v.pre_ln.bias"))
+        preW = Dense.floats(try file.tensor("v.pre_ln.weight"))
+        preB = Dense.floats(try file.tensor("v.pre_ln.bias"))
     }
 
     public func pixels(_ data: Data,
@@ -188,8 +211,7 @@ public final class InklingViT {
                                 mean: cfg.mean, std: cfg.std)
     }
 
-    static func matrix(_ g: GGUF, _ name: String) -> [Float] {
-        let t = g.tensor(name)
+    static func matrix(_ t: GGUFTensor) -> [Float] {
         let rows = t.dims[t.dims.count - 1]
         return QwenViT.transposed(Dense.floats(t), rows, t.count / rows)
     }
@@ -314,7 +336,7 @@ public final class InklingViT {
         let r = InklingViT.rope(gridW: gw, gridH: gh, headDim: cfg.headDim,
                                 theta: cfg.theta)
         for il in 0..<cfg.layers {
-            block(InklingViTLayer(g, il), &x, r)
+            block(InklingViTLayer(weights[il]), &x, r)
             emit("layer_out-\(il)", x)
         }
         emit("encoder_out", x)
@@ -402,10 +424,10 @@ public final class InklingViT {
     }
 
     private func project(_ m: [Float]) -> [Float] {
-        let w1 = InklingViT.matrix(g, "mm.1.weight")
-        let w2 = InklingViT.matrix(g, "mm.2.weight")
-        let wide = g.tensor("mm.1.weight").dims[0]
-        let mid = g.tensor("mm.1.weight").dims[1]
+        let w1 = InklingViT.matrix(mm1)
+        let w2 = InklingViT.matrix(mm2)
+        let wide = mm1.dims[0]
+        let mid = mm1.dims[1]
         let n = m.count / wide
         var h = linear(m, w1, nil, n, mid, wide)
         InklingViT.geluErf(&h)

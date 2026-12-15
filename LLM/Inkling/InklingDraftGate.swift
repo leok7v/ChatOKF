@@ -295,63 +295,6 @@ public enum InklingDraftGate {
         return out.joined(separator: "\n")
     }
 
-    public static func speed(trunkPath: String, headPath: String,
-                             ids: [Int32], decode: Int, drafts: Int,
-                             narrowed: Int, sampled: Bool = false,
-                             floor: Float = 0) throws -> String {
-        var out: [String] = []
-        var first: [Int32] = []
-        let thinks = try InklingGate.tokenize(
-            path: trunkPath, "<|content_thinking|>").last
-        let answers = try InklingGate.tokenize(
-            path: trunkPath, "<|content_text|>").last
-        let ends = try Tokenizer(gguf: try GGUF(path: trunkPath)).eosIds
-        for arm in ["plain", "head", "plain", "head"] {
-            let engine = try InklingMetal(
-                path: trunkPath, capacity: ids.count + decode + 64)
-            if arm == "head" {
-                try engine.loadHead(path: headPath, drafts: drafts)
-                engine.narrowed = narrowed
-                engine.head?.floor = floor
-            }
-            if sampled {
-                let presets = SamplingPresets.require(
-                    gguf: engine.model.gguf, path: trunkPath)
-                engine.sampler = Sampler(
-                    vocabSize: engine.cfg.nVocab,
-                    config: presets.select(thinking: false, vision: false))
-            }
-            var next = engine.extend(ids)
-            var wrote: [Int32] = []
-            var spent = [0.0, 0.0]
-            var count = [0, 0]
-            var part = 1
-            let began = Date()
-            while wrote.count < decode && !ends.contains(next) {
-                wrote.append(next)
-                part = next == thinks ? 0 : next == answers ? 1 : part
-                let at = Date()
-                next = engine.decode(next)
-                spent[part] += Date().timeIntervalSince(at)
-                count[part] += 1
-            }
-            let seconds = Date().timeIntervalSince(began)
-            engine.dropQueued()
-            let spec = engine.drainSpecTurn()
-            if first.isEmpty { first = wrote }
-            let same = zip(first, wrote).prefix { a, b in a == b }.count
-            out.append(String(
-                format: "%@ tg%d %.1f t/s, %d cycles, %d of %d drafts "
-                    + "accepted, %d tokens as the plain decode, thought "
-                    + "%d at %.1f t/s, answer %d at %.1f t/s", arm,
-                wrote.count, Double(wrote.count) / seconds,
-                spec?.cycles ?? 0, spec?.accepted ?? 0, spec?.drafted ?? 0,
-                same, count[0], Double(count[0]) / max(spent[0], 1e-9),
-                count[1], Double(count[1]) / max(spent[1], 1e-9)))
-        }
-        return out.joined(separator: "\n")
-    }
-
     public static func timing(trunkPath: String, headPath: String,
                               ids: [Int32], depth: Int, rows: Int? = nil,
                               rounds: Int = 5, gpu: Bool = false)

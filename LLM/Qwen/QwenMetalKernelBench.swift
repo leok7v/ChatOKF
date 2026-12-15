@@ -33,7 +33,7 @@ public enum QwenMetalKernelBench {
     public static func run(ggufPath: String) throws -> String {
         let gguf = try GGUF(path: ggufPath)
         let ctx = try MetalContext(gguf)
-        try ctx.prewarm()
+        try ctx.prewarm(KernelFamily.common)
         let capNote = capture(ctx)
         let arch = gguf.string("general.architecture") ?? ""
         let nLayer = gguf.int(arch + ".block_count") ?? 0

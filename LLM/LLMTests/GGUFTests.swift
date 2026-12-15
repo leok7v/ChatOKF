@@ -84,19 +84,19 @@ final class GGUFTests: XCTestCase {
     func testTheOffsetGapTellsTheTwoTernaryLayoutsApart() throws {
         let fork = try GGUF(path: try ternaryFile(qk: 128))
         XCTAssertEqual(fork.q2Block, 128)
-        XCTAssertEqual(fork.tensor("b").type, .q2_0)
-        XCTAssertEqual(fork.tensor("b").byteCount, 4096 / 128 * 34)
+        XCTAssertEqual(try fork.tensor("b").type, .q2_0)
+        XCTAssertEqual(try fork.tensor("b").byteCount, 4096 / 128 * 34)
         for pad in [0, 31] {
             let up = try GGUF(path: try ternaryFile(qk: 64, pad: pad))
             XCTAssertEqual(up.q2Block, 64, "pad \(pad)")
-            XCTAssertEqual(up.tensor("b").type, .q2_64, "pad \(pad)")
-            XCTAssertEqual(up.tensor("b").byteCount, 4096 / 64 * 18)
+            XCTAssertEqual(try up.tensor("b").type, .q2_64, "pad \(pad)")
+            XCTAssertEqual(try up.tensor("b").byteCount, 4096 / 64 * 18)
         }
     }
 
     func testTheUpstreamTernaryBlockDecodesAsUpstreamDoes() throws {
         let g = try GGUF(path: try ternaryFile(qk: 64))
-        let t = g.tensor("b")
+        let t = try g.tensor("b")
         var got = [Float](repeating: 0, count: ternaryWeights)
         GQ.dequantSpan(t, row: 0, from: 0, count: ternaryWeights, into: &got)
         for j in 0..<ternaryWeights {
@@ -131,7 +131,7 @@ final class GGUFTests: XCTestCase {
         for type in [GGUFType.q2_0, .q2_64] {
             XCTAssertEqual(GGUFWriter.id(type), 42)
             let g = try GGUF(path: try written(type, ternaryWeights))
-            XCTAssertEqual(g.tensor("b").type, type)
+            XCTAssertEqual(try g.tensor("b").type, type)
         }
         XCTAssertEqual(GGUFWriter.id(.ptq1_0), 143)
         XCTAssertThrowsError(try written(.q2_64, 128),
@@ -145,7 +145,44 @@ final class GGUFTests: XCTestCase {
         bytes += [UInt8](repeating: 0, count: (32 - bytes.count % 32) % 32)
         bytes += [UInt8](repeating: 0, count: n / 64 * 18)
         let g = try GGUF(path: try write(bytes, "published.ggxf"))
-        XCTAssertEqual(g.tensor("a").type, .q2_64)
+        XCTAssertEqual(try g.tensor("a").type, .q2_64)
+    }
+
+    private func named(_ error: Error, _ tensor: String, _ path: String) {
+        if case let GGUFErr.absent(name, file) = error {
+            XCTAssertEqual(name, tensor)
+            XCTAssertEqual(file, URL(fileURLWithPath: path).lastPathComponent)
+        } else {
+            XCTFail("\(error)")
+        }
+    }
+
+    func testAnAbsentTensorThrowsWithItsNameAndTheFile() throws {
+        let path = try fileOf(["blk.0.attn_q.weight"])
+        let g = try GGUF(path: path)
+        XCTAssertEqual(try g.tensor("blk.0.attn_q.weight").count, 4096)
+        XCTAssertThrowsError(try g.tensor("blk.0.attn_k.weight")) { error in
+            named(error, "blk.0.attn_k.weight", path)
+        }
+    }
+
+    func testAHiddenTensorIsAbsentForItsPathOnly() throws {
+        let path = try fileOf(["blk.0.attn_q.weight", "blk.0.attn_k.weight"])
+        let other = try fileOf(["blk.0.attn_k.weight"])
+        GGUF.hides.hide(["blk.0.attn_k.weight"], of: path)
+        let cut = try GGUF(path: path)
+        XCTAssertNil(cut.maybe("blk.0.attn_k.weight"))
+        XCTAssertNotNil(cut.maybe("blk.0.attn_q.weight"))
+        XCTAssertNotNil(try GGUF(path: other).maybe("blk.0.attn_k.weight"))
+        GGUF.hides.hide([], of: path)
+        XCTAssertNotNil(try GGUF(path: path).maybe("blk.0.attn_k.weight"))
+    }
+
+    func testAModelFileWithNoTensorOfItsModelThrowsAtTheLoad() throws {
+        let path = try qwenFile("qwen35", interval: 4)
+        XCTAssertThrowsError(try QwenModel(path: path)) { error in
+            named(error, "output_norm.weight", path)
+        }
     }
 
     private func fileOf(_ names: [String]) throws -> String {
@@ -192,20 +229,58 @@ final class GGUFTests: XCTestCase {
 
     private func qwenFile(_ arch: String, interval: UInt32,
                           without gone: String = "") throws -> String {
-        let path = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString + ".gguf").path
-        let w = try GGUFWriter(path: path, alignment: 32)
-        w.meta("general.architecture", .string(arch))
+        var keys: [(String, GGUFValueOut)] = [
+            ("general.architecture", .string(arch))]
         for key in ["embedding_length", "feed_forward_length", "block_count",
                     "attention.head_count", "attention.head_count_kv",
                     "attention.key_length", "ssm.state_size",
                     "ssm.group_count", "ssm.time_step_rank",
                     "ssm.inner_size", "ssm.conv_kernel"] where key != gone {
-            w.meta(arch + "." + key, .u32(4))
+            keys.append((arch + "." + key, .u32(4)))
         }
-        w.meta(arch + ".rope.freq_base", .f32(10000))
-        w.meta(arch + ".attention.layer_norm_rms_epsilon", .f32(1e-6))
-        w.meta(arch + ".full_attention_interval", .u32(interval))
+        keys.append((arch + ".rope.freq_base", .f32(10000)))
+        keys.append((arch + ".attention.layer_norm_rms_epsilon", .f32(1e-6)))
+        keys.append((arch + ".full_attention_interval", .u32(interval)))
+        return try keyed(keys)
+    }
+
+    private func towerFile() throws -> String {
+        var keys: [(String, GGUFValueOut)] = []
+        for key in ["image_size", "patch_size", "embedding_length",
+                    "feed_forward_length", "block_count",
+                    "attention.head_count"] {
+            keys.append(("clip.vision." + key, .u32(4)))
+        }
+        keys.append(("clip.vision.attention.layer_norm_epsilon", .f32(1e-6)))
+        keys.append(("clip.vision.image_mean", .f32s([0.5, 0.5, 0.5])))
+        keys.append(("clip.vision.image_std", .f32s([0.5, 0.5, 0.5])))
+        return try keyed(keys)
+    }
+
+    func testATowerFileWithAHiddenKeyThrowsWithTheKeyAndTheFile() throws {
+        let path = try towerFile()
+        let file = URL(fileURLWithPath: path).lastPathComponent
+        XCTAssertThrowsError(try QwenViTConfig(mmprojPath: path)) { error in
+            named(error, "mm.0.weight", path)
+        }
+        for key in ["clip.vision.block_count", "clip.vision.image_std",
+                    "clip.vision.attention.layer_norm_epsilon"] {
+            GGUF.hides.hide([key], of: path)
+            XCTAssertThrowsError(try QwenViTConfig(mmprojPath: path)) {
+                error in
+                XCTAssertTrue("\(error)".contains("no key " + key),
+                              "\(error)")
+                XCTAssertTrue("\(error)".contains(file), "\(error)")
+            }
+        }
+        GGUF.hides.hide([], of: path)
+    }
+
+    private func keyed(_ keys: [(String, GGUFValueOut)]) throws -> String {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".gguf").path
+        let w = try GGUFWriter(path: path, alignment: 32)
+        for (key, value) in keys { w.meta(key, value) }
         w.declare("token_embd.weight", dims: [4, 8], type: .f32)
         w.finishHeader()
         let zeros = [Float](repeating: 0, count: 32)

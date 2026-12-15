@@ -6,106 +6,94 @@ public final class QwenMetalViT {
     public let cfg: QwenViTConfig
     // Holds the mmap alive: ctx wraps it bytesNoCopy.
     private let gguf: GGUF
-    private let ctx: MetalContext
+    let ctx: MetalContext
 
     private struct Layer {
-        let ln1w, ln1b, qkvW, qkvB, outW, outB: MTLBuffer
-        let ln2w, ln2b, upW, upB, downW, downB: MTLBuffer
+        let qkv: TowerWeight
+        let qkvB: MTLBuffer
+        let rest: TowerLayer
+    }
+    private enum List {
+        static let still = 0
+        static let pair = 1
+        static let layers = 2
+        static let merger = 3
     }
     private let blocks: [Layer]
-    private let patchW: MTLBuffer
-    private let patchWPair: MTLBuffer
+    private let patch: TowerWeight
+    private let patchPair: TowerWeight
     private let patchB: [Float]
     private let posEmbd: [Float]
     private let postW, postB: MTLBuffer
-    private let mm0W, mm0B, mm2W, mm2B: MTLBuffer
-
-    private struct Tables {
-        let h: Int
-        let w: Int
-        let order: [Int]
-        let posBias: MTLBuffer
-        let ropeCos: MTLBuffer
-        let ropeSin: MTLBuffer
-    }
-    private var tables: Tables?
-    private var capacity = 0
-    private var bRows, bX, bNorm, bQkv, bCtx, bTmp, bFF, bOut: MTLBuffer
+    private let mm0, mm2: TowerWeight
+    private let mm0B, mm2B: MTLBuffer
+    private var bufs: TowerBufs
+    private var tower: Tower?
 
     public init(path: String) throws {
         let g = try GGUF(path: path)
-        let c = QwenViTConfig(g)
+        let c = try QwenViTConfig(g)
         let context = try MetalContext(g)
-        try context.prewarm()
+        try context.prewarm(KernelFamily.vit)
         let dev = context.device
-        func f32(_ name: String) -> MTLBuffer {
-            context.makeF32(Dense.floats(g.tensor(name)))
+        func f32(_ name: String) throws -> MTLBuffer {
+            context.makeF32(Dense.floats(try g.tensor(name)))
         }
-        func f16(_ name: String) -> MTLBuffer {
-            QwenMetalViT.halfBuf(dev, Dense.floats(g.tensor(name)))
+        func f16(_ name: String, k: Int, m: Int) throws -> TowerWeight {
+            .half(HalfMatrix(buf: QwenMetalViT.halfBuf(
+                dev, Dense.floats(try g.tensor(name))), k: k, m: m))
         }
         // The two temporal conv kernels sum for a still image; conv is linear.
-        let w0 = Dense.floats(g.tensor("v.patch_embd.weight"))
-        let w1 = Dense.floats(g.tensor("v.patch_embd.weight.1"))
+        let w0 = Dense.floats(try g.tensor("v.patch_embd.weight"))
+        let w1 = Dense.floats(try g.tensor("v.patch_embd.weight.1"))
         var sum = w0
         vDSP_vadd(w0, 1, w1, 1, &sum, 1, vDSP_Length(w0.count))
         gguf = g
         cfg = c
         ctx = context
-        patchW = QwenMetalViT.halfBuf(dev, sum)
-        patchWPair = QwenMetalViT.halfBuf(dev, QwenViT.pairKernel(
-            w0, w1, embd: c.embd, pd: c.patchDim))
-        patchB = Dense.floats(g.tensor("v.patch_embd.bias"))
-        posEmbd = Dense.floats(g.tensor("v.position_embd.weight"))
-        postW = f32("v.post_ln.weight")
-        postB = f32("v.post_ln.bias")
-        mm0W = f16("mm.0.weight")
-        mm0B = f32("mm.0.bias")
-        mm2W = f16("mm.2.weight")
-        mm2B = f32("mm.2.bias")
-        blocks = (0 ..< c.layers).map { il in
-            Layer(ln1w: f32("v.blk.\(il).ln1.weight"),
-                  ln1b: f32("v.blk.\(il).ln1.bias"),
-                  qkvW: f16("v.blk.\(il).attn_qkv.weight"),
-                  qkvB: f32("v.blk.\(il).attn_qkv.bias"),
-                  outW: f16("v.blk.\(il).attn_out.weight"),
-                  outB: f32("v.blk.\(il).attn_out.bias"),
-                  ln2w: f32("v.blk.\(il).ln2.weight"),
-                  ln2b: f32("v.blk.\(il).ln2.bias"),
-                  upW: f16("v.blk.\(il).ffn_up.weight"),
-                  upB: f32("v.blk.\(il).ffn_up.bias"),
-                  downW: f16("v.blk.\(il).ffn_down.weight"),
-                  downB: f32("v.blk.\(il).ffn_down.bias"))
+        let e = c.embd
+        let wide = e * c.merge * c.merge
+        patch = .half(HalfMatrix(buf: QwenMetalViT.halfBuf(dev, sum),
+                                 k: c.patchDim, m: e))
+        patchPair = .half(HalfMatrix(
+            buf: QwenMetalViT.halfBuf(dev, QwenViT.pairKernel(
+                w0, w1, embd: e, pd: c.patchDim)),
+            k: 2 * c.patchDim, m: e))
+        patchB = Dense.floats(try g.tensor("v.patch_embd.bias"))
+        posEmbd = Dense.floats(try g.tensor("v.position_embd.weight"))
+        postW = try f32("v.post_ln.weight")
+        postB = try f32("v.post_ln.bias")
+        mm0 = try f16("mm.0.weight", k: wide, m: wide)
+        mm0B = try f32("mm.0.bias")
+        mm2 = try f16("mm.2.weight", k: wide, m: c.projDim)
+        mm2B = try f32("mm.2.bias")
+        blocks = try (0 ..< c.layers).map { il in
+            let at = "v.blk.\(il)."
+            return try Layer(
+                qkv: f16(at + "attn_qkv.weight", k: e, m: 3 * e),
+                qkvB: f32(at + "attn_qkv.bias"),
+                rest: TowerLayer(
+                    ln1w: f32(at + "ln1.weight"), ln1b: f32(at + "ln1.bias"),
+                    outB: f32(at + "attn_out.bias"),
+                    ln2w: f32(at + "ln2.weight"), ln2b: f32(at + "ln2.bias"),
+                    upB: f32(at + "ffn_up.bias"),
+                    downB: f32(at + "ffn_down.bias"),
+                    out: f16(at + "attn_out.weight", k: e, m: e),
+                    up: f16(at + "ffn_up.weight", k: e, m: c.ff),
+                    down: f16(at + "ffn_down.weight", k: c.ff, m: e),
+                    scale1: nil, scale2: nil))
         }
-        let n = c.patches
-        capacity = n
-        bRows = context.makeF32(n * 2 * c.patchDim)
-        bX = context.makeF32(n * c.embd)
-        bNorm = context.makeF32(n * c.embd)
-        bQkv = context.makeF32(n * 3 * c.embd)
-        bCtx = context.makeF32(n * c.embd)
-        bTmp = context.makeF32(n * c.embd)
-        bFF = context.makeF32(n * c.ff)
-        bOut = context.makeF32(c.mergedTokens * c.projDim)
+        bufs = QwenMetalViT.scratch(context, c, c.patches)
     }
 
-    private func ensure(_ n: Int) {
-        if n > capacity {
-            let c = cfg
-            capacity = n
-            bRows = ctx.makeF32(n * 2 * c.patchDim)
-            bX = ctx.makeF32(n * c.embd)
-            bNorm = ctx.makeF32(n * c.embd)
-            bQkv = ctx.makeF32(n * 3 * c.embd)
-            bCtx = ctx.makeF32(n * c.embd)
-            bTmp = ctx.makeF32(n * c.embd)
-            bFF = ctx.makeF32(n * c.ff)
-            bOut = ctx.makeF32(n / (c.merge * c.merge) * c.projDim)
-        }
+    private static func scratch(_ ctx: MetalContext, _ c: QwenViTConfig,
+                                _ n: Int) -> TowerBufs {
+        TowerBufs(ctx, capacity: n, embd: c.embd, row: 2 * c.patchDim,
+                  ff: c.ff, out: n / (c.merge * c.merge) * c.projDim)
     }
 
-    private func prepare(h: Int, w: Int) -> Tables {
-        if tables?.h != h || tables?.w != w {
+    private func prepare(h: Int, w: Int) -> Tower {
+        if tower?.tables.h != h || tower?.tables.w != w {
             let c = cfg
             let order = QwenViT.mergeOrderTable(h: h, w: w, merge: c.merge)
             let pos = QwenViT.positionTable(posEmbd, embd: c.embd, h: h, w: w)
@@ -117,12 +105,15 @@ public final class QwenMetalViT {
                 }
             }
             let rope = QwenViT.ropeTables(c, order, w: w)
-            tables = Tables(h: h, w: w, order: order,
-                            posBias: ctx.makeF32(combined),
-                            ropeCos: ctx.makeF32(rope.cos),
-                            ropeSin: ctx.makeF32(rope.sin))
+            if order.count > bufs.capacity {
+                bufs = QwenMetalViT.scratch(ctx, c, order.count)
+            }
+            tower = graph(TowerTables(h: h, w: w, order: order,
+                                      posBias: ctx.makeF32(combined),
+                                      ropeCos: ctx.makeF32(rope.cos),
+                                      ropeSin: ctx.makeF32(rope.sin)))
         }
-        return tables!
+        return tower!
     }
 
     public func forward(pixels: [Float]) throws -> [Float] {
@@ -133,8 +124,8 @@ public final class QwenMetalViT {
                         stop: () -> Bool = { Task.isCancelled })
         throws -> [Float] {
         let t = prepare(h: gridH, w: gridW)
-        return try run(QwenViT.patchRows(pixels, cfg, t.order, w: gridW),
-                       cfg.patchDim, patchW, t, stop)
+        return try run(QwenViT.patchRows(pixels, cfg, t.tables.order,
+                                         w: gridW), List.still, t, stop)
     }
 
     public func forward(pair a: [Float], _ b: [Float], gridH: Int,
@@ -142,84 +133,71 @@ public final class QwenMetalViT {
                         stop: () -> Bool = { Task.isCancelled })
         throws -> [Float] {
         let t = prepare(h: gridH, w: gridW)
-        return try run(QwenViT.pairRows(a, b, cfg, t.order, w: gridW),
-                       2 * cfg.patchDim, patchWPair, t, stop)
+        return try run(QwenViT.pairRows(a, b, cfg, t.tables.order, w: gridW),
+                       List.pair, t, stop)
     }
 
-    private func run(_ rows: [Float], _ k: Int, _ weight: MTLBuffer,
-                     _ t: Tables, _ stop: () -> Bool) throws -> [Float] {
-        let n = t.order.count
-        ensure(n)
-        let m2 = cfg.merge * cfg.merge
-        let mTok = n / m2
+    private func run(_ rows: [Float], _ embed: Int, _ t: Tower,
+                     _ stop: () -> Bool) throws -> [Float] {
         rows.withUnsafeBytes { src in
-            _ = memcpy(bRows.contents(), src.baseAddress!, src.count)
+            _ = memcpy(bufs.rows.contents(), src.baseAddress!, src.count)
         }
-        try pass { f in embed(f, k, weight, t) }
-        try GPUGate.shared.layers(
-            "qwen vit", what: "the vision tower", count: blocks.count,
-            state: bX, floats: n * cfg.embd, stop: stop) { il in
-            GPUGate.encoded(ctx) { f in block(f, blocks[il], t) }
+        try t.run(embed)
+        try t.run(List.layers, stop: stop)
+        try t.run(List.merger)
+        let tokens = t.tables.order.count / (cfg.merge * cfg.merge)
+        return Array(bufs.out.f32(tokens * cfg.projDim))
+    }
+
+    private func graph(_ t: TowerTables) -> Tower {
+        var b = TowerBuilder(ctx, TowerShape(
+            rows: t.order.count, embd: cfg.embd, heads: cfg.heads,
+            headDim: cfg.headDim, ff: cfg.ff, eps: cfg.eps,
+            curve: .geluTanh), t, bufs)
+        embed(&b, patch)
+        embed(&b, patchPair)
+        for l in blocks {
+            b.enter(l.rest)
+            keys(&b, l)
+            b.leave(l.rest)
         }
-        try pass { f in merge(f, n) }
-        return Array(bOut.f32(mTok * cfg.projDim))
+        b.close()
+        merge(&b)
+        return b.tower("qwen vit")
     }
 
-    private func pass(_ body: (MetalEnc) -> Void) throws {
-        try GPUGate.shared.pass("qwen vit", what: "the vision tower", ctx,
-                                body)
+    private func embed(_ b: inout TowerBuilder, _ weight: TowerWeight) {
+        b.part()
+        b.product(weight, bufs.rows, bufs.x, rows: b.s.rows)
+        b.add(bufs.x, b.t.posBias)
+        b.close()
     }
 
-    private func embed(_ f: MetalEnc, _ k: Int, _ weight: MTLBuffer,
-                       _ t: Tables) {
-        let n = t.order.count
-        f.f16Gemm(weight, X: bRows, out: bX, K: k, M: cfg.embd, N: n)
-        f.add(x: bX, y: t.posBias, n: n * cfg.embd)
+    private func keys(_ b: inout TowerBuilder, _ l: Layer) {
+        let n = b.s.rows, e = cfg.embd
+        b.product(l.qkv, bufs.norm, bufs.qkv, rows: n)
+        b.bias(bufs.qkv, l.qkvB, width: 3 * e, rows: n)
+        for from in [0, e] {
+            b.g.kernel(.vitRope, [b.at(bufs.qkv, 3 * n * e),
+                                  b.w.whole(b.t.ropeCos),
+                                  b.w.whole(b.t.ropeSin)],
+                       [.k(3 * e), .k(from), .k(cfg.headDim), .k(cfg.heads),
+                        .k(n)], grid: .k(n * cfg.heads * (cfg.headDim / 2)))
+        }
     }
 
-    private func block(_ f: MetalEnc, _ l: Layer, _ t: Tables) {
-        let n = t.order.count
-        let embd = cfg.embd
-        let hd = cfg.headDim
-        let scale = 1 / Float(hd).squareRoot()
-        f.layerNorm(x: bX, w: l.ln1w, b: l.ln1b, y: bNorm, n: embd,
-                    rows: n, eps: cfg.eps)
-        f.f16Gemm(l.qkvW, X: bNorm, out: bQkv, K: embd, M: 3 * embd, N: n)
-        f.addBiasRows(x: bQkv, bias: l.qkvB, m: 3 * embd, rows: n)
-        f.visionRope(x: bQkv, cos: t.ropeCos, sin: t.ropeSin,
-                     rowStride: 3 * embd, off: 0, headDim: hd,
-                     nHead: cfg.heads, N: n)
-        f.visionRope(x: bQkv, cos: t.ropeCos, sin: t.ropeSin,
-                     rowStride: 3 * embd, off: embd, headDim: hd,
-                     nHead: cfg.heads, N: n)
-        f.visionAttn(qkv: bQkv, out: bCtx, n: n, embd: embd, hd: hd,
-                     nHead: cfg.heads, scale: scale)
-        f.f16Gemm(l.outW, X: bCtx, out: bTmp, K: embd, M: embd, N: n)
-        f.addBiasRows(x: bTmp, bias: l.outB, m: embd, rows: n)
-        f.add(x: bX, y: bTmp, n: n * embd)
-        f.layerNorm(x: bX, w: l.ln2w, b: l.ln2b, y: bNorm, n: embd,
-                    rows: n, eps: cfg.eps)
-        f.f16Gemm(l.upW, X: bNorm, out: bFF, K: embd, M: cfg.ff, N: n)
-        f.addBiasRows(x: bFF, bias: l.upB, m: cfg.ff, rows: n)
-        f.gelu(x: bFF, n: n * cfg.ff)
-        f.f16Gemm(l.downW, X: bFF, out: bTmp, K: cfg.ff, M: embd, N: n)
-        f.addBiasRows(x: bTmp, bias: l.downB, m: embd, rows: n)
-        f.add(x: bX, y: bTmp, n: n * embd)
-    }
-
-    private func merge(_ f: MetalEnc, _ n: Int) {
-        let embd = cfg.embd
-        f.layerNorm(x: bX, w: postW, b: postB, y: bNorm, n: embd, rows: n,
-                    eps: cfg.eps)
-        // The merger's concat is a pure reshape over merge-ordered rows.
+    private func merge(_ b: inout TowerBuilder) {
         let m2 = cfg.merge * cfg.merge
-        let mIn = embd * m2
-        let mTok = n / m2
-        f.f16Gemm(mm0W, X: bNorm, out: bTmp, K: mIn, M: mIn, N: mTok)
-        f.addBiasRows(x: bTmp, bias: mm0B, m: mIn, rows: mTok)
-        f.gelu(x: bTmp, n: mTok * mIn)
-        f.f16Gemm(mm2W, X: bTmp, out: bOut, K: mIn, M: cfg.projDim, N: mTok)
-        f.addBiasRows(x: bOut, bias: mm2B, m: cfg.projDim, rows: mTok)
+        let wide = cfg.embd * m2
+        let tokens = b.s.rows / m2
+        b.part()
+        b.norm(bufs.x, postW, postB, to: bufs.norm)
+        b.product(mm0, bufs.norm, bufs.tmp, rows: tokens)
+        b.bias(bufs.tmp, mm0B, width: wide, rows: tokens)
+        b.curve(bufs.tmp, tokens * wide)
+        b.product(mm2, bufs.tmp, bufs.out, rows: tokens)
+        b.bias(bufs.out, mm2B, width: cfg.projDim, rows: tokens)
+        b.close()
     }
 
     // One vectorized vImage pass: a scalar loop over ~250M params is seconds.

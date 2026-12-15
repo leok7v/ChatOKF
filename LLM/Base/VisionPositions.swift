@@ -39,6 +39,8 @@ public struct SoftPlan {
     public let feats: [[Float]]
     public let places: [(Int32, Int32, Int32)]
     public let shift: Int
+    let base: Int
+    let entry: Int
 
     public init(_ ids: [Int32], _ soft: [SoftSpan], merge: Int, base: Int,
                 shift: Int) {
@@ -66,6 +68,21 @@ public struct SoftPlan {
         self.feats = feats
         places = made.pos
         self.shift = made.next - (base + ids.count)
+        self.base = base
+        entry = shift
+    }
+
+    public func shift(after rows: Int) -> Int {
+        var out = shift
+        if rows == 0 {
+            out = entry
+        } else if rows < places.count {
+            let far = places[..<rows].reduce(Int32.min) { most, p in
+                max(most, max(p.0, max(p.1, p.2)))
+            }
+            out = Int(far) + 1 - (base + rows)
+        }
+        return out
     }
 
     public func feature(_ g: Int, width: Int) -> ArraySlice<Float>? {

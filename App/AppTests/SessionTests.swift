@@ -616,7 +616,7 @@ struct ByteMarks {
     }
 }
 
-private final class LaneBackend: Loom, Tokenizing, @unchecked Sendable {
+final class LaneBackend: Loom, Tokenizing, @unchecked Sendable {
     let eosId: Int32 = -1
     var eosIds: Set<Int32> { [eosId] }
     var bosToken: String { "" }
@@ -629,14 +629,29 @@ private final class LaneBackend: Loom, Tokenizing, @unchecked Sendable {
     private var fed: [UInt8] = []
     private var holding = false
     private var held = false
+    private var answers = false
     private let gate = DispatchSemaphore(value: 0)
     private var heard: (@Sendable (String) -> Void)?
+
+    static let note = ConversationNote(
+        conversation: UUID(), title: "A walk",
+        asked: ["where do I walk the dog"], concludes: true)
 
     var crossed: Int { lock.withLock { overlaps } }
 
     var isHeld: Bool { lock.withLock { held } }
 
     func holdNextExtend() { lock.withLock { holding = true } }
+
+    func answer() { lock.withLock { answers = true } }
+
+    func reached() async -> Bool {
+        let deadline = Date().addingTimeInterval(5)
+        while !isHeld && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return isHeld
+    }
 
     func onFeed(_ hook: @escaping @Sendable (String) -> Void) {
         lock.withLock { heard = hook }
@@ -705,7 +720,7 @@ private final class LaneBackend: Loom, Tokenizing, @unchecked Sendable {
         }
         let hook = lock.withLock { heard }
         hook?(decode(ids))
-        return eosId
+        return lock.withLock { answers } ? 65 : eosId
     }
 
     func decode(_ token: Int32) -> Int32 {
@@ -767,6 +782,16 @@ private struct SplitMix {
                               reasoningEffortSlot: 1, thinkTokenCap: 200)
     }
 
+    private func laned(_ backend: LaneBackend) -> Session {
+        let session = Session(modelName: "lane-test",
+                              systemPrompt: "You are a bot.")
+        session.installBackend(Lane(engine: backend, tokenizer: backend),
+                               template: template, vocabSize: 256,
+                               presets: .greedy)
+        session.makeSession(config(false)) { _ in }
+        return session
+    }
+
     private func turn(_ session: Session) -> Task<Void, Never> {
         let sent = session.sendText(prompt: "hi", display: "hi", docs: [],
                                     thinkTokenCap: 200, thinkingActive: false)
@@ -814,12 +839,7 @@ private struct SplitMix {
 
     private func shuffled(_ seed: UInt64) async {
         let backend = LaneBackend()
-        let session = Session(modelName: "lane-test",
-                              systemPrompt: "You are a bot.")
-        session.installBackend(Lane(engine: backend, tokenizer: backend),
-                               template: template, vocabSize: 256,
-                               presets: .greedy)
-        session.makeSession(config(false)) { _ in }
+        let session = laned(backend)
         session.primeSession()
         var rng = SplitMix(seed)
         var want = false
@@ -845,14 +865,34 @@ private struct SplitMix {
         }
     }
 
+    func testAMessageThatWaitsForATitleSkipsTheNoteAfterIt() async throws {
+        let backend = LaneBackend()
+        let session = laned(backend)
+        backend.answer()
+        session.primeSession()
+        await turn(session).value
+        await session.memories.awaitOpen()
+        try XCTSkipUnless(session.memories.isOpen, "no encoder pack")
+        for hurries in [false, true] {
+            backend.forget()
+            backend.holdNextExtend()
+            session.runMetaTurns(titled: true, wantsFollowup: false,
+                                 conversation: LaneBackend.note,
+                                 onTitle: { _ in }, onFollowup: { _ in },
+                                 onNoted: {})
+            let reached = await backend.reached()
+            XCTAssertTrue(reached, "no title was asked")
+            if hurries { session.hurryMeta() }
+            backend.release()
+            await session.awaitMeta()
+            XCTAssertEqual(backend.fedText.contains("episode note"), !hurries)
+        }
+        XCTAssertEqual(backend.crossed, 0)
+    }
+
     func testATurnStoppedBeforeItEntersTheEngineNeverEntersIt() async throws {
         let backend = LaneBackend()
-        let session = Session(modelName: "lane-test",
-                              systemPrompt: "You are a bot.")
-        session.installBackend(Lane(engine: backend, tokenizer: backend),
-                               template: template, vocabSize: 256,
-                               presets: .greedy)
-        session.makeSession(config(false)) { _ in }
+        let session = laned(backend)
         let chat = try XCTUnwrap(session.session)
         let late = expectation(description: "the stopped turn fed the engine")
         late.isInverted = true

@@ -1,9 +1,7 @@
 import Foundation
 import LLM
 
-public var installedGB: Int {
-    Int((ProcessInfo.processInfo.physicalMemory + (1 << 29)) >> 30)
-}
+public var installedGB: Int { Machine.gigabytes }
 
 #if DEBUG
 public let debugBuild = true
@@ -86,6 +84,7 @@ public enum Models {
         var shift = ChatSession.ShiftMode.off
         var judges = true
         var simple = false
+        var brief = false
         var thinks = false
         var phone: ClosedRange<Int>? = nil
         var mac: Int? = nil
@@ -107,7 +106,7 @@ public enum Models {
              phone: 7...Int.max, mac: 8),
         Card(name: fallback, display: "Bonsai2 2B",
              blurb: "Quick everyday answers. The lightest.", judges: false,
-             phone: 0...4, mac: 0),
+             brief: true, phone: 0...4, mac: 0),
         Card(name: inkling, display: "Inkling",
              blurb: "Thinks before every answer. Quick in long "
                  + "conversations.", thinks: true, mac: 24),
@@ -170,6 +169,10 @@ public enum Models {
 
     public static func isSimple(_ name: String) -> Bool {
         cards[name]?.simple ?? false
+    }
+
+    public static func isBrief(_ name: String) -> Bool {
+        cards[name]?.brief ?? false
     }
 
     public static func judges(_ name: String) -> Bool {

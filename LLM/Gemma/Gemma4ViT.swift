@@ -21,18 +21,18 @@ public struct Gemma4VisionConfig {
     public var patchDim: Int { patchSize * patchSize * 3 }
 
     init(_ g: GGUF) throws {
-        func i(_ k: String) -> Int { g.int("gemma4.vision." + k)! }
-        embd = i("embedding_length")
-        layers = i("block_count")
-        patchSize = i("patch_size")
-        poolKernel = i("pool_kernel")
-        maxSoftTokens = i("max_soft_tokens")
-        ropeTheta = Float(g.double("gemma4.vision.rope_theta")!)
-        eps = Float(g.double("gemma4.attention.layer_norm_rms_epsilon")!)
-        headDim = g.tensor("v.blk.0.attn_q_norm.weight").dims[0]
-        heads = g.tensor("v.blk.0.attn_q.weight").dims[1] / headDim
-        ff = g.tensor("v.blk.0.ffn_gate.weight").dims[1]
-        posTable = g.tensor("v.position_embd.weight").dims[1]
+        let v = "gemma4.vision."
+        embd = try HeaderKey.int(g, v + "embedding_length")
+        layers = try HeaderKey.int(g, v + "block_count")
+        patchSize = try HeaderKey.int(g, v + "patch_size")
+        poolKernel = try HeaderKey.int(g, v + "pool_kernel")
+        maxSoftTokens = try HeaderKey.int(g, v + "max_soft_tokens")
+        ropeTheta = try HeaderKey.real(g, v + "rope_theta")
+        eps = try HeaderKey.real(g, Gemma4Config.epsilon)
+        headDim = try g.tensor("v.blk.0.attn_q_norm.weight").dims[0]
+        heads = try g.tensor("v.blk.0.attn_q.weight").dims[1] / headDim
+        ff = try g.tensor("v.blk.0.ffn_gate.weight").dims[1]
+        posTable = try g.tensor("v.position_embd.weight").dims[1]
         activation = try GemmaActivation.read(g, "gemma4.vision.activation")
     }
 }
@@ -77,14 +77,26 @@ public final class Gemma4ViT {
 
     private let srq: [String: SRQ]
 
+    static let products = ["attn_q", "attn_k", "attn_v", "attn_out",
+                           "ffn_gate", "ffn_up", "ffn_down"]
+    static let norms = ["ln1", "attn_q_norm", "attn_k_norm",
+                        "post_attn_norm", "ln2", "post_ffn_norm"]
+
+    static func names(_ layers: Int) -> [String] {
+        (0..<layers).flatMap { il in
+            (products + norms).map { tag in "v.blk.\(il).\(tag).weight" }
+        } + ["v.patch_embd.weight", "mm.vision.weight"]
+    }
+
     public init(_ model: Gemma4Model) throws {
         gguf = model.gguf
         cfg = try Gemma4VisionConfig(model.gguf)
-        posEmbd = Dense.floats(model.gguf.tensor("v.position_embd.weight"))
+        posEmbd = Dense.floats(
+            try model.gguf.tensor("v.position_embd.weight"))
+        _ = try model.gguf.all(Gemma4ViT.names(cfg.layers))
         var scales: [String: SRQ] = [:]
         for il in 0..<cfg.layers {
-            for tag in ["attn_q", "attn_k", "attn_v", "attn_out",
-                        "ffn_gate", "ffn_up", "ffn_down"] {
+            for tag in Gemma4ViT.products {
                 let name = "v.blk.\(il).\(tag).weight"
                 scales[name] = SRQ(model.gguf, name)
             }
@@ -96,7 +108,7 @@ public final class Gemma4ViT {
     // clamp.
     private func linear(_ name: String, _ x: [Float], _ n: Int,
                         _ inDim: Int, _ outDim: Int) -> [Float] {
-        (srq[name] ?? SRQ.none).dense(gguf.tensor(name), x, n, inDim, outDim)
+        (srq[name] ?? SRQ.none).dense(gguf.known(name), x, n, inDim, outDim)
     }
 
     public func forward(pixels: [Float], pos: [(Int, Int)])
@@ -170,7 +182,7 @@ public final class Gemma4ViT {
                        _ rope: (cos: [Float], sin: [Float])) {
         let e = cfg.embd
         func w(_ s: String) -> [Float] {
-            Dense.floats(gguf.tensor("v.blk.\(il).\(s)"))
+            Dense.floats(gguf.known("v.blk.\(il).\(s)"))
         }
         var h = x
         rmsRows(&h, e, n, w("ln1.weight"))
@@ -203,8 +215,8 @@ public final class Gemma4ViT {
         var q = linear("v.blk.\(il).attn_q.weight", h, n, e, nH * d)
         var k = linear("v.blk.\(il).attn_k.weight", h, n, e, nH * d)
         var v = linear("v.blk.\(il).attn_v.weight", h, n, e, nH * d)
-        let qn = Dense.floats(gguf.tensor("v.blk.\(il).attn_q_norm.weight"))
-        let kn = Dense.floats(gguf.tensor("v.blk.\(il).attn_k_norm.weight"))
+        let qn = Dense.floats(gguf.known("v.blk.\(il).attn_q_norm.weight"))
+        let kn = Dense.floats(gguf.known("v.blk.\(il).attn_k_norm.weight"))
         GK.rmsnormRows(&q, d: d, rows: n * nH, w: qn, eps: cfg.eps)
         GK.rmsnormRows(&k, d: d, rows: n * nH, w: kn, eps: cfg.eps)
         // v_norm is scale-free and leaves no tensor, exactly as in the text
@@ -315,13 +327,13 @@ public final class Gemma4ViT {
     // A SCALE-FREE norm then a plain projection tames the tower's four-orders
     // range.
     func project(_ tower: [Float], _ rows: Int) -> [Float] {
-        GK.projected(gguf.tensor("mm.vision.weight"), tower, rows, cfg.embd,
+        GK.projected(gguf.known("mm.vision.weight"), tower, rows, cfg.embd,
                      eps: cfg.eps)
     }
 
     private func matrix(_ name: String, _ inDim: Int,
                         _ outDim: Int) -> [Float] {
-        Dense.transposedFloats(gguf.tensor(name), inDim, outDim)
+        Dense.transposedFloats(gguf.known(name), inDim, outDim)
     }
 
     private func rmsRows(_ x: inout [Float], _ d: Int, _ rows: Int,

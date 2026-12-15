@@ -5,9 +5,16 @@ private struct Q4Scratch {
     let x, r, xn, li, lo, gate, cur, out: MTLBuffer
     let qkv, z, beta, alpha, betaG, g, convOut, o: MTLBuffer
     let qFull, q, aGate, k1, v1, attnOut: MTLBuffer
-    let logits, moe, xe, eg, eu, ey, sg, su, sy, ss: MTLBuffer
+    let logits, moe, sg, su, sy, ss: MTLBuffer
     let picks, weights, ids, cells, count: MTLBuffer
     let emb, key, value, kn, qn, gated, normed: MTLBuffer
+
+    var table: [MTLBuffer] {
+        [x, r, xn, li, lo, gate, cur, out, qkv, z, beta, alpha, betaG, g,
+         convOut, o, qFull, q, aGate, k1, v1, attnOut, logits, moe, sg, su,
+         sy, ss, picks, weights, ids, cells, count, emb, key, value, kn, qn,
+         gated, normed]
+    }
 
     init(_ ctx: MetalContext, _ c: QwenConfig, _ s: Qwen4Shape, N: Int) {
         let n = c.nEmbd, wide = n * s.streams
@@ -22,9 +29,8 @@ private struct Q4Scratch {
         qFull = f(hd * 2 * c.nHead); q = f(hd * c.nHead)
         aGate = f(hd * c.nHead); k1 = f(hd * c.nHeadKV)
         v1 = f(hd * c.nHeadKV); attnOut = f(hd * c.nHead)
-        logits = f(s.experts); moe = f(n); xe = f(n); eg = f(s.expertFF)
-        eu = f(s.expertFF); ey = f(n); sg = f(s.sharedFF); su = f(s.sharedFF)
-        sy = f(n); ss = f(1)
+        logits = f(s.experts); moe = f(n); sg = f(s.sharedFF)
+        su = f(s.sharedFF); sy = f(n); ss = f(1)
         picks = ctx.makeU32(N * s.used)
         weights = f(s.used)
         ids = ctx.makeU32(N)
@@ -58,9 +64,9 @@ public final class Qwen4MetalEngine {
     private var scratch: Q4Scratch?
     private var scratchRows = 0
     private var gpuFault = false
-    private var drafter: Qwen4MetalDraft?
+    private(set) var drafter: Qwen4MetalDraft?
     private var vLogits: MTLBuffer?
-    private var savedHist: MTLBuffer
+    private let savedHist: MTLBuffer
     private var cycle: Cycle?
     private var recSlot = 0
     private var ring = StateRing.inPlace
@@ -86,7 +92,7 @@ public final class Qwen4MetalEngine {
         }
         map = model.gguf.map
         ctx = try MetalContext(model.gguf)
-        try ctx.prewarm()
+        try ctx.prewarm(KernelFamily.qwen4 | KernelFamily.gdn)
         let c = cfg
         let pages = MetalKVPool.pagesFor(model.gguf, P: 512)
         for il in 0..<c.nLayer {
@@ -115,9 +121,9 @@ public final class Qwen4MetalEngine {
         dEu = ctx.makeF32(most * used * shape.expertFF)
         dEy = ctx.makeF32(most * used * c.nEmbd)
         if let ds = try DraftShape(model.gguf) {
-            drafter = Qwen4MetalDraft(model.gguf, ds, ctx: ctx, map: map,
-                                      embed: model.tokEmbd,
-                                      head: model.output)
+            drafter = try Qwen4MetalDraft(model.gguf, ds, ctx: ctx,
+                                          embed: model.tokEmbd,
+                                          head: model.output)
             tapLayers = ds.targets
         }
         reset()
@@ -163,11 +169,9 @@ public final class Qwen4MetalEngine {
 
     private func commit(_ cb: MTLCommandBuffer, _ tag: String) {
         cb.commit()
-        cb.waitUntilCompleted()
-        let ok = GPUGate.shared.verdict(inflight + [cb], tag)
-        for done in inflight + [cb] { ctx.clock.add(done) }
+        let ok = GPUGate.shared.settled(inflight + [cb], tag, ctx,
+                                        touching: stores)
         inflight = []
-        for (_, pool) in stores { pool.touch() }
         if !ok { gpuFault = true }
     }
 
@@ -203,21 +207,15 @@ public final class Qwen4MetalEngine {
         return out
     }
 
-    public func profile(_ ids: [Int32]) -> [(kernel: String, ms: Double)] {
+    public func profiled(_ ids: [Int32]) -> [ProfileRow] {
         let prof = GPUProfile(ctx: ctx)
         profiler = prof
         chunk(ids)
         profiler = nil
-        var by: [String: Double] = [:]
-        for row in prof.rows {
-            let kind = row.tensor.split(separator: ".")
-                .drop { part in part == "blk" || Int(part) != nil }
-                .joined(separator: ".")
-            let gb = Double(row.bytes) / 1e6 / max(row.ms, 1e-6)
-            by[row.kernel + " " + kind, default: 0] += row.ms
-            by["  GB/s " + row.kernel + " " + kind] = gb
+        return prof.rows.map { r in
+            ProfileRow(kernel: r.kernel, tensor: r.tensor, bytes: r.bytes,
+                       ms: r.ms)
         }
-        return by.map { k, v in (k, v) }.sorted { a, b in a.ms > b.ms }
     }
 
     private func open() -> Pass {
@@ -252,21 +250,23 @@ public final class Qwen4MetalEngine {
 
     private func settle(_ c: Cycle, _ m: Int) {
         GPUGate.shared.pace()
-        let p = plain()
+        let p = plain(), wide = cfg.nEmbd * shape.streams
+        let d = shape.indexDim, pool = shape.pool
+        var s = Sheet.loose(ctx)
         if let ple = shape.ple, let b = scratch {
-            p.f.q4PleHist(x: b.normed, old: savedHist, hist: hist,
-                          wide: cfg.nEmbd * shape.streams, cols: ple.history,
-                          m: m)
+            s.g.kernel(.q4PleHist, [s.w.whole(b.normed),
+                                    s.w.whole(savedHist), s.w.whole(hist)],
+                       [.k(wide), .k(ple.history), .k(m)], grid: .k(wide))
         }
         for (il, pair) in carries {
             let at = c.carryAt[il] ?? 0
-            p.f.q4Carry(raw: stage[il]!, from: pair[at], to: pair[1 - at],
-                        args: Q4CarryArgs(dim: UInt32(shape.indexDim),
-                                          pos0: UInt32(c.p0), n: UInt32(m),
-                                          carried: UInt32(c.p0 % shape.pool),
-                                          pool: UInt32(shape.pool)))
+            s.g.kernel(.q4Carry, [s.w.whole(stage[il]!), s.w.whole(pair[at]),
+                                  s.w.whole(pair[1 - at])],
+                       [.k(d), .k(c.p0), .k(m), .k(c.p0 % pool), .k(pool)],
+                       grid: .k(pool * d))
             carryAt[il] = 1 - at
         }
+        s.run(p.f, area, owner: "the settle of Qwen4", serial: serial)
         p.e.endEncoding()
         commit(p.cb, "q4.settle")
         for (_, pool) in kv { pool.truncate(to: c.p0 + m) }
@@ -285,7 +285,7 @@ public final class Qwen4MetalEngine {
     private var firsts: [Int32] = []
     private var uploaded = 0
     private var bFirsts: MTLBuffer?
-    private var bPos3: MTLBuffer?
+    private var bPos3, bTimes: MTLBuffer?
 
     private func cutFirsts(_ at: Int) {
         let keep = (at + shape.pool - 1) / shape.pool * 3
@@ -340,15 +340,17 @@ public final class Qwen4MetalEngine {
         }
     }
 
-    private func pos3(_ triples: [(Int32, Int32, Int32)]) -> MTLBuffer {
-        bPos3 = grown(bPos3, triples.count * 3)
-        let dst = bPos3!.contents().assumingMemoryBound(to: Int32.self)
+    private func pos3(_ triples: [(Int32, Int32, Int32)],
+                      _ held: inout MTLBuffer?) -> MTLBuffer {
+        let out = grown(held, triples.count * 3)
+        let dst = out.contents().assumingMemoryBound(to: Int32.self)
         for (k, t) in triples.enumerated() {
             dst[k * 3] = t.0
             dst[k * 3 + 1] = t.1
             dst[k * 3 + 2] = t.2
         }
-        return bPos3!
+        held = out
+        return out
     }
 
     private func chunk(_ ids: [Int32], all: Bool = false,
@@ -356,7 +358,6 @@ public final class Qwen4MetalEngine {
         let N = ids.count
         GPUGate.shared.pace()
         let b = rows(N)
-        let c = cfg
         let soft = softRows(N, at: at)
         let image = shape.ple?.image ?? 0
         let heard = ids.indices.map { k in
@@ -364,7 +365,9 @@ public final class Qwen4MetalEngine {
         }
         let triples = places(N, at: at)
         noteFirsts(triples)
-        let rope = soft.isEmpty ? nil : pos3(triples)
+        let rope = soft.isEmpty ? nil : pos3(triples, &bPos3)
+        let times = soft.isEmpty
+            ? nil : pos3(triples.map { t in (t.0, t.0, t.0) }, &bTimes)
         fillIds(b.ids, ids)
         let pleRows = timed("ple") {
             shape.ple.map { p in pleInput(heard, p, b) } ?? false
@@ -373,28 +376,21 @@ public final class Qwen4MetalEngine {
         var p = open()
         ring = StateRing(slot0: recSlot,
                          slots: keep ? Qwen4MetalEngine.slots : 1)
-        if keep { p.f.q4Copy(src: hist, dst: savedHist, n: hist.length / 4) }
-        if soft.isEmpty {
-            p.f.embedBatch(ids: b.ids, weightOff: off(model.tokEmbd),
-                           out: b.x, nEmbd: c.nEmbd, N: N,
-                           type: model.tokEmbd.type)
+        if keep {
+            Runner.run(aside.g, 0 ..< aside.g.ops.count, p.f,
+                       aside.frame(area), serial: serial)
         }
-        p.f.q4Spread(x: b.x, r: b.r, n: c.nEmbd, streams: shape.streams,
-                     N: N)
-        p = timed("layers") { layers(p, b, N: N, ple: pleRows, rope: rope) }
+        if all { vLogits = grown(vLogits, N * cfg.nVocab) }
+        p = timed("layers") {
+            layers(p, b, N: N, ple: pleRows, rope: rope, all: all)
+        }
         if let d = drafter, let fs = feats {
-            d.inject(p.f, feats: fs, rows: N, pos: pos)
+            d.inject(p.f, feats: fs, rows: N, pos: pos + ropeShift,
+                     pos3: times, serial: serial)
         }
-        mix(p.f, w.head, b, N: N)
-        if all {
-            vLogits = grown(vLogits, N * c.nVocab)
-            p.f.gemm(model.output, X: b.cur, out: vLogits!,
-                     off: off(model.output), N: N)
-        } else {
-            let last = (N - 1) * c.nEmbd * MemoryLayout<Float>.stride
-            p.f.gemv(model.output, x: b.cur, out: bLogits,
-                     off: off(model.output), xOffBytes: last)
-        }
+        let g = run!.g
+        Runner.run(g, g.marks[2 * cfg.nLayer] ..< g.ops.count, p.f,
+                   run!.frame, serial: serial)
         if let prof = profiler {
             prof.close(p.f.sync)
         } else {
@@ -409,57 +405,151 @@ public final class Qwen4MetalEngine {
         }
     }
 
-    private func layers(_ start: Pass, _ b: Q4Scratch, N: Int,
-                        ple pleRows: Bool, rope: MTLBuffer?) -> Pass {
+    var serial = false
+    private lazy var area = ArgArea(ctx)
+    private lazy var aside: Sheet = {
+        var s = Sheet.loose(ctx)
+        let n = Val.k(hist.length / 4)
+        s.g.kernel(.q4Copy, [s.w.whole(hist), s.w.whole(savedHist)], [n],
+                   grid: n)
+        Verify.clean(s.g, s.frame(area), "the history of Qwen4")
+        return s
+    }()
+    private var graphs: [Int: Graph] = [:]
+    private lazy var wires = Wires(
+        ctx: ctx, scratch: Q4Slot.layers + Q4Slot.each * kv.count)
+    private var run: (g: Graph, frame: GraphFrame)?
+
+    private func indexerKeys(rows: Int)
+        -> [String: (tensor: GGUFTensor, ref: WeightRef)] {
+        var out: [String: (tensor: GGUFTensor, ref: WeightRef)] = [:]
+        for L in w.layers {
+            for t in [L.indexer?.k, L.indexer?.q].compactMap({ t in t })
+            where !Q4Builder.tiled32(t, rows: rows) {
+                out[t.name] = widened(t)
+            }
+        }
+        return out
+    }
+
+    private func grow(N: Int, sparse: Bool) {
+        let d = shape.indexDim, pool = shape.pool
+        for il in kv.keys {
+            stage[il] = grown(stage[il], N * d)
+            pooled[il] = grown(pooled[il], ((pos + N) / pool + 1) * d)
+            if carries[il] == nil {
+                carries[il] = [ctx.makeF32(pool * d), ctx.makeF32(pool * d)]
+                carryAt[il] = 0
+            }
+        }
+        if !tapLayers.isEmpty {
+            feats = grown(feats, N * cfg.nEmbd * tapLayers.count)
+        }
+        if sparse {
+            qIdx = grown(qIdx, N * shape.indexHeads * d)
+            scores = grown(scores, N * ((pos + N) / pool))
+            bits = grown(bits, N * ((pos + N) / pool / 32 + 1))
+        }
+        if N > Qwen4MetalEngine.narrow {
+            let n = cfg.nEmbd, ff = shape.expertFF, P = N * shape.used
+            bSeat = grown(bSeat, max((N * shape.experts + 3) / 4, P))
+            bShare = grown(bShare, P)
+            bTiles = grown(bTiles, (P / 32 + shape.experts) * 3)
+            bGrid = grown(bGrid, 6)
+            bInv = grown(bInv, P)
+            bXe = grown(bXe, P * n)
+            bEg = grown(bEg, P * ff)
+            bEu = grown(bEu, P * ff)
+            bEy = grown(bEy, P * n)
+        }
+    }
+
+    private func prepare(_ b: Q4Scratch, N: Int, ple pleRows: Bool,
+                         rope: MTLBuffer?, all: Bool) {
+        let narrow = N <= Qwen4MetalEngine.narrow ? N : 0
+        let regime = Q4Regime(
+            rows: narrow,
+            still: N == 1 && ring.slots == 1 && ring.slot0 == 0,
+            picture: rope != nil, ple: pleRows, groups: groups, all: all)
+        let pool = shape.pool, sparse = !dense(N)
+        let width = (pos + N) / pool
+        grow(N: N, sparse: sparse)
+        let fresh = graphs[regime.key] == nil
+        if fresh {
+            graphs[regime.key] = Q4Builder.build(
+                Q4Parts(model: model, shape: shape, w: w, conv: conv,
+                        rec: rec, pools: kv,
+                        wide: indexerKeys(rows: narrow), logits: bLogits,
+                        taps: tapLayers),
+                regime, &wires)
+        }
+        let spare = hist
+        var bufs = b.table + [
+            hist, routeArgs, dEg, dEu, dEy, bFirsts ?? spare, rope ?? spare,
+            qIdx ?? spare, scores ?? spare, bits ?? spare, bSeat ?? spare,
+            bShare ?? spare, bTiles ?? spare, bGrid ?? spare, bInv ?? spare,
+            bXe ?? spare, bEg ?? spare, bEu ?? spare, bEy ?? spare,
+            vLogits ?? spare, feats ?? spare,
+        ]
+        for il in kv.keys.sorted() {
+            let at = carryAt[il]!
+            bufs += [stage[il]!, pooled[il]!, carries[il]![at],
+                     carries[il]![1 - at]]
+            carryAt[il] = 1 - at
+        }
+        let masked = sparse && N > MetalEnc.narrowMax
+        let frame = GraphFrame(
+            bufs: bufs + wires.fixed, tensors: wires.tensors,
+            refs: wires.refs, pools: wires.pools,
+            vars: [N, pos, pos + ropeShift, ring.slot0, ring.slots,
+                   pos / pool, width - pos / pool, pos % pool, width,
+                   width / 32 + 1, sparse ? 1 : 0, masked ? 1 : 0,
+                   width * N]
+                + [Int](repeating: 0, count: 2 * shape.experts),
+            area: area, srqs: wires.srqs)
+        if fresh { Verify.clean(graphs[regime.key]!, frame, "Qwen4") }
+        run = (graphs[regime.key]!, frame)
+    }
+
+    private func graphLayer(_ start: Pass, _ il: Int, _ b: Q4Scratch,
+                            N: Int, ple pleRows: Bool) -> Pass {
+        let L = w.layers[il]
+        if L.ple != nil && pleRows { gathered() }
+        let g = run!.g
+        Runner.run(g, g.marks[2 * il] ..< g.marks[2 * il + 1], start.f,
+                   run!.frame, serial: serial)
+        if routerPairs != nil {
+            routerPairs!.append(routerPair(start.f, L.moe.router, b, N: N))
+        }
+        return play(start, g, g.marks[2 * il + 1] ..< g.marks[2 * il + 2])
+    }
+
+    private func play(_ start: Pass, _ g: Graph, _ range: Range<Int>)
+        -> Pass {
+        let end = range.upperBound
         var p = start
-        var il = 0
-        while il < cfg.nLayer && !gpuFault {
-            p = flushed(layer(p, il, b, N: N, ple: pleRows, rope: rope), il)
-            il += 1
+        var at = Runner.resume(g, range, p.f, &run!.frame, serial: serial)
+        while at < end {
+            p = cut(p, "q4.layer")
+            at = Runner.resume(g, at + 1 ..< end, p.f, &run!.frame,
+                               serial: serial)
         }
         return p
     }
 
-    private func layer(_ start: Pass, _ il: Int, _ b: Q4Scratch, N: Int,
-                       ple pleRows: Bool, rope: MTLBuffer?) -> Pass {
-        let c = cfg
-        let L = w.layers[il]
+    private func layers(_ start: Pass, _ b: Q4Scratch, N: Int,
+                        ple pleRows: Bool, rope: MTLBuffer?,
+                        all: Bool) -> Pass {
         var p = start
-        if let k = tapLayers.firstIndex(of: il) {
-            let n = cfg.nEmbd
-            feats = grown(feats, N * n * tapLayers.count)
-            p.f.q4Mean(r: b.r, dst: feats!, n: n, streams: shape.streams,
-                       stride: n * tapLayers.count, off: k * n, N: N)
+        prepare(b, N: N, ple: pleRows, rope: rope, all: all)
+        Runner.run(run!.g, 0 ..< run!.g.marks[0], p.f, run!.frame,
+                   serial: serial)
+        var il = 0
+        while il < cfg.nLayer && !gpuFault {
+            p = flushed(graphLayer(p, il, b, N: N, ple: pleRows), il)
+            il += 1
         }
-        if let ple = L.ple, pleRows {
-            gathered()
-            encodePLE(p.f, ple, b, N: N)
-        }
-        mix(p.f, L.attnMix, b, N: N)
-        if let g = L.gdn {
-            gdnLayer(p.f, g, il, b, N: N)
-        } else {
-            let sparse = !dense(N)
-            pick(p.f, L.indexer!, il, b, N: N, sparse: sparse, rope: rope)
-            attnLayer(p.f, L.attn!, il, b, N: N, sparse: sparse, rope: rope)
-        }
-        p.f.q4Combine(r: b.r, out: b.out, li: b.li, n: c.nEmbd,
-                      streams: shape.streams, width: width,
-                      rank: shape.rank, N: N)
-        mix(p.f, L.ffnMix, b, N: N)
-        shared(p.f, L.moe, b, N: N)
-        if N <= Qwen4MetalEngine.narrow {
-            decodeExperts(p.f, L.moe, b, N: N)
-        } else if grouped(L.moe) && groups {
-            groupedExperts(p.f, L.moe, b, N: N)
-        } else {
-            p = cut(p, "q4.layer")
-            let routed = timed("route") { route(b, N: N) }
-            looped(p.f, L.moe, b, routed, N: N)
-        }
-        p.f.q4Combine(r: b.r, out: b.moe, li: b.li, n: c.nEmbd,
-                      streams: shape.streams, width: width,
-                      rank: shape.rank, N: N)
+        gathered()
         return p
     }
 
@@ -484,52 +574,6 @@ public final class Qwen4MetalEngine {
         (pos + N) / shape.pool <= shape.indexTop / shape.pool
     }
 
-    private func pick(_ f: MetalEnc, _ ix: Qwen4Indexer, _ il: Int,
-                      _ b: Q4Scratch, N: Int, sparse: Bool,
-                      rope: MTLBuffer?) {
-        let d = shape.indexDim, pool = shape.pool
-        stage[il] = grown(stage[il], N * d)
-        pooled[il] = grown(pooled[il], ((pos + N) / pool + 1) * d)
-        if carries[il] == nil {
-            carries[il] = [ctx.makeF32(pool * d), ctx.makeF32(pool * d)]
-            carryAt[il] = 0
-        }
-        let from = carries[il]![carryAt[il]!]
-        let to = carries[il]![1 - carryAt[il]!]
-        keys(f, ix.k, x: b.cur, out: stage[il]!, N: N)
-        let first = pos / pool, done = (pos + N) / pool
-        if done > first {
-            f.q4Pool(raw: stage[il]!, carry: from, pooled: pooled[il]!,
-                     normOff: off(ix.kNorm), firsts: bFirsts!,
-                     args: Q4PoolArgs(
-                         woff: off(ix.kNorm).local, dim: UInt32(d),
-                         pool: UInt32(pool), first: UInt32(first),
-                         pos0: UInt32(pos), carried: UInt32(pos % pool),
-                         nRot: UInt32(cfg.nRot), base: cfg.ropeBase,
-                         eps: cfg.eps), blocks: done - first)
-        }
-        f.q4Carry(raw: stage[il]!, from: from, to: to,
-                  args: Q4CarryArgs(dim: UInt32(d), pos0: UInt32(pos),
-                                    n: UInt32(N), carried: UInt32(pos % pool),
-                                    pool: UInt32(pool)))
-        carryAt[il] = 1 - carryAt[il]!
-        if sparse { score(f, ix, il, b, N: N, rope: rope) }
-    }
-
-    private func keys(_ f: MetalEnc, _ w: GGUFTensor, x: MTLBuffer,
-                      out: MTLBuffer, N: Int) {
-        if tiled32(w, N) {
-            f.gemm(w, X: x, out: out, off: off(w), N: N, exact: true)
-        } else {
-            let wide = widened(w)
-            f.gemmRows(wide.tensor, X: x, out: out, off: wide.ref, N: N)
-        }
-    }
-
-    private func tiled32(_ w: GGUFTensor, _ N: Int) -> Bool {
-        N > MetalEnc.narrowMax && w.dims[0] % 32 == 0
-    }
-
     private var wideKeys: [String: (tensor: GGUFTensor, ref: WeightRef)] = [:]
 
     private func widened(_ w: GGUFTensor)
@@ -548,39 +592,6 @@ public final class Qwen4MetalEngine {
                 WeightRef(buf: buf, local: 0))
         }
         return wideKeys[w.name]!
-    }
-
-    private func turn(_ f: MetalEnc, _ x: MTLBuffer, headDim: Int,
-                      heads: Int, N: Int, rope: MTLBuffer?) {
-        if let rope {
-            f.ropeMBatch(x: x, pos3: rope, headDim: headDim, nHead: heads,
-                         nRot: cfg.nRot, base: cfg.ropeBase, N: N)
-        } else {
-            f.ropeBatch(x: x, headDim: headDim, nHead: heads, nRot: cfg.nRot,
-                        base: cfg.ropeBase, basePos: pos + ropeShift, N: N)
-        }
-    }
-
-    private func score(_ f: MetalEnc, _ ix: Qwen4Indexer, _ il: Int,
-                       _ b: Q4Scratch, N: Int, rope: MTLBuffer?) {
-        let d = shape.indexDim, heads = shape.indexHeads, pool = shape.pool
-        let width = (pos + N) / pool
-        qIdx = grown(qIdx, N * heads * d)
-        scores = grown(scores, N * width)
-        keys(f, ix.q, x: b.cur, out: qIdx!, N: N)
-        f.rmsnormRows(x: qIdx!, xoff: 0, d: d, rows: N * heads,
-                      weightOff: off(ix.qNorm), eps: cfg.eps)
-        turn(f, qIdx!, headDim: d, heads: heads, N: N, rope: rope)
-        f.q4Score(q: qIdx!, pooled: pooled[il]!, score: scores!,
-                  args: Q4ScoreArgs(dim: UInt32(d), heads: UInt32(heads),
-                                    pool: UInt32(pool), pos0: UInt32(pos),
-                                    width: UInt32(width), n: UInt32(N),
-                                    scale: 1 / Float(d).squareRoot()))
-        f.q4Select(score: scores!, cells: b.cells, count: b.count,
-                   args: Q4SelectArgs(pool: UInt32(pool),
-                                      top: UInt32(shape.indexTop / pool),
-                                      pos0: UInt32(pos), width: UInt32(width),
-                                      stride: UInt32(cellStride)), N: N)
     }
 
     private func fillIds(_ buf: MTLBuffer, _ ids: [Int32]) {
@@ -622,173 +633,7 @@ public final class Qwen4MetalEngine {
         }
     }
 
-    private func encodePLE(_ f: MetalEnc, _ ple: Qwen4PLE, _ b: Q4Scratch,
-                           N: Int) {
-        let c = cfg, n = c.nEmbd, hc = shape.streams, p = shape.ple!
-        f.parallel {
-            f.gemm(ple.key, X: b.emb, out: b.key, off: off(ple.key), N: N)
-            f.gemm(ple.value, X: b.emb, out: b.value, off: off(ple.value),
-                   N: N)
-        }
-        f.q4GroupedNorm(x: b.key, weightOff: off(ple.normKey), y: b.kn, n: n,
-                        streams: hc, rows: N * hc, eps: c.eps)
-        f.q4GroupedNorm(x: b.r, weightOff: off(ple.normQuery), y: b.qn,
-                        n: n, streams: hc, rows: N * hc, eps: c.eps)
-        f.q4PleGate(key: b.kn, query: b.qn, value: b.value, gated: b.gated,
-                    n: n, streams: hc, N: N)
-        f.q4GroupedNorm(x: b.gated, weightOff: off(ple.normConv),
-                        y: b.normed, n: n, streams: hc, rows: N * hc,
-                        eps: c.eps)
-        f.q4PleConv(x: b.normed, gated: b.gated, r: b.r, hist: hist,
-                    weightOff: off(ple.conv), type: ple.conv.type,
-                    wide: n * hc, N: N,
-                    cols: p.history, kernel: p.kernel, dilation: p.gram)
-    }
-
-    private func mix(_ f: MetalEnc, _ m: Qwen4Mixer, _ b: Q4Scratch,
-                     N: Int) {
-        let c = cfg, n = c.nEmbd, hc = shape.streams
-        f.q4GroupedNorm(x: b.r, weightOff: off(m.norm), y: b.xn, n: n,
-                        streams: hc, rows: N * hc, eps: c.eps)
-        f.gemm(m.down, X: b.xn, out: b.li, off: off(m.down), N: N)
-        let cols = m.down.dims[1]
-        f.q4Lo(li: b.li, lo: b.lo, width: cols, rank: shape.rank,
-               streams: hc, N: N)
-        f.gemm(m.up, X: b.lo, out: b.gate, off: off(m.up), N: N)
-        f.q4Mix(xn: b.xn, gate: b.gate, cur: b.cur, n: n, streams: hc, N: N)
-    }
-
-    private func rowsOf(_ t: GGUFTensor, _ from: Int, _ count: Int)
-        -> GGUFTensor {
-        let k = t.dims[0]
-        let bytes = GGUF.rowByteCount(t.type, k)
-        return GGUFTensor(name: t.name, dims: [k, count], type: t.type,
-                          base: t.base + from * bytes,
-                          byteCount: count * bytes)
-    }
-
-    private func gdnLayer(_ f: MetalEnc, _ g: Qwen4GDN, _ il: Int,
-                          _ b: Q4Scratch, N: Int) {
-        let c = cfg
-        let qkv = rowsOf(g.qkvz, 0, c.convDim)
-        let z = rowsOf(g.qkvz, c.convDim, c.valueDim)
-        let beta = rowsOf(g.betaAlpha, 0, c.nVHead)
-        let alpha = rowsOf(g.betaAlpha, c.nVHead, c.nVHead)
-        f.parallel {
-            f.gemm(qkv, X: b.cur, out: b.qkv, off: off(qkv), N: N)
-            f.gemm(z, X: b.cur, out: b.z, off: off(z), N: N)
-            f.gemm(beta, X: b.cur, out: b.beta, off: off(beta), N: N)
-            f.gemm(alpha, X: b.cur, out: b.alpha, off: off(alpha), N: N)
-        }
-        f.parallel {
-            f.gdnGate(bPre: b.beta, aPre: b.alpha, dtOff: off(g.tail.dt),
-                      aOff: off(g.tail.a), beta: b.betaG, g: b.g,
-                      nV: c.nVHead, count: N * c.nVHead)
-            f.gdnConvBatch(qkvMixN: b.qkv, convState: conv[il]!,
-                           cwOff: off(g.tail.conv), outN: b.convOut,
-                           convDim: c.convDim, dConv: c.dConv, N: N,
-                           ring: ring)
-        }
-        f.l2normRowsBatch(x: b.convOut, d: c.dState,
-                          rowsPerTok: 2 * c.nKHead, tokStride: c.convDim,
-                          tokens: N, eps: c.eps)
-        f.gdnScanBatch(convOutN: b.convOut, keyDim: c.keyDim,
-                       valueDim: c.valueDim, convDim: c.convDim, gN: b.g,
-                       betaN: b.betaG, S: rec[il]!, oN: b.o, nV: c.nVHead,
-                       nK: c.nKHead, dS: c.dState,
-                       qScale: 1 / Float(c.dState).squareRoot(), N: N,
-                       ring: ring)
-        f.rmsnormRows(x: b.o, xoff: 0, d: c.dState, rows: N * c.nVHead,
-                      weightOff: off(g.tail.norm), eps: c.eps)
-        f.q4MulSigmoid(a: b.o, b: b.z, n: N * c.valueDim)
-        f.gemm(g.out, X: b.o, out: b.out, off: off(g.out), N: N)
-    }
-
-    private func attnLayer(_ f: MetalEnc, _ a: AttnWeights, _ il: Int,
-                           _ b: Q4Scratch, N: Int, sparse: Bool,
-                           rope: MTLBuffer?) {
-        let c = cfg
-        let kvDim = c.headDim * c.nHeadKV
-        f.parallel {
-            f.gemm(a.wq, X: b.cur, out: b.qFull, off: off(a.wq), N: N)
-            f.gemm(a.wk, X: b.cur, out: b.k1, off: off(a.wk), N: N)
-            f.gemm(a.wv, X: b.cur, out: b.v1, off: off(a.wv), N: N)
-        }
-        f.splitQGateBatch(qFullN: b.qFull, qN: b.q, gateN: b.aGate,
-                          hd: c.headDim, nH: c.nHead, N: N)
-        f.rmsnormRows(x: b.q, xoff: 0, d: c.headDim, rows: N * c.nHead,
-                      weightOff: off(a.qNorm), eps: c.eps)
-        f.rmsnormRows(x: b.k1, xoff: 0, d: c.headDim, rows: N * c.nHeadKV,
-                      weightOff: off(a.kNorm), eps: c.eps)
-        turn(f, b.q, headDim: c.headDim, heads: c.nHead, N: N, rope: rope)
-        turn(f, b.k1, headDim: c.headDim, heads: c.nHeadKV, N: N,
-             rope: rope)
-        let pool = kv[il]!
-        pool.appendBatch(N)
-        f.kvAppendBatch(kCurN: b.k1, vCurN: b.v1, kAddr: pool.kAddr,
-                        vAddr: pool.vAddr, pages: pool.residentPages,
-                        kvDim: kvDim, basePos: pos, P: pool.P, N: N)
-        let scale = 1 / Float(c.headDim).squareRoot()
-        if sparse && N <= MetalEnc.narrowMax {
-            f.attnList(q: b.q, kAddr: pool.kAddr, vAddr: pool.vAddr,
-                       pages: pool.residentPages, gate: b.aGate,
-                       out: b.attnOut, cells: b.cells, count: b.count,
-                       hd: c.headDim, nH: c.nHead, nKV: c.nHeadKV,
-                       kvDim: kvDim, P: pool.P, scale: scale,
-                       stride: cellStride, N: N)
-        } else if N <= MetalEnc.narrowMax {
-            f.attnRows(qN: b.q, kAddr: pool.kAddr, vAddr: pool.vAddr,
-                       pages: pool.residentPages, gateN: b.aGate,
-                       outN: b.attnOut, hd: c.headDim, nH: c.nHead,
-                       nKV: c.nHeadKV, kvDim: kvDim, P: pool.P,
-                       scale: scale, basePos: pos, N: N, gated: 1)
-        } else {
-            f.attnBatch(qN: b.q, kAddr: pool.kAddr, vAddr: pool.vAddr,
-                        pages: pool.residentPages, gateN: b.aGate,
-                        outN: b.attnOut, hd: c.headDim, nH: c.nHead,
-                        nKV: c.nHeadKV, kvDim: kvDim, P: pool.P,
-                        scale: scale, basePos: pos, N: N, gated: 1,
-                        picked: sparse ? picked(f, b, N: N) : nil)
-        }
-        f.gemm(a.wo, X: b.attnOut, out: b.out, off: off(a.wo), N: N)
-    }
-
     private var bits: MTLBuffer?
-
-    private func picked(_ f: MetalEnc, _ b: Q4Scratch, N: Int) -> AttnPicked {
-        let words = (pos + N) / shape.pool / 32 + 1
-        bits = grown(bits, N * words)
-        f.q4Bits(cells: b.cells, count: b.count,
-                 args: Q4BitsArgs(stride: UInt32(cellStride),
-                                  words: UInt32(words),
-                                  pool: UInt32(shape.pool)),
-                 bits: bits!, N: N)
-        return AttnPicked(bits: bits!, words: words, pool: shape.pool)
-    }
-
-    private func shared(_ f: MetalEnc, _ m: Qwen4MoE, _ b: Q4Scratch,
-                        N: Int) {
-        let router = GGUFTensor(name: m.sharedRouter.name,
-                                dims: [cfg.nEmbd, 1], type: .f32,
-                                base: m.sharedRouter.base,
-                                byteCount: m.sharedRouter.byteCount)
-        f.parallel {
-            f.gemm(m.sharedGate, X: b.cur, out: b.sg,
-                   off: off(m.sharedGate), N: N)
-            f.gemm(m.sharedUp, X: b.cur, out: b.su, off: off(m.sharedUp),
-                   N: N)
-            f.gemm(router, X: b.cur, out: b.ss, off: off(router), N: N)
-            f.gemm(m.router, X: b.cur, out: b.logits, off: off(m.router),
-                   N: N, exact: tiled32(m.router, N))
-        }
-        if routerPairs != nil {
-            routerPairs!.append(routerPair(f, m.router, b, N: N))
-        }
-        f.siluMul(a: b.sg, b: b.su, n: N * shape.sharedFF)
-        f.gemm(m.sharedDown, X: b.sg, out: b.sy, off: off(m.sharedDown),
-               N: N)
-        f.q4GateShared(out: b.moe, shared: b.sy, s: b.ss, n: cfg.nEmbd, N: N)
-    }
 
     private struct RouterPair {
         let laid: MTLBuffer
@@ -803,9 +648,12 @@ public final class Qwen4MetalEngine {
         let floats = N * shape.experts
         let pair = RouterPair(laid: ctx.makeF32(floats),
                               decoded: ctx.makeF32(floats), rows: N)
-        f.q4Copy(src: b.logits, dst: pair.laid, n: floats)
-        f.gemmRows(router, X: b.cur, out: pair.decoded, off: off(router),
-                   N: N)
+        var s = Sheet.loose(ctx)
+        s.g.kernel(.q4Copy, [s.w.whole(b.logits), s.w.whole(pair.laid)],
+                   [.k(floats)], grid: .k(floats))
+        s.g.rows(s.w.weight(router), x: s.w.whole(b.cur),
+                 out: s.w.whole(pair.decoded), n: .k(N))
+        s.run(f, area, owner: "the router check", serial: serial)
         return pair
     }
 
@@ -813,15 +661,15 @@ public final class Qwen4MetalEngine {
         let ne = shape.experts, used = shape.used
         let x = pair.laid.contents().assumingMemoryBound(to: Float.self)
         let y = pair.decoded.contents().assumingMemoryBound(to: Float.self)
-        var a = [Int32](repeating: 0, count: used)
-        var b = [Int32](repeating: 0, count: used)
+        var a = [UInt32](repeating: 0, count: used)
+        var b = [UInt32](repeating: 0, count: used)
         var w = [Float](repeating: 0, count: used)
         var out = (sets: 0, orders: 0)
         for t in 0..<pair.rows {
-            Qwen4MetalEngine.topPicks(x + t * ne, experts: ne, into: &a,
-                                      weights: &w, used: used)
-            Qwen4MetalEngine.topPicks(y + t * ne, experts: ne, into: &b,
-                                      weights: &w, used: used)
+            Runner.topPicks(x + t * ne, of: ne, into: &a, shares: &w,
+                            used: used)
+            Runner.topPicks(y + t * ne, of: ne, into: &b, shares: &w,
+                            used: used)
             if Set(a) != Set(b) { out.sets += 1 }
             if a != b { out.orders += 1 }
         }
@@ -850,133 +698,7 @@ public final class Qwen4MetalEngine {
         return out
     }
 
-    private struct Routed {
-        let expert: Int
-        let from: Int
-        let count: Int
-    }
-
-    private static func topPicks(_ row: UnsafePointer<Float>, experts ne: Int,
-                                 into pick: UnsafeMutablePointer<Int32>,
-                                 weights w: UnsafeMutablePointer<Float>,
-                                 used: Int) {
-        var logit = [Float](repeating: 0, count: used)
-        var n = 0
-        for e in 0..<ne {
-            let v = row[e]
-            var at = min(n, used)
-            while at > 0 && logit[at - 1] < v { at -= 1 }
-            if at < used {
-                var j = min(n, used - 1)
-                while j > at {
-                    pick[j] = pick[j - 1]
-                    logit[j] = logit[j - 1]
-                    j -= 1
-                }
-                pick[at] = Int32(e)
-                logit[at] = v
-                n += 1
-            }
-        }
-        var total: Float = 0
-        for k in 0..<used { total += expf(logit[k] - logit[0]) }
-        for k in 0..<used { w[k] = expf(logit[k] - logit[0]) / total }
-    }
-
-    private func route(_ b: Q4Scratch, N: Int) -> [Routed] {
-        nonisolated(unsafe) let lg = b.logits.contents()
-            .assumingMemoryBound(to: Float.self)
-        let ne = shape.experts, used = shape.used
-        var pick = [Int32](repeating: 0, count: N * used)
-        var weight = [Float](repeating: 0, count: N * used)
-        pick.withUnsafeMutableBufferPointer { pp in
-            weight.withUnsafeMutableBufferPointer { wp in
-                nonisolated(unsafe) let p = pp.baseAddress!
-                nonisolated(unsafe) let w = wp.baseAddress!
-                DispatchQueue.concurrentPerform(iterations: N) { t in
-                    Qwen4MetalEngine.topPicks(lg + t * ne, experts: ne,
-                                              into: p + t * used,
-                                              weights: w + t * used,
-                                              used: used)
-                }
-            }
-        }
-        var start = [Int](repeating: 0, count: ne + 1)
-        for e in pick { start[Int(e) + 1] += 1 }
-        for e in 0..<ne { start[e + 1] += start[e] }
-        let ids = b.picks.contents().assumingMemoryBound(to: Int32.self)
-        let ws = b.weights.contents().assumingMemoryBound(to: Float.self)
-        var fill = start
-        for (at, e) in pick.enumerated() {
-            ids[fill[Int(e)]] = Int32(at / used)
-            ws[fill[Int(e)]] = weight[at]
-            fill[Int(e)] += 1
-        }
-        return (0..<ne).filter { e in start[e + 1] > start[e] }.map { e in
-            Routed(expert: e, from: start[e], count: start[e + 1] - start[e])
-        }
-    }
-
     static let narrow = 8
-
-    private func decodeExperts(_ f: MetalEnc, _ m: Qwen4MoE, _ b: Q4Scratch,
-                               N: Int) {
-        let n = cfg.nEmbd, ff = shape.expertFF, used = shape.used
-        let gate = off(m.gate), up = off(m.up), down = off(m.down)
-        let g = MetalEnc.iqArgs(m.gate.type), u = MetalEnc.iqArgs(m.up.type)
-        let dn = MetalEnc.iqArgs(m.down.type)
-        let one = Qwen4MoE.slice(m.gate, 0)
-        let oneUp = Qwen4MoE.slice(m.up, 0)
-        let oneDown = Qwen4MoE.slice(m.down, 0)
-        let route = Q4RouteArgs(
-                      gate: gate.local, up: up.local, down: down.local,
-                      gateStride: UInt64(one.byteCount),
-                      upStride: UInt64(oneUp.byteCount),
-                      downStride: UInt64(oneDown.byteCount),
-                      experts: UInt32(shape.experts), used: UInt32(used),
-                      K: UInt32(n), F: UInt32(ff), tyG: g.ty, blkG: g.blk,
-                      tyU: u.ty, blkU: u.blk, tyD: dn.ty, blkD: dn.blk)
-        f.parallel {
-            for t in 0..<N {
-                f.q4Route(logits: b.logits, weight: b.weights,
-                          args: routeArgs, route: route, row: t)
-            }
-        }
-        let size = 256, fl = MemoryLayout<Float>.stride
-        f.parallel {
-            for t in 0..<N {
-                for k in 0..<used {
-                    let at = t * used + k, arg = 3 * used * t + k
-                    f.gemvAt(one, rows: ff, buf: gate.buf, x: b.cur,
-                             xOffBytes: t * n * fl, out: dEg,
-                             outOffBytes: at * ff * fl, args: routeArgs,
-                             argsOffBytes: arg * size)
-                    f.gemvAt(oneUp, rows: ff, buf: up.buf, x: b.cur,
-                             xOffBytes: t * n * fl, out: dEu,
-                             outOffBytes: at * ff * fl, args: routeArgs,
-                             argsOffBytes: (arg + used) * size)
-                }
-            }
-        }
-        f.siluMul(a: dEg, b: dEu, n: N * used * ff)
-        f.parallel {
-            for t in 0..<N {
-                for k in 0..<used {
-                    let at = t * used + k, arg = 3 * used * t + k
-                    f.gemvAt(oneDown, rows: n, buf: down.buf, x: dEg,
-                             xOffBytes: at * ff * fl, out: dEy,
-                             outOffBytes: at * n * fl, args: routeArgs,
-                             argsOffBytes: (arg + 2 * used) * size)
-                }
-            }
-        }
-        f.parallel {
-            for t in 0..<N {
-                f.q4MoeSum(y: dEy, weight: b.weights, out: b.moe, n: n,
-                           used: used, row: t)
-            }
-        }
-    }
 
     private var bTiles, bInv, bXe, bEg, bEu, bEy: MTLBuffer?
     private var bSeat, bShare, bGrid: MTLBuffer?
@@ -1004,67 +726,6 @@ public final class Qwen4MetalEngine {
         groups = true
         reset()
         return (out[0], out[1])
-    }
-
-    private func grouped(_ m: Qwen4MoE) -> Bool {
-        [m.gate, m.up, m.down].allSatisfy { t in
-            MetalEnc.idTileTypes.contains(t.type)
-        }
-    }
-
-    private func groupedExperts(_ f: MetalEnc, _ m: Qwen4MoE,
-                                _ b: Q4Scratch, N: Int) {
-        let n = cfg.nEmbd, ff = shape.expertFF, P = N * shape.used
-        bSeat = grown(bSeat, (N * shape.experts + 3) / 4)
-        bShare = grown(bShare, P)
-        bTiles = grown(bTiles, (P / 32 + shape.experts) * 3)
-        bGrid = grown(bGrid, 6)
-        bInv = grown(bInv, P)
-        bXe = grown(bXe, P * n)
-        bEg = grown(bEg, P * ff)
-        bEu = grown(bEu, P * ff)
-        bEy = grown(bEy, P * n)
-        f.q4Picks(logits: b.logits, weight: bShare!, seat: bSeat!,
-                  experts: shape.experts, used: shape.used, N: N)
-        f.q4Tiles(Q4TileBuffers(seat: bSeat!, weight: bShare!, rows: b.picks,
-                                sorted: b.weights, inv: bInv!,
-                                tiles: bTiles!, grid: bGrid!),
-                  args: Q4TileArgs(rows: UInt32(N), used: UInt32(shape.used),
-                                   experts: UInt32(shape.experts),
-                                   rowsUp: UInt32((ff + 63) / 64),
-                                   rowsDown: UInt32((n + 63) / 64)))
-        f.q4GatherRows(src: b.cur, idx: b.picks, idxOff: 0, dst: bXe!,
-                       width: n, rows: P)
-        f.parallel {
-            f.gemmId(Qwen4MoE.slice(m.gate, 0), off: off(m.gate), X: bXe!,
-                     out: bEg!, tiles: bTiles!, grid: bGrid!, gridOffBytes: 0)
-            f.gemmId(Qwen4MoE.slice(m.up, 0), off: off(m.up), X: bXe!,
-                     out: bEu!, tiles: bTiles!, grid: bGrid!, gridOffBytes: 0)
-        }
-        f.siluMul(a: bEg!, b: bEu!, n: P * ff)
-        f.gemmId(Qwen4MoE.slice(m.down, 0), off: off(m.down), X: bEg!,
-                 out: bEy!, tiles: bTiles!, grid: bGrid!, gridOffBytes: 12)
-        f.q4PairSum(y: bEy!, weight: b.weights, inv: bInv!, out: b.moe,
-                    n: n, used: shape.used, N: N)
-    }
-
-    private func looped(_ f: MetalEnc, _ m: Qwen4MoE, _ b: Q4Scratch,
-                        _ routed: [Routed], N: Int) {
-        let n = cfg.nEmbd, ff = shape.expertFF
-        for r in routed {
-            let gate = Qwen4MoE.slice(m.gate, r.expert)
-            let up = Qwen4MoE.slice(m.up, r.expert)
-            let down = Qwen4MoE.slice(m.down, r.expert)
-            let at = r.from * 4
-            f.q4GatherRows(src: b.cur, idx: b.picks, idxOff: at, dst: b.xe,
-                           width: n, rows: r.count)
-            f.gemm(gate, X: b.xe, out: b.eg, off: off(gate), N: r.count)
-            f.gemm(up, X: b.xe, out: b.eu, off: off(up), N: r.count)
-            f.siluMul(a: b.eg, b: b.eu, n: r.count * ff)
-            f.gemm(down, X: b.eg, out: b.ey, off: off(down), N: r.count)
-            f.q4ScatterAdd(src: b.ey, idx: b.picks, w: b.weights, off: at,
-                           dst: b.moe, width: n, rows: r.count)
-        }
     }
 
     public struct Bookmark: @unchecked Sendable {
@@ -1171,7 +832,10 @@ public final class Qwen4MetalEngine {
     }
 
     public func close(_ laid: ArraySlice<Int32>, at position: Int) {
-        if feed != nil { Lookup.clear(&spool.look, at: pos) }
+        if let plan = feed {
+            ropeShift = plan.shift(after: laid.count)
+            Lookup.clear(&spool.look, at: pos)
+        }
         feed = nil
     }
 
@@ -1350,7 +1014,7 @@ public final class Qwen4MetalEngine {
         var out: [Int32] = []
         if let d = drafter, heads, d.len == pos {
             out = timed("draft") {
-                Array(d.draft(token, pos0: pos)
+                Array(d.draft(token, pos0: pos + ropeShift, serial: serial)
                     .prefix(MetalEnc.narrowMax - 1))
             }
         }
@@ -1379,31 +1043,39 @@ public final class Qwen4MetalEngine {
                                                  count: cfg.nVocab)))
     }
 
-    public func keep(_ rows: Int) {
+    private func settled(_ c: Cycle, _ rows: Int) -> Bool {
+        gpuFault = false
+        timed("settle") { settle(c, rows) }
+        return !gpuFault
+    }
+
+    public func keep(_ rows: Int) -> Bool {
+        var whole = true
         if let c = cycle {
             if rows < c.fed.count {
-                timed("settle") { settle(c, rows) }
+                whole = settled(c, rows)
             } else {
                 recSlot = (c.slot0 + rows) % Qwen4MetalEngine.slots
             }
+            if !whole { settle(c, 0) }
         }
-        cycle = cycle.map { c in
+        cycle = !whole ? nil : cycle.map { c in
             Cycle(p0: c.p0, fed: Array(c.fed.prefix(rows)), prev: c.prev,
                   carryAt: c.carryAt, slot0: c.slot0)
         }
+        return whole
     }
 
-    public func retract(queued: Int, taken: Int) -> Bool {
-        var cleared = false
+    public func retract(queued: Int, taken: Int) -> Dropped {
+        var left = Dropped.kept
         if let c = cycle, queued > 0, queued < c.fed.count,
            c.p0 + c.fed.count == pos {
-            settle(c, c.fed.count - queued)
+            left = settled(c, c.fed.count - queued) ? .cleared : .torn
             Lookup.rewind(&spool.look,
                           to: max(spool.look.base, spool.look.end - queued))
-            cleared = true
         }
         cycle = nil
-        return cleared
+        return left
     }
 
     public func checkPick() -> String {
@@ -1433,25 +1105,19 @@ public final class Qwen4MetalEngine {
         let ramp = ctx.makeU32(3 * (n / pool + 1))
         let rp = ramp.contents().assumingMemoryBound(to: Int32.self)
         for k in 0 ..< 3 * (n / pool + 1) { rp[k] = Int32(k / 3 * pool) }
-        f.q4Pool(raw: raw, carry: carry, pooled: out, normOff: off(ix.kNorm),
-                 firsts: ramp,
-                 args: Q4PoolArgs(woff: off(ix.kNorm).local, dim: UInt32(d),
-                                  pool: UInt32(pool), first: 0, pos0: 0,
-                                  carried: 0, nRot: UInt32(cfg.nRot),
-                                  base: cfg.ropeBase, eps: cfg.eps),
-                 blocks: n / pool)
-        let blocks = n / pool
+        let norm = off(ix.kNorm), blocks = n / pool
+        let turn = [cfg.nRot, Kernels.bits(cfg.ropeBase),
+                    Kernels.bits(cfg.eps)]
+        f.row(.q4Pool, [raw, carry, out, norm.buf, ramp],
+              [Int(norm.local), d, pool, 0, 0, 0] + turn, grid: blocks,
+              lanes: d, tgmem: (32 + d) * 4)
         let sc = (0..<blocks).map { j in Float((j * 7919) % 1000) / 10 }
         let scoreBuf = ctx.makeF32(sc)
         let cells = ctx.makeU32(shape.indexTop + pool)
         let count = ctx.makeU32(1)
-        f.q4Select(score: scoreBuf, cells: cells, count: count,
-                   args: Q4SelectArgs(pool: UInt32(pool),
-                                      top: UInt32(shape.indexTop / pool),
-                                      pos0: UInt32(n - 1),
-                                      width: UInt32(blocks),
-                                      stride: UInt32(shape.indexTop + pool)),
-                   N: 1)
+        f.row(.q4Select, [scoreBuf, cells, count],
+              [pool, shape.indexTop / pool, n - 1, blocks, cellStride],
+              grid: 1)
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
@@ -1479,20 +1145,12 @@ public final class Qwen4MetalEngine {
         let cb2 = ctx.queue.makeCommandBuffer()!
         let e2 = cb2.makeComputeCommandEncoder()!
         let f2 = MetalEnc(ctx: ctx, e: e2)
-        f2.q4Carry(raw: raw, from: carry, to: carryB,
-                   args: Q4CarryArgs(dim: UInt32(d), pos0: 0,
-                                     n: UInt32(split), carried: 0,
-                                     pool: UInt32(pool)))
-        f2.q4Pool(raw: raw2, carry: carryB, pooled: out2,
-                  normOff: off(ix.kNorm), firsts: ramp,
-                  args: Q4PoolArgs(woff: off(ix.kNorm).local, dim: UInt32(d),
-                                   pool: UInt32(pool),
-                                   first: UInt32(split / pool),
-                                   pos0: UInt32(split),
-                                   carried: UInt32(split % pool),
-                                   nRot: UInt32(cfg.nRot),
-                                   base: cfg.ropeBase, eps: cfg.eps),
-                  blocks: n / pool - split / pool)
+        f2.row(.q4Carry, [raw, carry, carryB], [d, 0, split, 0, pool],
+               grid: pool * d)
+        f2.row(.q4Pool, [raw2, carryB, out2, norm.buf, ramp],
+               [Int(norm.local), d, pool, split / pool, split, split % pool]
+                   + turn, grid: blocks - split / pool, lanes: d,
+               tgmem: (32 + d) * 4)
         e2.endEncoding()
         cb2.commit()
         cb2.waitUntilCompleted()

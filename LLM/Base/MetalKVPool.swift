@@ -22,7 +22,6 @@ final class MetalKVPool {
     private var tombstone: MTLBuffer?
     private var fd: Int32 = -1
     private var base: UnsafeMutableRawPointer?
-    private var tempURL: URL?
     private var touched = 0
     private var scratch: UnsafeMutableRawPointer?
     var starved: (() -> Void)?
@@ -42,7 +41,6 @@ final class MetalKVPool {
     deinit {
         detach()
         if let scratch { free(scratch) }
-        if let tempURL { try? FileManager.default.removeItem(at: tempURL) }
     }
 
     var pageBytes: Int { P * kvDim * MemoryLayout<Float16>.stride }
@@ -181,8 +179,8 @@ final class MetalKVPool {
     func attachTemp() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("kvpool-\(UUID().uuidString)")
+        defer { unlink(url.path) }
         try attach(url)
-        tempURL = url
     }
 
     func detach() {
@@ -293,13 +291,10 @@ final class MetalKVPool {
     }
 
     func firstLive(below rows: Int) -> Int {
-        var first = 0
-        let pages = (rows + P - 1) / P
-        while first < pages && !isLive(first) { first += 1 }
-        for i in first..<pages {
-            precondition(isLive(i), "a hole below row \(rows): page \(i) of "
-                         + "\(pages) was evicted inside the kept range")
-        }
+        var first = (rows + P - 1) / P
+        while first > 0 && isLive(first - 1) { first -= 1 }
+        precondition(live(below: rows), "the window below row \(rows) was "
+                     + "evicted and the rows kept start at \(first * P)")
         return first * P
     }
 
@@ -388,14 +383,18 @@ final class MetalKVPool {
         }
     }
 
-    func encodeShift(_ f: MetalEnc, keep: Int, count: Int, rope: KVRope,
-                     scratch: MTLBuffer) {
-        let rows = len - keep - count
-        if rows > 0 {
-            f.kvShift(kAddr: kAddr, vAddr: vAddr, pages: residentPages,
-                      scratch: scratch, rope: rope, from: keep + count,
-                      rows: rows, delta: count, P: P)
+    static func encodeShift(_ f: MetalEnc, _ pools: [MetalKVPool],
+                            keep: Int, count: Int, rope: KVRope,
+                            scratch: MTLBuffer, _ area: ArgArea) {
+        precondition(f.sync.concurrent, "kv_shift: the scatter reads what the "
+                     + "gather wrote, so it needs the barrier of a "
+                     + "concurrent encoder")
+        var s = Sheet.loose(f.ctx)
+        for p in pools {
+            Emit.shift(&s.g, &s.w, p, keep: keep, count: count, rope: rope,
+                       scratch: scratch)
         }
+        s.run(f, area, owner: "the shift")
     }
 
     func shiftScratch(rows: Int) -> MTLBuffer {
@@ -451,6 +450,12 @@ struct ParkRows {
     let pos: Int
     let rows: [Int: (first: Int, len: Int)]
     let marks: [Int]
+
+    static func spans(_ r: inout StateBytes.Reader) -> ParkRows {
+        let at = r.int()
+        let rows = StateBytes.keyed(&r) { r in (first: r.int(), len: r.int()) }
+        return ParkRows(pos: at, rows: rows, marks: [])
+    }
 }
 
 protocol Parked: AnyObject {
@@ -470,6 +475,13 @@ enum Park {
             got = StateBytes.read(data) { r in e.parkLoad(&r) } ?? nil
         }
         let rows = got?.rows ?? [:]
+        let lost = e.stores.keys.first { key in
+            (rows[key]?.len ?? 0) > 0
+                && access(PagedStore.file(dir, key).path, F_OK) != 0
+        }
+        if let lost {
+            throw PoolError.open(PagedStore.file(dir, lost).path, ENOENT)
+        }
         for (key, pool) in e.stores {
             let row = rows[key] ?? (first: 0, len: 0)
             try pool.attach(PagedStore.file(dir, key), first: row.first,

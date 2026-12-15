@@ -8,24 +8,19 @@ public struct InklingChat {
     public let drafting: Bool
     public let headed: Bool
 
-    public static let least = 8192
     public static let margin = 64
     public static let drafts = 30
     public static let headDrafts = 3
     public static let headFloor: Float = 0.7
-    public static let halfBelow: UInt64 = 32 << 30
+    public static let halfBelow = 32 << 30
 
-    public static var half: Bool {
-        ProcessInfo.processInfo.physicalMemory <= InklingChat.halfBelow
-    }
+    public static func half(ram: Int) -> Bool { ram <= InklingChat.halfBelow }
+
+    public static var half: Bool { half(ram: Machine.memory) }
 
     public static func room(_ path: String) throws -> Int {
-        let c = try InklingModel.config(try GGUF(path: path))
-        let file = (try? FileManager.default.attributesOfItem(
-            atPath: path)[.size] as? Int) ?? 0
-        return InklingMetal.cost(c, half: InklingChat.half).capacity(
-            ram: Int(ProcessInfo.processInfo.physicalMemory), file: file,
-            least: InklingChat.least)
+        let key = InklingModel.architecture + ".context_length"
+        return try HeaderKey.need(GGUF(path: path), key) + InklingChat.margin
     }
 
     public var vocabCount: Int { tokenizer.vocabCount }
@@ -108,13 +103,14 @@ public struct InklingChat {
         Lane(engine: engine, tokenizer: tokenizer)
     }
 
-    public func media() -> InklingMedia? {
+    public func media() throws -> InklingMedia? {
         let g = engine.model.gguf
         let pads = tokenizer.encode(InklingMedia.pad, addSpecial: true)
         var out: InklingMedia? = nil
         if g.string("clip.vision.projector_type") == InklingMedia.projector,
            engine.ctx.matrixUnits, pads.count == 1 {
-            precondition(g.tensor("mm.2.weight").dims[1] == engine.cfg.nEmbd,
+            let last = try g.tensor("mm.2.weight")
+            precondition(last.dims[1] == engine.cfg.nEmbd,
                          "the projector does not end at the text width")
             out = InklingMedia(engine: engine, pad: pads[0])
         }

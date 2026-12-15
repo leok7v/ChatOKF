@@ -3,58 +3,234 @@
 import Foundation
 import Metal
 
+enum MTPSlot {
+    static let embed = 0, cat = 1, cur = 2, normed = 3, contrib = 4
+    static let qFull = 5, q = 6, gate = 7, k1 = 8, v1 = 9, attnOut = 10
+    static let ffnGate = 11, ffnUp = 12, hidden = 13, logits = 14, rot = 15
+    static let fed = 16, ids = 17, x = 18, past = 19
+    static let seedCat = 20, seedCur = 21, seedNormed = 22
+    static let seedK = 23, seedV = 24, pos3 = 25
+    static let count = 26
+}
+
+enum MTPVar {
+    static let token = 3, at = 4, step = 5
+}
+
+enum MTPPart {
+    case first, chained, row, lead, seed, seedOne, picture, pictureOne
+}
+
+struct MTPParts {
+    let cfg: QwenConfig
+    let w: QwenMTP
+    let embed, head: GGUFTensor
+    let fold: FoldBuffers?
+    let pool: MetalKVPool
+}
+
+struct MTPBuilder {
+    let p: MTPParts
+    var d: Sheet
+
+    private var cfg: QwenConfig { p.cfg }
+
+    static func build(_ parts: MTPParts, _ part: MTPPart,
+                      _ wires: inout Wires) -> Graph {
+        let single = part == .first || part == .chained || part == .row
+        var b = MTPBuilder(p: parts, d: Sheet(
+            rows: single ? .k(1) : .rows(1), w: wires))
+        switch part {
+        case .first, .chained: b.step(chained: part == .chained)
+        case .row: b.row()
+        case .lead: b.lead()
+        case .seed, .seedOne: b.seed(one: part == .seedOne, picture: false)
+        case .picture, .pictureOne:
+            b.seed(one: part == .pictureOne, picture: true)
+        }
+        wires = b.d.w
+        return b.d.g
+    }
+
+    private mutating func norm(_ x: Operand, _ t: GGUFTensor, _ y: Operand) {
+        Emit.rmsnorm(&d.g, &d.w, x: x, norm: t, y: y, n: cfg.nEmbd,
+                     eps: cfg.eps)
+    }
+
+    private mutating func keys(x: Operand, k: Int, v: Int, one: Bool,
+                               picture: Bool = false) {
+        let c = cfg, kv = c.headDim * c.nHeadKV
+        d.keys(KeyWeights(wk: p.w.wk, wv: p.w.wv, norm: p.w.kNorm),
+               KeyShape(headDim: c.headDim, heads: c.nHeadKV, nRot: c.nRot,
+                        base: c.ropeBase, eps: c.eps),
+               p.pool, x: x, k: d.span(k, kv), v: d.span(v, kv), one: one,
+               paired: false, pos3: picture ? d.span(MTPSlot.pos3, 3) : nil)
+    }
+
+    private mutating func input(chained: Bool) {
+        let c = cfg, n = c.nEmbd, row = n * 4
+        let embed = d.span(MTPSlot.embed, n), cur = d.span(MTPSlot.cur, n)
+        let table = d.w.weight(p.embed)
+        if chained {
+            d.g.embed(table,
+                      ids: Operand(slot: MTPSlot.ids,
+                                   off: Val(a: 4, v: MTPVar.step),
+                                   len: .k(4)),
+                      out: embed, width: n)
+        } else {
+            d.g.dequant(table, row: .of(MTPVar.token), out: embed, width: n)
+        }
+        if let fb = p.fold, let turn = fb.fold.inverseTransform(p.embed) {
+            Emit.hadamard(&d.g, &d.w, x: embed, out: embed,
+                          signs: fb.signs[n]!, K: n, rows: .k(1),
+                          block: turn.block, inverse: true)
+        }
+        norm(embed, p.w.enorm, Operand(slot: MTPSlot.cat, len: .k(row)))
+        norm(Operand(slot: MTPSlot.fed, off: .of(MTPVar.at), len: .k(row)),
+             p.w.hnorm,
+             Operand(slot: MTPSlot.cat, off: .k(row), len: .k(row)))
+        d.gemm(p.w.ehProj, x: d.span(MTPSlot.cat, 2 * n), out: cur)
+        norm(cur, p.w.attnNorm, d.span(MTPSlot.normed, n))
+    }
+
+    private mutating func row() {
+        input(chained: false)
+        keys(x: d.span(MTPSlot.normed, cfg.nEmbd), k: MTPSlot.k1,
+             v: MTPSlot.v1, one: true)
+    }
+
+    private mutating func attention() {
+        let c = cfg, heads = c.headDim * c.nHead
+        let normed = d.span(MTPSlot.normed, c.nEmbd)
+        let qFull = d.span(MTPSlot.qFull, 2 * heads)
+        let q = d.span(MTPSlot.q, heads), gate = d.span(MTPSlot.gate, heads)
+        let out = d.span(MTPSlot.attnOut, heads)
+        d.gemm(p.w.wq, x: normed, out: qFull)
+        d.g.kernel(.splitQGate, [qFull, q, gate],
+                   [.k(c.headDim), .k(c.nHead)], grid: .k(heads))
+        Emit.rmsnormRows(&d.g, &d.w, x: q, d: c.headDim, rows: .k(c.nHead),
+                         norm: p.w.qNorm, eps: c.eps)
+        Emit.rope(&d.g, x: q, pos3: nil, one: true, rows: d.rows,
+                  headDim: c.headDim, heads: c.nHead, nRot: c.nRot,
+                  base: c.ropeBase)
+        keys(x: normed, k: MTPSlot.k1, v: MTPSlot.v1, one: true)
+        d.g.attend(pool: d.w.pool(p.pool),
+                   AttendShape(headDim: c.headDim, heads: c.nHead,
+                               kvHeads: c.nHeadKV,
+                               scale: 1 / Float(c.headDim).squareRoot(),
+                               gated: 1, window: 0),
+                   q: q, gate: gate, out: out)
+        d.gemm(p.w.wo, x: out, out: d.span(MTPSlot.contrib, c.nEmbd))
+    }
+
+    private mutating func step(chained: Bool) {
+        let c = cfg, n = c.nEmbd
+        let cur = d.span(MTPSlot.cur, n)
+        let contrib = d.span(MTPSlot.contrib, n)
+        let normed = d.span(MTPSlot.normed, n)
+        let gate = d.span(MTPSlot.ffnGate, c.nFF)
+        let up = d.span(MTPSlot.ffnUp, c.nFF)
+        input(chained: chained)
+        attention()
+        d.g.kernel(.addInplace, [cur, contrib], [.k(n)], grid: .k(n))
+        norm(cur, p.w.attnPostNorm, normed)
+        d.gemm(p.w.ffnGate, x: normed, out: gate)
+        d.gemm(p.w.ffnUp, x: normed, out: up)
+        d.g.kernel(.siluMul, [gate, up], [.k(c.nFF)], grid: .k(c.nFF))
+        d.gemm(p.w.ffnDown, x: gate, out: contrib)
+        d.g.kernel(.addInplace, [cur, contrib], [.k(n)], grid: .k(n))
+        norm(cur, p.w.headNorm, d.span(MTPSlot.hidden, n))
+        head()
+    }
+
+    private mutating func head() {
+        let c = cfg, n = c.nEmbd
+        let logits = d.span(MTPSlot.logits, c.nVocab)
+        var fed = d.span(MTPSlot.hidden, n)
+        if let fb = p.fold, let turn = fb.fold.transform(p.head) {
+            let rot = d.span(MTPSlot.rot, n)
+            Emit.hadamard(&d.g, &d.w, x: fed, out: rot, signs: fb.signs[n]!,
+                          K: n, rows: .k(1), block: turn.block,
+                          inverse: false)
+            fed = rot
+        }
+        d.gemm(p.head, x: fed, out: logits)
+        d.g.kernel(.argmaxRows,
+                   [logits, Operand(slot: MTPSlot.ids,
+                                    off: Val(b: 4, a: 4, v: MTPVar.step),
+                                    len: .k(4))],
+                   [.k(c.nVocab)], grid: .k(1))
+    }
+
+    private mutating func lead() {
+        let c = cfg, n = c.nEmbd
+        Emit.rmsnormBatch(&d.g, &d.w, x: d.span(MTPSlot.x, n),
+                          norm: p.w.enorm, y: d.span(MTPSlot.seedCat, 2 * n),
+                          n: n, rows: d.rows, eps: c.eps, apart: 2 * n)
+    }
+
+    private mutating func seed(one: Bool, picture: Bool) {
+        let c = cfg, n = c.nEmbd, wide = 2 * n
+        let cur = d.span(MTPSlot.seedCur, n)
+        let normed = d.span(MTPSlot.seedNormed, n)
+        norm(Operand(slot: MTPSlot.fed, len: .k(n * 4)), p.w.hnorm,
+             Operand(slot: MTPSlot.seedCat, off: .k(n * 4), len: .k(n * 4)))
+        if !one {
+            let rest = Val.rows(1, plus: -1)
+            Emit.rmsnormBatch(
+                &d.g, &d.w,
+                x: Operand(slot: MTPSlot.past, len: rest.times(n * 4)),
+                norm: p.w.hnorm,
+                y: Operand(slot: MTPSlot.seedCat, off: .k((wide + n) * 4),
+                           len: Val(b: -(wide + n) * 4, a: wide * 4,
+                                    v: GraphVar.rows)),
+                n: n, rows: rest, eps: c.eps, apart: wide)
+        }
+        d.gemm(p.w.ehProj, x: d.span(MTPSlot.seedCat, wide), out: cur)
+        Emit.rmsnormBatch(&d.g, &d.w, x: cur, norm: p.w.attnNorm, y: normed,
+                          n: n, rows: d.rows, eps: c.eps)
+        keys(x: normed, k: MTPSlot.seedK, v: MTPSlot.seedV, one: one,
+             picture: picture)
+    }
+}
+
 final class QwenMetalMTP {
-    private let w: QwenMTP
-    private let cfg: QwenConfig
-    private let ctx: MetalContext
-    private let map: UnsafeRawPointer
-    private let tokEmbd: GGUFTensor
-    private let head: GGUFTensor
+    private let parts: MTPParts
     let pool: MetalKVPool
     private(set) var origin = 0
-
-    private let bEmbed, bCat, bCur, bNormed, bContrib: MTLBuffer
-    private let bQFull, bQ, bGate, bK1, bV1, bAttnOut: MTLBuffer
-    private let bFfnGate, bFfnUp: MTLBuffer
-    let bHidden: MTLBuffer
-    let bLogits: MTLBuffer
-    private let bRot: MTLBuffer
-    private let fold: FoldBuffers?
+    private let own: [MTLBuffer]
+    private var wires: Wires
+    private var graphs: [MTPPart: Graph] = [:]
+    private let area: ArgArea
 
     init(_ model: QwenModel, _ w: QwenMTP, ctx: MetalContext, pageP: Int) {
-        self.w = w
-        self.ctx = ctx
-        cfg = model.cfg
-        map = model.gguf.map
-        tokEmbd = model.tokEmbd
-        head = model.output
-        fold = FoldBuffers(model, ctx)
         let c = model.cfg
-        bRot = ctx.makeF32(c.nEmbd)
-        pool = MetalKVPool(device: ctx.device, P: pageP,
-                           kvDim: c.headDim * c.nHeadKV,
+        let heads = c.headDim * c.nHead, kv = c.headDim * c.nHeadKV
+        pool = MetalKVPool(device: ctx.device, P: pageP, kvDim: kv,
                            capacity: MetalKVPool.pagesFor(model.gguf,
                                                           P: pageP))
-        bEmbed = ctx.makeF32(c.nEmbd)
-        bCat = ctx.makeF32(2 * c.nEmbd)
-        bCur = ctx.makeF32(c.nEmbd)
-        bNormed = ctx.makeF32(c.nEmbd)
-        bContrib = ctx.makeF32(c.nEmbd)
-        bQFull = ctx.makeF32(c.headDim * 2 * c.nHead)
-        bQ = ctx.makeF32(c.headDim * c.nHead)
-        bGate = ctx.makeF32(c.headDim * c.nHead)
-        bK1 = ctx.makeF32(c.headDim * c.nHeadKV)
-        bV1 = ctx.makeF32(c.headDim * c.nHeadKV)
-        bAttnOut = ctx.makeF32(c.headDim * c.nHead)
-        bFfnGate = ctx.makeF32(c.nFF)
-        bFfnUp = ctx.makeF32(c.nFF)
-        bHidden = ctx.makeF32(c.nEmbd)
-        bLogits = ctx.makeF32(c.nVocab)
+        parts = MTPParts(cfg: c, w: w, embed: model.tokEmbd,
+                         head: model.output, fold: FoldBuffers(model, ctx),
+                         pool: pool)
+        let floats = [c.nEmbd, 2 * c.nEmbd, c.nEmbd, c.nEmbd, c.nEmbd,
+                      2 * heads, heads, heads, kv, kv, heads, c.nFF, c.nFF,
+                      c.nEmbd, c.nVocab, c.nEmbd]
+        own = floats.map { count in ctx.makeF32(count) }
+        wires = Wires(ctx: ctx, scratch: MTPSlot.count)
+        area = ArgArea(bytes: 1 << 16, ctx.device)
     }
 
     var cached: Int { pool.len }
 
     var end: Int { origin + pool.len }
+
+    var lastHidden: [Float] {
+        Array(own[MTPSlot.hidden].f32(parts.cfg.nEmbd))
+    }
+
+    var lastLogits: [Float] {
+        Array(own[MTPSlot.logits].f32(parts.cfg.nVocab))
+    }
 
     func reset() { reorigin(at: 0) }
 
@@ -67,6 +243,10 @@ final class QwenMetalMTP {
 
     func truncate(to n: Int) { pool.truncate(to: n) }
 
+    func cut(at position: Int) {
+        truncate(to: min(pool.len, max(0, position - origin)))
+    }
+
     func snapshot() -> MetalKVPool.Snapshot { pool.snapshot() }
 
     func restore(_ s: MetalKVPool.Snapshot, origin position: Int) {
@@ -74,141 +254,61 @@ final class QwenMetalMTP {
         origin = position
     }
 
-    private func off(_ t: GGUFTensor) -> WeightRef {
-        ctx.window(UInt64(t.base - map))
+    private struct Lent {
+        var fed: MTLBuffer? = nil
+        var ids: MTLBuffer? = nil
+        var x: MTLBuffer? = nil
+        var past: MTLBuffer? = nil
+        var seed: QwenMTPSeedScratch? = nil
+        var pos3: MTLBuffer? = nil
     }
 
-    func encodeStep(_ f: MetalEnc, token: Int, hidden: MTLBuffer,
-                    hiddenOffBytes: Int, ropePos: Int, head wantHead: Bool,
-                    tokenAt: (buf: MTLBuffer, off: Int)? = nil) {
-        let c = cfg
-        encodeInput(f, token: token, hidden: hidden,
-                    hiddenOffBytes: hiddenOffBytes, tokenAt: tokenAt)
-        encodeAttn(f, ropePos: ropePos)
-        f.add(x: bCur, y: bContrib, n: c.nEmbd)
-        f.rmsnorm(x: bCur, weightOff: off(w.attnPostNorm), out: bNormed,
-                  n: c.nEmbd, eps: c.eps)
-        f.gemv(w.ffnGate, x: bNormed, out: bFfnGate, off: off(w.ffnGate))
-        f.gemv(w.ffnUp, x: bNormed, out: bFfnUp, off: off(w.ffnUp))
-        f.siluMul(a: bFfnGate, b: bFfnUp, n: c.nFF)
-        f.gemv(w.ffnDown, x: bFfnGate, out: bContrib, off: off(w.ffnDown))
-        f.add(x: bCur, y: bContrib, n: c.nEmbd)
-        f.rmsnorm(x: bCur, weightOff: off(w.headNorm), out: bHidden,
-                  n: c.nEmbd, eps: c.eps)
-        if wantHead {
-            var fed = bHidden
-            if let fb = fold, let t = fb.fold.transform(head) {
-                f.hadamard(x: bHidden, out: bRot, signs: fb.signs[c.nEmbd]!,
-                           K: c.nEmbd, rows: 1, block: t.block,
-                           inverse: false)
-                fed = bRot
-            }
-            f.gemv(head, x: fed, out: bLogits, off: off(head))
+    private func run(_ part: MTPPart, _ f: MetalEnc, _ lent: Lent,
+                     rows: Int, rope: Int, token: Int = 0, at: Int = 0,
+                     step: Int = 0) {
+        let fresh = graphs[part] == nil
+        if fresh { graphs[part] = MTPBuilder.build(parts, part, &wires) }
+        let spare = own[0], s = lent.seed
+        let bound = [lent.fed, lent.ids, lent.x, lent.past, s?.cat, s?.cur,
+                     s?.normed, s?.k1, s?.v1, lent.pos3].map { b in
+                         b ?? spare
+                     }
+        Runner.whole(
+            graphs[part]!, f, GraphFrame(
+                bufs: own + bound + wires.fixed, tensors: wires.tensors,
+                refs: wires.refs, pools: wires.pools,
+                vars: [rows, pool.len, rope, token, at, step], area: area,
+                srqs: wires.srqs),
+            fresh: fresh, owner: "the MTP head of Qwen")
+    }
+
+    func encodeDrafts(_ f: MetalEnc, token: Int, prev: MTLBuffer,
+                      ids: MTLBuffer, count: Int, ropePos: Int) {
+        for i in 0 ..< count {
+            run(i == 0 ? .first : .chained, f,
+                Lent(fed: i == 0 ? prev : own[MTPSlot.hidden], ids: ids),
+                rows: 1, rope: ropePos + i, token: token, step: i)
         }
     }
 
     func encodeRow(_ f: MetalEnc, token: Int, hidden: MTLBuffer,
                    hiddenOffBytes: Int = 0, ropePos: Int) {
-        encodeInput(f, token: token, hidden: hidden,
-                    hiddenOffBytes: hiddenOffBytes)
-        encodeKV(f, ropePos: ropePos)
+        run(.row, f, Lent(fed: hidden), rows: 1, rope: ropePos, token: token,
+            at: hiddenOffBytes)
     }
 
     func encodeSeedInput(_ f: MetalEnc, x: MTLBuffer, N: Int,
                          _ s: QwenMTPSeedScratch) {
-        let c = cfg
-        f.rmsnormBatch(x: x, weightOff: off(w.enorm), y: s.cat, n: c.nEmbd,
-                       rows: N, eps: c.eps, yStride: 2 * c.nEmbd)
+        run(.lead, f, Lent(x: x, seed: s), rows: N, rope: 0)
     }
 
     func encodeSeed(_ f: MetalEnc, hidden: MTLBuffer, prev: MTLBuffer,
-                    N: Int, basePos: Int, _ s: QwenMTPSeedScratch) {
-        let c = cfg
-        let stride = MemoryLayout<Float>.stride
-        let wide = 2 * c.nEmbd
-        f.rmsnorm(x: prev, weightOff: off(w.hnorm), out: s.cat, n: c.nEmbd,
-                  eps: c.eps, outOffBytes: c.nEmbd * stride)
-        if N > 1 {
-            f.rmsnormBatch(x: hidden, weightOff: off(w.hnorm), y: s.cat,
-                           n: c.nEmbd, rows: N - 1, eps: c.eps,
-                           yOffBytes: (wide + c.nEmbd) * stride,
-                           yStride: wide)
-        }
-        f.gemm(w.ehProj, X: s.cat, out: s.cur, off: off(w.ehProj), N: N)
-        f.rmsnormBatch(x: s.cur, weightOff: off(w.attnNorm), y: s.normed,
-                       n: c.nEmbd, rows: N, eps: c.eps)
-        f.gemm(w.wk, X: s.normed, out: s.k1, off: off(w.wk), N: N)
-        f.gemm(w.wv, X: s.normed, out: s.v1, off: off(w.wv), N: N)
-        f.rmsnormRows(x: s.k1, xoff: 0, d: c.headDim, rows: N * c.nHeadKV,
-                      weightOff: off(w.kNorm), eps: c.eps)
-        f.ropeBatch(x: s.k1, headDim: c.headDim, nHead: c.nHeadKV,
-                    nRot: c.nRot, base: c.ropeBase, basePos: basePos, N: N)
-        let at = pool.len
-        pool.appendBatch(N)
-        f.kvAppendBatch(kCurN: s.k1, vCurN: s.v1, kAddr: pool.kAddr,
-                        vAddr: pool.vAddr, pages: pool.residentPages,
-                        kvDim: c.headDim * c.nHeadKV, basePos: at,
-                        P: pool.P, N: N)
-    }
-
-    private func encodeInput(_ f: MetalEnc, token: Int, hidden: MTLBuffer,
-                             hiddenOffBytes: Int,
-                             tokenAt: (buf: MTLBuffer, off: Int)? = nil) {
-        let c = cfg
-        let rowBytes = GGUF.rowByteCount(tokEmbd.type, c.nEmbd)
-        if let at = tokenAt {
-            f.embedBatch(ids: at.buf, weightOff: off(tokEmbd), out: bEmbed,
-                         nEmbd: c.nEmbd, N: 1, type: tokEmbd.type,
-                         idsOffBytes: at.off)
-        } else {
-            f.dequantRow(weightOff: off(tokEmbd) + UInt64(token * rowBytes),
-                         out: bEmbed, n: c.nEmbd, type: tokEmbd.type)
-        }
-        if let fb = fold, let t = fb.fold.inverseTransform(tokEmbd) {
-            f.hadamard(x: bEmbed, out: bEmbed, signs: fb.signs[c.nEmbd]!,
-                       K: c.nEmbd, rows: 1, block: t.block, inverse: true)
-        }
-        f.rmsnorm(x: bEmbed, weightOff: off(w.enorm), out: bCat, n: c.nEmbd,
-                  eps: c.eps)
-        f.rmsnorm(x: hidden, weightOff: off(w.hnorm), out: bCat, n: c.nEmbd,
-                  eps: c.eps, xOffBytes: hiddenOffBytes,
-                  outOffBytes: c.nEmbd * MemoryLayout<Float>.stride)
-        f.gemv(w.ehProj, x: bCat, out: bCur, off: off(w.ehProj))
-        f.rmsnorm(x: bCur, weightOff: off(w.attnNorm), out: bNormed,
-                  n: c.nEmbd, eps: c.eps)
-    }
-
-    private func encodeKV(_ f: MetalEnc, ropePos: Int) {
-        let c = cfg
-        f.gemv(w.wk, x: bNormed, out: bK1, off: off(w.wk))
-        f.gemv(w.wv, x: bNormed, out: bV1, off: off(w.wv))
-        f.rmsnormRows(x: bK1, xoff: 0, d: c.headDim, rows: c.nHeadKV,
-                      weightOff: off(w.kNorm), eps: c.eps)
-        f.rope(x: bK1, headDim: c.headDim, nHead: c.nHeadKV, nRot: c.nRot,
-               base: c.ropeBase, pos: ropePos)
-        let tail = pool.tailForAppend()
-        f.kvAppend(kCur: bK1, vCur: bV1, K: tail.k, V: tail.v,
-                   kvDim: c.headDim * c.nHeadKV, pos: tail.slot)
-        pool.commitAppend()
-        pool.refreshTable()
-    }
-
-    private func encodeAttn(_ f: MetalEnc, ropePos: Int) {
-        let c = cfg
-        f.gemv(w.wq, x: bNormed, out: bQFull, off: off(w.wq))
-        f.splitQGate(qFull: bQFull, q: bQ, gate: bGate, hd: c.headDim,
-                     nH: c.nHead)
-        f.rmsnormRows(x: bQ, xoff: 0, d: c.headDim, rows: c.nHead,
-                      weightOff: off(w.qNorm), eps: c.eps)
-        f.rope(x: bQ, headDim: c.headDim, nHead: c.nHead, nRot: c.nRot,
-               base: c.ropeBase, pos: ropePos)
-        encodeKV(f, ropePos: ropePos)
-        f.attnPaged(q: bQ, kAddr: pool.kAddr, vAddr: pool.vAddr,
-                    pages: pool.residentPages, gate: bGate, out: bAttnOut,
-                    hd: c.headDim, nH: c.nHead, nKV: c.nHeadKV, T: pool.len,
-                    kvDim: c.headDim * c.nHeadKV, P: pool.P,
-                    scale: 1 / Float(c.headDim).squareRoot(), gated: 1)
-        f.gemv(w.wo, x: bAttnOut, out: bContrib, off: off(w.wo))
+                    N: Int, basePos: Int, pos3: MTLBuffer? = nil,
+                    _ s: QwenMTPSeedScratch) {
+        var part = N == 1 ? MTPPart.seedOne : .seed
+        if pos3 != nil { part = N == 1 ? .pictureOne : .picture }
+        run(part, f, Lent(fed: prev, past: hidden, seed: s, pos3: pos3),
+            rows: N, rope: basePos)
     }
 }
 

@@ -64,6 +64,9 @@ final class VisionPositionsTests: XCTestCase {
         XCTAssertEqual(plan.places.map { p in p.2 },
                        [10, 11, 12, 11, 12, 13, 14, 15, 14, 15, 16])
         XCTAssertEqual(plan.shift, -4)
+        XCTAssertEqual([0, 1, 3, 5, 6, 10, 11].map { rows in
+            plan.shift(after: rows)
+        }, [0, 0, 0, -2, -2, -4, -4])
         XCTAssertEqual(plan.feature(7, width: 2).map { r in Array(r) },
                        [102, 103])
         XCTAssertNil(plan.feature(5, width: 2))

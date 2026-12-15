@@ -374,9 +374,6 @@ public enum Flags {
             "the least softmax share of a token that the draft head of "
             + "Qwen4 drafts; the walk of a draft stops below it",
             scope: .diagnostic, defaultValue: "0.5"),
-        Knob(name: "q4-at", takesValue: true, help:
-            "tokens that --q4-profile lays before the chunk it profiles",
-            scope: .diagnostic, defaultValue: "5"),
         Knob(name: "q4-loop", takesValue: false, help:
             "run the experts of a Qwen4 prompt one expert a product in "
             + "--q4-prefill, in place of the grouped tiles",

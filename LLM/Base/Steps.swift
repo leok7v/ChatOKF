@@ -2,6 +2,8 @@ import Foundation
 
 public enum Recovery: Sendable { case marks, marksWhenHot }
 
+public enum Dropped: Sendable { case kept, cleared, torn }
+
 public struct Spool {
     var queue: [Int32] = []
     var taken = 0
@@ -32,8 +34,8 @@ public protocol Steps: Loom {
     func draft(_ token: Int32) -> [Int32]
     func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]?
     func picked(_ row: Int) -> Int32
-    func keep(_ rows: Int)
-    func retract(queued: Int, taken: Int) -> Bool
+    func keep(_ rows: Int) -> Bool
+    func retract(queued: Int, taken: Int) -> Dropped
     func pick(_ logits: [Float]) -> Int32
     func fail()
 }
@@ -150,7 +152,7 @@ public enum Draw {
             if let mark, out == nil { e.back(mark) }
             if let mark { e.drop(mark) }
             let again = out == nil && attempt < GPUGate.retries
-                && mark != nil
+                && mark != nil && !e.spool.failed
             if again {
                 GPUGate.shared.backoff(attempt)
                 attempt += 1
@@ -163,9 +165,10 @@ public enum Draw {
     }
 
     public static func drop<E: Steps>(_ e: E) {
-        if e.retract(queued: e.spool.queue.count, taken: e.spool.taken) {
-            e.spool.queue = []
-        }
+        let left = e.retract(queued: e.spool.queue.count,
+                             taken: e.spool.taken)
+        if left != .kept { e.spool.queue = [] }
+        if left == .torn { e.spool.failed = true }
     }
 
     static func once<E: Steps>(_ e: E, _ token: Int32) -> Int32? {
@@ -173,7 +176,9 @@ public enum Draw {
         if e.sampler?.logitMask != nil, !e.spool.queue.isEmpty { drop(e) }
         let queued = !e.spool.queue.isEmpty
         let open = e.admit(queued ? 0 : 1)
-        if queued {
+        if e.spool.failed {
+            out = nil
+        } else if queued {
             out = e.spool.queue.removeFirst()
             e.spool.taken += 1
         } else if open {
@@ -209,21 +214,27 @@ public enum Draw {
         var out: Int32? = nil
         if let drafts = e.verify(token, given) {
             let (accepted, bonus) = Drafts.scan(drafts) { k in e.picked(k) }
-            e.keep(accepted + 1)
-            Lookup.fed(&e.spool.look,
-                       ([token] + drafts).prefix(accepted + 1), at: p0)
-            if looked {
-                e.spool.look.lookup?.accepted(accepted, of: drafts.count)
-                e.spool.lookTurn.add(drafted: drafts.count,
-                                     accepted: accepted)
+            if e.keep(accepted + 1) {
+                Lookup.fed(&e.spool.look,
+                           ([token] + drafts).prefix(accepted + 1), at: p0)
+                count(e, drafts.count, accepted, looked: looked)
+                e.spool.queue = Array(drafts.prefix(accepted)) + [bonus]
+                e.spool.taken = 1
+                out = e.spool.queue.removeFirst()
             } else {
-                e.spool.headTurn.add(drafted: drafts.count,
-                                     accepted: accepted)
+                e.spool.failed = true
             }
-            e.spool.queue = Array(drafts.prefix(accepted)) + [bonus]
-            e.spool.taken = 1
-            out = e.spool.queue.removeFirst()
         }
         return out
+    }
+
+    private static func count<E: Steps>(_ e: E, _ drafted: Int,
+                                        _ accepted: Int, looked: Bool) {
+        if looked {
+            e.spool.look.lookup?.accepted(accepted, of: drafted)
+            e.spool.lookTurn.add(drafted: drafted, accepted: accepted)
+        } else {
+            e.spool.headTurn.add(drafted: drafted, accepted: accepted)
+        }
     }
 }

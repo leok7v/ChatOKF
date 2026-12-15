@@ -23,29 +23,27 @@ public struct QwenViTConfig {
     public var headDim: Int { embd / heads }
     public var patchDim: Int { patchSize * patchSize * 3 }
 
-    // Force-read: a missing key means a broken mmproj. merge falls back to a
-    // SHAPE derivation, so even that is the file's own geometry.
-    init(_ g: GGUF) {
-        func i(_ k: String) -> Int { g.int("clip.vision." + k)! }
-        imageSize = i("image_size")
-        patchSize = i("patch_size")
-        embd = i("embedding_length")
-        ff = i("feed_forward_length")
-        layers = i("block_count")
-        heads = i("attention.head_count")
-        eps = Float(g.double("clip.vision.attention.layer_norm_epsilon")!)
-        mean = g.doubles("clip.vision.image_mean")!.map { Float($0) }
-        std = g.doubles("clip.vision.image_std")!.map { Float($0) }
-        let mm0In = g.tensor("mm.0.weight").dims[0]
-        let m2 = g.int("clip.vision.spatial_merge_size") ?? mm0In / i("embedding_length")
-        merge = g.int("clip.vision.spatial_merge_size") != nil
+    init(_ g: GGUF) throws {
+        let v = "clip.vision."
+        imageSize = try HeaderKey.int(g, v + "image_size")
+        patchSize = try HeaderKey.int(g, v + "patch_size")
+        embd = try HeaderKey.int(g, v + "embedding_length")
+        ff = try HeaderKey.int(g, v + "feed_forward_length")
+        layers = try HeaderKey.int(g, v + "block_count")
+        heads = try HeaderKey.int(g, v + "attention.head_count")
+        eps = try HeaderKey.real(g, v + "attention.layer_norm_epsilon")
+        mean = try HeaderKey.reals(g, v + "image_mean")
+        std = try HeaderKey.reals(g, v + "image_std")
+        let mm0In = try g.tensor("mm.0.weight").dims[0]
+        let m2 = g.int(v + "spatial_merge_size") ?? mm0In / embd
+        merge = g.int(v + "spatial_merge_size") != nil
             ? m2 : Int(Double(m2).squareRoot().rounded())
-        projDim = g.tensor("mm.2.weight").dims[1]
+        projDim = try g.tensor("mm.2.weight").dims[1]
     }
 
     // Header-only probe: no weight materialization, so grid sizing is cheap.
     public init(mmprojPath: String) throws {
-        self.init(try GGUF(path: mmprojPath))
+        try self.init(try GGUF(path: mmprojPath))
     }
 }
 
@@ -59,20 +57,20 @@ private struct ViTLayer {
     let upW: [Float], upB: [Float]
     let downW: [Float], downB: [Float]
 
-    init(_ g: GGUF, _ il: Int, _ e: Int, _ ff: Int) {
-        func t(_ s: String) -> [Float] {
-            Dense.floats(g.tensor("v.blk.\(il).\(s)"))
+    init(_ g: GGUF, _ il: Int, _ e: Int, _ ff: Int) throws {
+        func t(_ s: String) throws -> [Float] {
+            Dense.floats(try g.tensor("v.blk.\(il).\(s)"))
         }
-        ln1w = t("ln1.weight"); ln1b = t("ln1.bias")
-        qkvW = QwenViT.transposed(t("attn_qkv.weight"), 3 * e, e)
-        qkvB = t("attn_qkv.bias")
-        outW = QwenViT.transposed(t("attn_out.weight"), e, e)
-        outB = t("attn_out.bias")
-        ln2w = t("ln2.weight"); ln2b = t("ln2.bias")
-        upW = QwenViT.transposed(t("ffn_up.weight"), ff, e)
-        upB = t("ffn_up.bias")
-        downW = QwenViT.transposed(t("ffn_down.weight"), e, ff)
-        downB = t("ffn_down.bias")
+        ln1w = try t("ln1.weight"); ln1b = try t("ln1.bias")
+        qkvW = QwenViT.transposed(try t("attn_qkv.weight"), 3 * e, e)
+        qkvB = try t("attn_qkv.bias")
+        outW = QwenViT.transposed(try t("attn_out.weight"), e, e)
+        outB = try t("attn_out.bias")
+        ln2w = try t("ln2.weight"); ln2b = try t("ln2.bias")
+        upW = QwenViT.transposed(try t("ffn_up.weight"), ff, e)
+        upB = try t("ffn_up.bias")
+        downW = QwenViT.transposed(try t("ffn_down.weight"), e, ff)
+        downB = try t("ffn_down.bias")
     }
 }
 
@@ -99,30 +97,30 @@ public final class QwenViT {
 
     public init(path: String) throws {
         let g = try GGUF(path: path)
-        let c = QwenViTConfig(g)
+        let c = try QwenViTConfig(g)
         cfg = c
-        let w0 = Dense.floats(g.tensor("v.patch_embd.weight"))
-        let w1 = Dense.floats(g.tensor("v.patch_embd.weight.1"))
+        let w0 = Dense.floats(try g.tensor("v.patch_embd.weight"))
+        let w1 = Dense.floats(try g.tensor("v.patch_embd.weight.1"))
         var sum = w0
         vDSP_vadd(w0, 1, w1, 1, &sum, 1, vDSP_Length(w0.count))
         let pd = c.patchSize * c.patchSize * 3
         patchW = QwenViT.transposed(sum, c.embd, pd)
         patchWPair = QwenViT.transposed(QwenViT.pairKernel(w0, w1, embd: c.embd, pd: pd),
                                     c.embd, 2 * pd)
-        patchB = Dense.floats(g.tensor("v.patch_embd.bias"))
-        let pe = Dense.floats(g.tensor("v.position_embd.weight"))
+        patchB = Dense.floats(try g.tensor("v.patch_embd.bias"))
+        let pe = Dense.floats(try g.tensor("v.position_embd.weight"))
         posEmbd = pe
-        postW = Dense.floats(g.tensor("v.post_ln.weight"))
-        postB = Dense.floats(g.tensor("v.post_ln.bias"))
+        postW = Dense.floats(try g.tensor("v.post_ln.weight"))
+        postB = Dense.floats(try g.tensor("v.post_ln.bias"))
         let mmIn = c.embd * c.merge * c.merge
-        mm0W = QwenViT.transposed(Dense.floats(g.tensor("mm.0.weight")),
+        mm0W = QwenViT.transposed(Dense.floats(try g.tensor("mm.0.weight")),
                               mmIn, mmIn)
-        mm0B = Dense.floats(g.tensor("mm.0.bias"))
-        mm2W = QwenViT.transposed(Dense.floats(g.tensor("mm.2.weight")),
+        mm0B = Dense.floats(try g.tensor("mm.0.bias"))
+        mm2W = QwenViT.transposed(Dense.floats(try g.tensor("mm.2.weight")),
                               c.projDim, mmIn)
-        mm2B = Dense.floats(g.tensor("mm.2.bias"))
+        mm2B = Dense.floats(try g.tensor("mm.2.bias"))
         let e = c.embd, f = c.ff
-        blocks = (0..<c.layers).map { il in ViTLayer(g, il, e, f) }
+        blocks = try (0..<c.layers).map { il in try ViTLayer(g, il, e, f) }
         tables = QwenViT.tables(c, pe, h: c.side, w: c.side)
     }
 

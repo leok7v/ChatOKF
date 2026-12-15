@@ -41,10 +41,6 @@ enum GemmaCLIError: Error, CustomStringConvertible {
         try gemmaAudioGate(chat, dir)
         exit(0)
     }
-    if args.flag("--gemma-park-gate") {
-        try await gemmaParkGate(chat, useGPU)
-        exit(0)
-    }
     if let dir = args.value("--gemma-image-gate") {
         try gemmaImageGate(chat, dir, args.flag("--ref-embeds"),
                            useGPU)
@@ -117,14 +113,6 @@ enum GemmaCLIError: Error, CustomStringConvertible {
     }
     if let dir = args.value("--gemma-batch-gate") {
         try gemmaBatchGate(chat, dir)
-        exit(0)
-    }
-    if args.flag("--gemma-tok") {
-        for s in args.turns {
-            let ids = chat.encode(s)
-            print("\(ids.count) ids  \(ids)")
-            print("  round-trip \(chat.decode(ids).debugDescription)")
-        }
         exit(0)
     }
     let out: LoadedChat
@@ -1178,54 +1166,6 @@ private func gemmaEyes(_ chat: GemmaChat, _ gpu: Gemma4MetalEngine?)
         + chat.decode([Int32(refTop)]).debugDescription)
     print(first < 0 ? "GATE PASS" : "GATE FAIL (first divergence at layer "
           + "\(first))")
-}
-
-// The ONE check an empty serializeState cannot pass: restore reproduces the
-// same next token WITHOUT a forward pass, in disk-read time.
-@MainActor private func gemmaParkGate(_ chat: GemmaChat,
-                                      _ metal: Bool) async throws {
-    let backend: Lane = metal ? try chat.metalBackend()
-                                          : chat.backend()
-    let ids = chat.encode(String(repeating: "The quarterly logistics review "
-        + "covered warehouse throughput and pallet rotation. ", count: 40))
-    let tmp = FileManager.default.temporaryDirectory
-        .appendingPathComponent("park-gate-\(UUID().uuidString)")
-    let live = tmp.appendingPathComponent("live")
-    let parked = tmp.appendingPathComponent("parked")
-    if (try? await backend.attach(live)) == nil {
-        print("park state           NONE -- this backend re-prefills")
-        print("GATE FAIL")
-        exit(1)
-    }
-    let t0 = Date()
-    let want = try await backend.extend(ids)
-    let cooked = Date().timeIntervalSince(t0)
-    try await backend.mark()
-    try await backend.park(to: parked, meta: Data())
-    let bytes = ChatSession.allocated(parked)
-    err(String(format: "[park] %d ids cooked in %.2fs -> %d KiB on disk\n",
-               ids.count, cooked, bytes / 1024))
-    let t1 = Date()
-    _ = try await backend.resume(from: parked)
-    let restored = Date().timeIntervalSince(t1)
-    // The engine predicts from the state alone, so the SAME token proves the
-    // whole KV came back, not merely the position counter.
-    let got = try await backend.decode(want)
-    let again = try await backend.decode(got)
-    try await backend.attach(live)
-    _ = try await backend.extend(ids)
-    let ref = try await backend.decode(want)
-    let ref2 = try await backend.decode(ref)
-    print(String(format: "cook                 %.2fs", cooked))
-    print(String(format: "restore              %.3fs  (%.0fx faster)",
-                 restored, cooked / max(restored, 1e-6)))
-    print("next token           \(got) vs \(ref) "
-        + (got == ref ? "MATCH" : "DIFFER"))
-    print("and the one after    \(again) vs \(ref2) "
-        + (again == ref2 ? "MATCH" : "DIFFER"))
-    print(got == ref && again == ref2 && restored < cooked / 4
-          ? "GATE PASS" : "GATE FAIL")
-    try? FileManager.default.removeItem(at: tmp)
 }
 
 // Root mean square, the size a cosine deliberately divides away.

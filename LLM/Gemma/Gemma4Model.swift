@@ -1,9 +1,7 @@
 import Foundation
 
 func requireInt(_ g: GGUF, _ key: String, _ why: String) throws -> Int {
-    let value = g.int(key)
-    if value == nil { throw GGUFErr.parse("\(key) is absent; \(why)") }
-    return value!
+    try HeaderKey.found(g.int(key), "\(key); \(why)", g)
 }
 
 public struct Gemma4Config {
@@ -108,6 +106,8 @@ public struct Gemma4Config {
         return out
     }
 
+    static let epsilon = "gemma4.attention.layer_norm_rms_epsilon"
+
     func sharedSource(_ il: Int) -> Int {
         var src = -1
         var i = 0
@@ -134,7 +134,7 @@ public struct Gemma4Config {
         // there.
         headDimSliding = try i("attention.key_length")
         headDimFull = try i("attention.global_key_length")
-        eps = try f("attention.layer_norm_rms_epsilon")
+        eps = try HeaderKey.real(g, Gemma4Config.epsilon)
         perLayerDim = try i("per_layer_dim")
         slidingWindow = try i("attention.sliding_window")
         kvSharedLayers = try i("attention.kv_shared_layers")
@@ -160,7 +160,7 @@ public struct Gemma4Config {
         padTokenId = try requireInt(
             g, "tokenizer.ggml.padding_token_id",
             "a soft token has no per-layer row to gather without it")
-        nVocab = g.tensor("token_embd.weight").dims[1]
+        nVocab = try g.tensor("token_embd.weight").dims[1]
     }
 }
 
@@ -192,32 +192,37 @@ struct Gemma4Layer {
     let perLayerGate: GGUFTensor?
     let perLayerProj: GGUFTensor?
 
-    init(_ g: GGUF, _ il: Int, _ cfg: Gemma4Config) {
-        func t(_ s: String) -> GGUFTensor { g.tensor("blk.\(il).\(s)") }
-        func v(_ s: String) -> [Float] { Dense.floats(t(s)) }
+    init(_ g: GGUF, _ il: Int, _ cfg: Gemma4Config) throws {
+        func t(_ s: String) throws -> GGUFTensor {
+            try g.tensor("blk.\(il).\(s)")
+        }
+        func v(_ s: String) throws -> [Float] { Dense.floats(try t(s)) }
         func m(_ s: String) -> GGUFTensor? { g.maybe("blk.\(il).\(s)") }
-        attnNorm = v("attn_norm.weight")
-        postAttnNorm = v("post_attn_norm.weight")
-        ffnNorm = v("ffn_norm.weight")
-        postFfnNorm = v("post_ffn_norm.weight")
-        perLayerPostNorm = m("per_layer_post_norm.weight")
+        func per(_ s: String) throws -> GGUFTensor? {
+            try cfg.hasPerLayerInputs ? t(s) : m(s)
+        }
+        attnNorm = try v("attn_norm.weight")
+        postAttnNorm = try v("post_attn_norm.weight")
+        ffnNorm = try v("ffn_norm.weight")
+        postFfnNorm = try v("post_ffn_norm.weight")
+        perLayerPostNorm = try per("per_layer_post_norm.weight")
             .map(Dense.floats) ?? []
-        layerScalar = v("layer_scalar").first ?? 1
-        wq = t("attn_q.weight")
-        wo = t("attn_output.weight")
-        qNorm = v("attn_q_norm.weight")
+        layerScalar = try v("layer_scalar").first ?? 1
+        wq = try t("attn_q.weight")
+        wo = try t("attn_output.weight")
+        qNorm = try v("attn_q_norm.weight")
         let shared = cfg.isShared(il)
-        wk = shared ? nil : t("attn_k.weight")
+        wk = try shared ? nil : t("attn_k.weight")
         wv = shared ? nil : m("attn_v.weight")
-        kNorm = shared ? nil : v("attn_k_norm.weight")
+        kNorm = try shared ? nil : v("attn_k_norm.weight")
         nHeadKV = wk.map { w in w.dims[1] / cfg.headDim(il) }
             ?? cfg.headCountKV(il)
-        ffnGate = t("ffn_gate.weight")
-        ffnUp = t("ffn_up.weight")
-        ffnDown = t("ffn_down.weight")
+        ffnGate = try t("ffn_gate.weight")
+        ffnUp = try t("ffn_up.weight")
+        ffnDown = try t("ffn_down.weight")
         nFF = ffnGate.dims[1]
-        perLayerGate = m("per_layer_gate.weight")
-        perLayerProj = m("per_layer_proj.weight")
+        perLayerGate = try per("per_layer_gate.weight")
+        perLayerProj = try per("per_layer_proj.weight")
     }
 }
 
@@ -235,19 +240,21 @@ struct Gemma4AssistLayer {
     let ffnDown: GGUFTensor
     let nFF: Int
 
-    init(_ g: GGUF, _ il: Int) {
-        func t(_ s: String) -> GGUFTensor { g.tensor("assist.blk.\(il).\(s)") }
-        attnNorm = t("attn_norm.weight")
-        postAttnNorm = t("post_attn_norm.weight")
-        ffnNorm = t("ffn_norm.weight")
-        postFfnNorm = t("post_ffn_norm.weight")
-        qNorm = t("attn_q_norm.weight")
-        layerScalar = Dense.floats(t("layer_scalar")).first ?? 1
-        wq = t("attn_q.weight")
-        wo = t("attn_output.weight")
-        ffnGate = t("ffn_gate.weight")
-        ffnUp = t("ffn_up.weight")
-        ffnDown = t("ffn_down.weight")
+    init(_ g: GGUF, _ il: Int) throws {
+        func t(_ s: String) throws -> GGUFTensor {
+            try g.tensor("assist.blk.\(il).\(s)")
+        }
+        attnNorm = try t("attn_norm.weight")
+        postAttnNorm = try t("post_attn_norm.weight")
+        ffnNorm = try t("ffn_norm.weight")
+        postFfnNorm = try t("post_ffn_norm.weight")
+        qNorm = try t("attn_q_norm.weight")
+        layerScalar = Dense.floats(try t("layer_scalar")).first ?? 1
+        wq = try t("attn_q.weight")
+        wo = try t("attn_output.weight")
+        ffnGate = try t("ffn_gate.weight")
+        ffnUp = try t("ffn_up.weight")
+        ffnDown = try t("ffn_down.weight")
         nFF = ffnGate.dims[1]
     }
 }
@@ -292,11 +299,11 @@ public struct Gemma4Assist {
         nHead = try HeaderKey.int(g, a + "attention.head_count")
         layerFull = try HeaderKey.ints(g, a + "layer_types")
             .map { t in t == 1 }
-        layers = (0..<n).map { il in Gemma4AssistLayer(g, il) }
-        preProj = g.tensor("assist.pre_proj.weight")
-        postProj = g.tensor("assist.post_proj.weight")
-        outputNorm = g.tensor("assist.output_norm.weight")
-        output = g.tensor("assist.token_embd.weight")
+        layers = try (0..<n).map { il in try Gemma4AssistLayer(g, il) }
+        preProj = try g.tensor("assist.pre_proj.weight")
+        postProj = try g.tensor("assist.post_proj.weight")
+        outputNorm = try g.tensor("assist.output_norm.weight")
+        output = try g.tensor("assist.token_embd.weight")
         centroids = g.maybe("assist.centroids.weight")
         tokenOrdering = g.maybe("assist.token_ordering")
         try Gemma4Assist.fits(
@@ -336,15 +343,18 @@ public final class Gemma4Model {
     public init(path: String) throws {
         gguf = try GGUF(path: path)
         cfg = try Gemma4Config(gguf)
-        tokEmbd = gguf.tensor("token_embd.weight")
-        perLayerEmbd = gguf.maybe("per_layer_token_embd.weight")
-        perLayerModelProj = gguf.maybe("per_layer_model_proj.weight")
-        perLayerProjNorm = gguf.maybe("per_layer_proj_norm.weight")
-            .map(Dense.floats) ?? []
-        outputNorm = Dense.floats(gguf.tensor("output_norm.weight"))
-        output = gguf.maybe("output.weight") ?? tokEmbd
         let g = gguf, c = cfg
-        layers = (0..<c.nLayer).map { il in Gemma4Layer(g, il, c) }
+        func per(_ name: String) throws -> GGUFTensor? {
+            try c.hasPerLayerInputs ? g.tensor(name) : g.maybe(name)
+        }
+        tokEmbd = try g.tensor("token_embd.weight")
+        perLayerEmbd = try per("per_layer_token_embd.weight")
+        perLayerModelProj = try per("per_layer_model_proj.weight")
+        perLayerProjNorm = try per("per_layer_proj_norm.weight")
+            .map(Dense.floats) ?? []
+        outputNorm = Dense.floats(try g.tensor("output_norm.weight"))
+        output = g.maybe("output.weight") ?? tokEmbd
+        layers = try (0..<c.nLayer).map { il in try Gemma4Layer(g, il, c) }
         assist = try Gemma4Assist.read(g, c)
     }
 

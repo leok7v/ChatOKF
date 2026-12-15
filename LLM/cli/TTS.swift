@@ -42,19 +42,7 @@ func wavBytes(_ pcm: [Float], rate: Int) -> [UInt8] {
         ?? home + "/huggingface.co/leok7v/supertonic/supertonic-q8.safetensors"
 }
 
-func ttsFootprint() -> Double {
-    var info = task_vm_info_data_t()
-    var count = mach_msg_type_number_t(
-        MemoryLayout<task_vm_info_data_t>.stride
-            / MemoryLayout<natural_t>.stride)
-    let kr = withUnsafeMutablePointer(to: &info) { p in
-        p.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { raw in
-            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw,
-                      &count)
-        }
-    }
-    return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
-}
+func ttsFootprint() -> Double { Double(Machine.footprint) / 1_048_576 }
 
 @MainActor func probeTTS() throws {
     let listing = args.flag("--tts-voices")

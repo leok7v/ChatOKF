@@ -650,6 +650,7 @@ public actor ChatSession {
 
     private func toReply() async throws {
         pending = committed
+        if backend.torn { try await restore() }
         _ = try await catchUp()
     }
 
@@ -1273,7 +1274,7 @@ public actor ChatSession {
         let end = current.lastMetrics
         let position = await backend.position
         if position == end.ctx, end.endReason != "tool-call",
-           pending.count > committed.count {
+           !backend.torn, pending.count > committed.count {
             let probe = AgentMessage(role: "user",
                                      content: ChatSession.metaUser)
             let prior = AgentMessage(role: "assistant",
@@ -2925,7 +2926,7 @@ public actor ChatSession {
                 cur = (try? await backend.decode(cur)) ?? backend.eos
                 fed += 1
                 if backend.eosIds.contains(cur), inThinkRegion,
-                   closeAt == nil,
+                   closeAt == nil, !backend.shouldStop(),
                    toolAt == nil, thinkRescues == 0,
                    await backend.queuedCount() == 0 {
                     thinkRescues = 1

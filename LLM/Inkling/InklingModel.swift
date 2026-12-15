@@ -103,15 +103,18 @@ final class InklingModel {
         gguf = g
         let c = try InklingModel.config(g)
         cfg = c
-        embed = g.tensor("token_embd.weight")
-        embedNorm = InklingModel.floats(g.tensor("token_embd_norm.weight"))
-        output = g.tensor("output.weight")
-        outputNorm = InklingModel.floats(g.tensor("output_norm.weight"))
+        embed = try g.tensor("token_embd.weight")
+        embedNorm = InklingModel.floats(
+            try g.tensor("token_embd_norm.weight"))
+        output = try g.tensor("output.weight")
+        outputNorm = InklingModel.floats(try g.tensor("output_norm.weight"))
         outputQuery = InklingModel.floats(
-            g.tensor("output_res_query.weight"))
-        layers = (0..<c.nLayer).map { i in InklingModel.layer(g, c, i) }
-        loops = (c.loopStart..<c.loopEnd).map { i in
-            InklingModel.loop(g, c, i)
+            try g.tensor("output_res_query.weight"))
+        layers = try (0..<c.nLayer).map { i in
+            try InklingModel.layer(g, c, i)
+        }
+        loops = try (c.loopStart..<c.loopEnd).map { i in
+            try InklingModel.loop(g, c, i)
         }
     }
 
@@ -199,21 +202,24 @@ final class InklingModel {
     }
 
     private static func layer(_ g: GGUF, _ c: InklingConfig,
-                              _ i: Int) -> Layer {
-        func t(_ name: String) -> GGUFTensor {
-            g.tensor("blk.\(i).\(name).weight")
+                              _ i: Int) throws -> Layer {
+        func t(_ name: String) throws -> GGUFTensor {
+            try g.tensor("blk.\(i).\(name).weight")
         }
-        func f(_ name: String) -> [Float] { floats(t(name)) }
+        func f(_ name: String) throws -> [Float] { floats(try t(name)) }
         func scale(_ name: String) -> [Float]? {
             g.maybe("blk.\(i).\(name).scale").map { s in floats(s) }
         }
         let full = c.full[i]
-        let norms = full
+        let norms = try full
             ? [f("attn_q_inp_norm"), f("attn_k_inp_norm"),
                f("attn_v_inp_norm")]
             : [f("attn_norm")]
         let query = g.maybe("blk.\(i).attn_res_query.weight")
-        return Layer(
+        let rise = scale("ffn_gate_up_exps")
+        let fall = try rise == nil ? scale("ffn_down_exps")
+            : floats(g.tensor("blk.\(i).ffn_down_exps.scale"))
+        return try Layer(
             full: full, wq: t("attn_q"), wk: t("attn_k"), wv: t("attn_v"),
             wo: t("attn_output"), gate: t("attn_gate"), rel: t("attn_rel"),
             sink: t("attn_sink_proj"), qClip: f("attn_q_clip"),
@@ -230,20 +236,19 @@ final class InklingModel {
                 floats(b)
             },
             gateUp: t("ffn_gate_up_exps"), down: t("ffn_down_exps"),
-            gateUpScale: scale("ffn_gate_up_exps"),
-            downScale: scale("ffn_down_exps"))
+            gateUpScale: rise, downScale: fall)
     }
 
     private static func loop(_ g: GGUF, _ c: InklingConfig,
-                             _ i: Int) -> Loop {
-        func t(_ name: String) -> GGUFTensor {
-            g.tensor("blk.\(i).loop_\(name).weight")
+                             _ i: Int) throws -> Loop {
+        func t(_ name: String) throws -> GGUFTensor {
+            try g.tensor("blk.\(i).loop_\(name).weight")
         }
-        return Loop(
+        return try Loop(
             messages: columns(t("msg_query")),
-            down: controls.map { k in t(k + "_ctrl_down") },
-            gain: controls.map { k in t(k + "_ctrl_gain") },
-            forget: controls.map { k in t(k + "_ctrl_forget") })
+            down: controls.map { k in try t(k + "_ctrl_down") },
+            gain: controls.map { k in try t(k + "_ctrl_gain") },
+            forget: controls.map { k in try t(k + "_ctrl_forget") })
     }
 
     static func expert(_ t: GGUFTensor, _ e: Int) -> GGUFTensor {

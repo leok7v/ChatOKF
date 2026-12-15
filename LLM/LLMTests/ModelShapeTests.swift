@@ -10,7 +10,8 @@ struct ModelShapeTests {
         let g = try GGUF(path: gemmaGgufPath!)
         let shape = ModelShape(gguf: g)
         // The stated width IS the embedding table's row length.
-        #expect(shape.embedding == g.tensor("token_embd.weight").dims[0])
+        let table = try g.tensor("token_embd.weight")
+        #expect(shape.embedding == table.dims[0])
         // E2B and E4B state the trained context only inside the origin
         // config.json they carry; the 12B keys it directly.
         #expect(shape.trainedContext > 0)

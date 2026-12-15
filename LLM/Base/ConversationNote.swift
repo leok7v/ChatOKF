@@ -29,7 +29,7 @@ public struct ConversationNote: Sendable {
     public static let type = "Episode"
     public static let legacyType = "Conversation"
     static let tag = "conversation"
-    static let promptLimit = 200
+    static let pieceLimit = 200
     static let promptWords = 3
     static let promptCount = 12
     static let describedLimit = 220
@@ -48,10 +48,32 @@ public struct ConversationNote: Sendable {
             prompt.split(whereSeparator: { c in c.isWhitespace })
                 .joined(separator: " ")
         }.filter { prompt in
-            prompt.count <= promptLimit && !samples.contains(prompt)
-                && prompt.split(separator: " ").count >= promptWords
+            !samples.contains(prompt)
+                && words(prompt) >= promptWords
         }
         return Array(kept.suffix(promptCount))
+    }
+
+    static func words(_ text: String) -> Int {
+        var count = 0
+        text.enumerateSubstrings(in: text.startIndex...,
+                                 options: .byWords) { _, _, _, _ in
+            count += 1
+        }
+        return count
+    }
+
+    static func pieces(_ prompt: String) -> [String] {
+        var out: [String] = []
+        for word in prompt.split(separator: " ") {
+            if let last = out.last,
+               last.count + 1 + word.count <= pieceLimit {
+                out[out.count - 1] = last + " " + word
+            } else {
+                out.append(String(word))
+            }
+        }
+        return out
     }
 
     public static let labels = ["title", "asked", "facts", "decided", "done",
@@ -153,8 +175,8 @@ public struct ConversationNote: Sendable {
     public static func described(_ lines: [Line]) -> String {
         let asked = lines.filter { line in line.label == "asked" }
             .map { line in line.text }.joined(separator: " ")
-        return String((asked.isEmpty ? first(lines, "title") ?? "" : asked)
-            .prefix(describedLimit))
+        let other = first(lines, "title") ?? first(lines, "facts") ?? ""
+        return String((asked.isEmpty ? other : asked).prefix(describedLimit))
     }
 
     public static func body(_ lines: [Line]) -> String {

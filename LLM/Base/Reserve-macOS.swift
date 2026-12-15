@@ -1,7 +1,7 @@
 import Foundation
 
 enum Reserve {
-    static let caps = true
+    static let ceiling = 8 << 30
 
-    static func bytes(_ ram: Int) -> Int { min(8 << 30, ram / 4) }
+    static func left() -> Int { 0 }
 }

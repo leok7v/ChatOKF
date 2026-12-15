@@ -157,7 +157,19 @@ public enum TurnEvent: Sendable {
         return task
     }
 
+    private var noting = false
+    private var hurried = false
+
+    public func hurryMeta() {
+        if noting {
+            cutMeta()
+        } else {
+            hurried = metaTask != nil
+        }
+    }
+
     func cutMeta() {
+        hurried = false
         if let running = metaTask {
             metaTask = nil
             session?.requestStop()
@@ -318,9 +330,11 @@ public enum TurnEvent: Sendable {
         }
     }
 
+    nonisolated static func warmRoom(_ ram: Int) -> Int { ram / 3 * 2 }
+
     nonisolated private static func run(_ warm: WeightWarm) {
         let bytes = warm.bytes
-        let room = Int(ProcessInfo.processInfo.physicalMemory / 3 * 2)
+        let room = Session.warmRoom(Machine.memory)
         if !Flags.on("warm") {
             Diag.shared.report(.load, "not warmed: --no-warm")
         } else if bytes > 0, bytes < room {
@@ -1320,6 +1334,7 @@ public enum TurnEvent: Sendable {
                         onNoted: onNoted)
                 }
                 self.metaTask = nil
+                self.hurried = false
                 self.endWork()
             }
         }
@@ -1337,17 +1352,20 @@ public enum TurnEvent: Sendable {
             made = await session.makeTitle()
             if !made.isEmpty, !Task.isCancelled { onTitle(made) }
         }
-        if wantsFollowup, !Task.isCancelled {
+        if wantsFollowup, !hurried, !Task.isCancelled {
             let hint = await session.makeFollowup()
             if !Task.isCancelled { onFollowup(hint) }
         }
         if let pictures, Session.writesNotes, !Task.isCancelled {
             await caption(pictures, session)
         }
-        if let conversation, Session.writesNotes, !Task.isCancelled {
+        if let conversation, Session.writesNotes, !hurried,
+           !Task.isCancelled {
+            noting = true
             let kept = await keep(conversation,
                                   title: made.isEmpty ? conversation.title
                                                       : made)
+            noting = false
             if kept, !Task.isCancelled { onNoted() }
         }
     }
@@ -1388,8 +1406,8 @@ public enum TurnEvent: Sendable {
         if let session, memories.active, memories.isOpen, note.concludes,
            !note.asked.isEmpty {
             let began = Date()
-            let lines = ConversationNote.parsed(
-                await session.extractNotes(ConversationNote.instruction))
+            let lines = await memories.lines(
+                of: note, from: session, brief: Models.isBrief(modelName))
             if !Task.isCancelled {
                 kept = await memories.keep(note, lines, title: title,
                                            recalled: recalledIds)
@@ -1397,6 +1415,11 @@ public enum TurnEvent: Sendable {
                     format: "[episode] %@ %d line(s), %@ in %.1fs",
                     ConversationNote.id(note.conversation), lines.count,
                     kept ? "kept" : "not kept",
+                    Date().timeIntervalSince(began)))
+            } else {
+                Diag.shared.report(.turn, String(
+                    format: "[episode] %@ cut after %.1fs, a message waits",
+                    ConversationNote.id(note.conversation),
                     Date().timeIntervalSince(began)))
             }
         }

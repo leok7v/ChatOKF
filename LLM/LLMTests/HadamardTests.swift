@@ -143,11 +143,13 @@ struct HadamardTests {
         #expect(fold.inverse == ["token_embd.weight"])
         #expect(fold.signs[512]?.count == 512)
         #expect(fold.grouping == nil)
-        let t = fold.transform(g.tensor("blk.0.ffn_up.weight"))
+        let up = try g.tensor("blk.0.ffn_up.weight")
+        let table = try g.tensor("token_embd.weight")
+        let t = fold.transform(up)
         #expect(t?.signs?.count == 512 && t?.block == 512)
-        #expect(fold.transform(g.tensor("token_embd.weight")) != nil)
-        #expect(fold.inverseTransform(g.tensor("token_embd.weight")) != nil)
-        #expect(fold.inverseTransform(g.tensor("blk.0.ffn_up.weight")) == nil)
+        #expect(fold.transform(table) != nil)
+        #expect(fold.inverseTransform(table) != nil)
+        #expect(fold.inverseTransform(up) == nil)
     }
 
     @Test func theReaderCarriesTheGroupedValueHeads() throws {
@@ -157,10 +159,10 @@ struct HadamardTests {
         let fold = try #require(try HadamardFold.read(g, nV: 4, nK: 2))
         #expect(fold.grouping == HadamardFold.Grouping(hd: 128, nk: 2,
                                                        rep: 2))
-        #expect(fold.transform(g.tensor("blk.0.ssm_out.weight"))?
-            .grouping != nil)
-        #expect(fold.transform(g.tensor("blk.0.ffn_up.weight"))?
-            .grouping == nil)
+        let out = try g.tensor("blk.0.ssm_out.weight")
+        let up = try g.tensor("blk.0.ffn_up.weight")
+        #expect(fold.transform(out)?.grouping != nil)
+        #expect(fold.transform(up)?.grouping == nil)
         #expect(throws: HadamardErr.self) {
             try HadamardFold.read(g, nV: 0, nK: 0)
         }
@@ -239,9 +241,9 @@ struct HadamardTests {
         for (path, size) in zip(bonsai2Paths, ["2B", "4B"]) {
             let g = try GGUF(path: path)
             #expect(g.q2Block == 64, "\(size) carries the upstream block")
-            #expect(g.tensor("token_embd.weight").type == .q2_64)
-            #expect(g.tensor("token_embd.weight").byteCount
-                    == g.tensor("token_embd.weight").count / 64 * 18)
+            let table = try g.tensor("token_embd.weight")
+            #expect(table.type == .q2_64)
+            #expect(table.byteCount == table.count / 64 * 18)
             _ = try QwenModel(path: path)
             let nV = try #require(g.int("qwen35.ssm.time_step_rank"))
             let nK = try #require(g.int("qwen35.ssm.group_count"))
@@ -252,7 +254,6 @@ struct HadamardTests {
             let want = size == "2B" ? nil
                 : HadamardFold.Grouping(hd: 128, nk: 16, rep: 2)
             #expect(fold.grouping == want, "\(size)")
-            let table = g.tensor("token_embd.weight")
             #expect(fold.transform(table) != nil)
             #expect(fold.inverseTransform(table) != nil)
             print("hadamard \(size): block \(fold.block) version "

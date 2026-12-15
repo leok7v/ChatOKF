@@ -7,9 +7,11 @@ import LLM
     private var recalled: Set<String> = []
     private var chat = UUID()
     private var said: [String] = []
+    private let brief: Bool
     static let pp = 100.0
 
-    init(root: String, network: Bool) {
+    init(root: String, network: Bool, brief: Bool) {
+        self.brief = brief
         memories = Memories(root: URL(fileURLWithPath: root,
                                       isDirectory: true))
         memories.enabled = true
@@ -66,17 +68,17 @@ import LLM
 
     func after(_ session: ChatSession) async -> [String] {
         let began = Date()
-        let raw = await session.extractNotes(ConversationNote.instruction)
-        let lines = ConversationNote.parsed(raw)
         let note = ConversationNote(conversation: chat, title: "",
                                     asked: said, concludes: true)
+        let lines = await memories.lines(of: note, from: session,
+                                         brief: brief)
         let kept = await memories.keep(note, lines, title: "",
                                        recalled: recalled)
         let id = ConversationNote.id(chat)
-        err(String(format: "[episode] %@ %d line(s), %@ in %.1fs; raw: %@\n",
+        err(String(format: "[episode] %@ %d line(s), %@ in %.1fs; %@\n",
                    id, lines.count, kept ? "kept" : "not kept",
                    Date().timeIntervalSince(began),
-                   String(raw.prefix(240))
+                   String(ConversationNote.body(lines).prefix(240))
                        .replacingOccurrences(of: "\n", with: " | ")))
         return kept ? [id] : []
     }

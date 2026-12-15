@@ -85,6 +85,16 @@ final class MetalKVPoolTests: XCTestCase {
         XCTAssertTrue(full.live(below: 10), "a full pool never evicts")
     }
 
+    func testTheKeptRowsOfAParkStartAboveAnOldFloor() throws {
+        let p = try pool(window: 4)
+        p.appendBatch(40)
+        p.evict(floors: [10])
+        XCTAssertTrue(p.isLive(1), "the old floor keeps its window")
+        XCTAssertFalse(p.isLive(5))
+        XCTAssertEqual(p.firstLive(below: 40), 36,
+                       "a parked state is the last run of pages alone")
+    }
+
     func testAttachFromARowLeavesZeroPagesBelow() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("kv_\(UUID().uuidString)")
@@ -148,6 +158,31 @@ final class MetalKVPoolTests: XCTestCase {
         try? FileManager.default.removeItem(at: url)
     }
 
+    private func temporaries() throws -> Set<String> {
+        let dir = FileManager.default.temporaryDirectory.path
+        return Set(try FileManager.default.contentsOfDirectory(atPath: dir)
+            .filter { name in name.hasPrefix("kvpool-") })
+    }
+
+    func testATemporaryPoolWorksAndLeavesNoFileInTheFolder() throws {
+        let before = try temporaries()
+        let p = try pool(window: 4, kvDim: 2048)
+        p.appendBatch(8)
+        row(p.kPages[0], 0, 2048)[0] = 1
+        row(p.vPages[1], 3, 2048)[7] = 2.5
+        p.sync()
+        p.evict(floor: 0)
+        p.appendBatch(4)
+        row(p.kPages[2], 3, 2048)[5] = 3.5
+        p.sync()
+        XCTAssertFalse(p.isLive(0))
+        XCTAssertEqual(p.livePages, 2)
+        XCTAssertEqual(Float(row(p.vPages[1], 3, 2048)[7]), 2.5)
+        XCTAssertEqual(Float(row(p.kPages[2], 3, 2048)[5]), 3.5)
+        XCTAssertEqual(try temporaries().subtracting(before), [],
+                       "a live pool keeps a name in the temporary folder")
+    }
+
     func testAGPUWriteReachesTheFileAfterAWriteBack() throws {
         let device = try device()
         guard let queue = device.makeCommandQueue() else {
@@ -187,22 +222,6 @@ final class MetalKVPoolTests: XCTestCase {
         XCTAssertEqual(MemoryCost(row: 0, fixed: 5).most(9), Int.max)
     }
 
-    func testAContextIsNoLargerThanWhatFitsTheMemory() {
-        let qwen4 = MemoryCost(row: 25600, fixed: 0)
-        let file = 34823 << 20
-        XCTAssertEqual(qwen4.context(1_048_576, ram: 48 << 30, file: file),
-                       188_528)
-        XCTAssertEqual(qwen4.context(1_048_576, ram: 128 << 30, file: file),
-                       1_048_576)
-        XCTAssertEqual(qwen4.context(1_048_576, ram: 32 << 30, file: file),
-                       MemoryCost.least)
-        let small = MemoryCost(row: 18432, fixed: 40 << 20)
-        XCTAssertEqual(small.context(131_072, ram: 8 << 30,
-                                     file: 3_793_000_000), 105_530)
-        XCTAssertEqual(MemoryCost(row: 0, fixed: 0)
-            .context(4096, ram: 8 << 30, file: 0), 4096)
-    }
-
     func testAnExportThatCannotWriteThrows() throws {
         let p = try pool(window: nil)
         p.appendBatch(6)
@@ -232,7 +251,7 @@ final class MetalKVPoolTests: XCTestCase {
         XCTAssertEqual(Float(row(p.kPages[1], 1, 8)[0]), 1)
     }
 
-    private func context() throws -> MetalContext {
+    static func context() throws -> MetalContext {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString + ".gguf").path
         let w = try GGUFWriter(path: path, alignment: 32)
@@ -249,8 +268,8 @@ final class MetalKVPoolTests: XCTestCase {
 
     private func run(_ ctx: MetalContext, _ body: (MetalEnc) -> Void) {
         let cb = ctx.queue.makeCommandBuffer()!
-        let e = cb.makeComputeCommandEncoder()!
-        body(MetalEnc(ctx: ctx, e: e))
+        let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
+        body(MetalEnc(ctx: ctx, e: e, concurrent: true))
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
@@ -269,10 +288,11 @@ final class MetalKVPoolTests: XCTestCase {
     private func roped(_ ctx: MetalContext, _ raw: [Float], _ r: KVRope,
                        at: Int) -> MTLBuffer {
         let x = ctx.makeF32(raw)
+        let heads = r.kvDim / r.headDim, rows = raw.count / r.kvDim
         run(ctx) { f in
-            f.ropeBatch(x: x, headDim: r.headDim, nHead: r.kvDim / r.headDim,
-                        nRot: r.nRot, base: r.base, basePos: at,
-                        N: raw.count / r.kvDim)
+            f.row(.ropeBatch, [x],
+                  [r.headDim, heads, r.nRot, Kernels.bits(r.base), at, rows],
+                  grid: rows * heads * (r.nRot / 2))
         }
         return x
     }
@@ -310,7 +330,7 @@ final class MetalKVPoolTests: XCTestCase {
     func testAShiftTurnsTheMovedKeysToTheirNewPositions() throws {
         try XCTSkipUnless(MetalContext.supported,
                           "the shift runs Metal kernels, and this GPU cannot")
-        let ctx = try context()
+        let ctx = try MetalKVPoolTests.context()
         let rope = KVRope(kvDim: 1024, headDim: 256, nRot: 64,
                           base: 10_000_000)
         let d = rope.kvDim
@@ -333,8 +353,9 @@ final class MetalKVPoolTests: XCTestCase {
         }
         let scratch = p.shiftScratch(rows: len - keep - count)
         run(ctx) { f in
-            p.encodeShift(f, keep: keep, count: count, rope: rope,
-                          scratch: scratch)
+            MetalKVPool.encodeShift(f, [p], keep: keep, count: count,
+                                    rope: rope, scratch: scratch,
+                                    ArgArea(ctx))
         }
         p.truncate(to: len - count)
         let fresh = roped(ctx, Array(k[((keep + count) * d)...]), rope,

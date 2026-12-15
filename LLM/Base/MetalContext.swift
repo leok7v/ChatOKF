@@ -36,6 +36,33 @@ final class GPUClock: @unchecked Sendable {
     }
 }
 
+enum KernelFamily {
+    static let common     = 0
+    static let qwen4      = 1 << 0
+    static let inkling    = 1 << 1
+    static let gdn        = 1 << 2
+    static let vit        = 1 << 3
+    static let gemmaVit   = 1 << 4
+    static let gemmaAudio = 1 << 5
+    static let assist     = 1 << 6
+    static let all        = (1 << 7) - 1
+
+    static let prefixes: [(prefix: String, family: Int)] = [
+        ("q4_0_", common), ("q4_k_", common), ("q4_", qwen4),
+        ("ink_", inkling), ("gdn_", gdn), ("vit_", vit),
+        ("gemma_vit_", gemmaVit), ("gemma_audio_", gemmaAudio),
+        ("assist_", assist),
+    ]
+
+    static func of(_ name: String) -> Int {
+        var i = 0
+        while i < prefixes.count && !name.hasPrefix(prefixes[i].prefix) {
+            i += 1
+        }
+        return i < prefixes.count ? prefixes[i].family : common
+    }
+}
+
 public final class MetalContext {
     let device: MTLDevice
     let queue: MTLCommandQueue
@@ -52,8 +79,13 @@ public final class MetalContext {
         let end: Int
     }
     private let windows: [Window]
+    private let origin: UnsafeRawPointer
 
     static let minWindows = 64
+
+    func ref(_ t: GGUFTensor) -> WeightRef {
+        window(UInt64(t.base - origin))
+    }
 
     init(_ gguf: GGUF, tensor: Bool = true) throws {
         let dev = MTLCreateSystemDefaultDevice()
@@ -71,6 +103,7 @@ public final class MetalContext {
         queue = q!
         library = try device.makeDefaultLibrary(bundle: MetalContext.bundle)
         windows = mapped
+        origin = gguf.map
         matrixUnits = device.supportsFamily(.apple7)
         pipelines = TensorKernels.build(
             device, wanted: tensor && TensorKernels.wanted(device),
@@ -80,6 +113,17 @@ public final class MetalContext {
             precondition(Int(r.local) + t.byteCount <= r.buf.length,
                          "\(t.name) straddles a weight window")
         }
+        hold(gguf)
+    }
+
+    private var held = MetalEnc.denseTypes
+
+    private func hold(_ g: GGUF) {
+        for t in g.tensors.values { held.insert(t.type) }
+    }
+
+    private func holds(_ name: String) -> Bool {
+        MetalEnc.typed(name).map { type in held.contains(type) } ?? true
     }
 
     func tensorPipeline(_ name: String) -> (name: String,
@@ -221,19 +265,36 @@ public final class MetalContext {
         name.split(separator: "_").contains { part in part.hasPrefix("mm") }
     }
 
-    func prewarm() throws {
+    func prewarm(_ families: Int, with file: GGUF? = nil) throws {
         let t0 = Date()
         let all = library.functionNames.count
-        var built = 0
-        for name in library.functionNames
-        where matrixUnits || !MetalContext.needsMatrixUnits(name) {
-            _ = try pipeline(name)
-            built += 1
+        let before = builds
+        if let more = file { hold(more) }
+        let wanted = library.functionNames.filter { name in
+            (matrixUnits || !MetalContext.needsMatrixUnits(name))
+                && KernelFamily.of(name) & ~families == 0 && holds(name)
         }
+        try build(wanted.filter { name in pipelines[name] == nil })
+        warmed += builds - before
         Diag.shared.report(.perf, String(
             format: "[metal] prewarm %d of %d pipelines in %.2fs",
-            built, all, Date().timeIntervalSince(t0)))
+            wanted.count, all, Date().timeIntervalSince(t0)))
     }
+
+    private func build(_ names: [String]) throws {
+        let made = try MetalContext.pipelines(device, names.map { name in
+            library.makeFunction(name: name)!
+        })
+        for (name, pipe) in zip(names, made) {
+            pipelines[name] = pipe
+            builds += 1
+        }
+    }
+
+    private var builds = 0
+    private var warmed = 0
+
+    var late: Int { builds - warmed }
 
     func pipeline(_ name: String) throws -> MTLComputePipelineState {
         var state = pipelines[name]
@@ -241,6 +302,7 @@ public final class MetalContext {
             if let fn = library.makeFunction(name: name) {
                 let made = try device.makeComputePipelineState(function: fn)
                 pipelines[name] = made
+                builds += 1
                 state = made
             } else {
                 absent.insert(name)
@@ -250,7 +312,43 @@ public final class MetalContext {
         return state!
     }
 
+    static func pipelines(_ device: MTLDevice, _ functions: [MTLFunction])
+        throws -> [MTLComputePipelineState] {
+        var made = [Result<MTLComputePipelineState, any Error>?](
+            repeating: nil, count: functions.count)
+        made.withUnsafeMutableBufferPointer { slots in
+            nonisolated(unsafe) let out = slots
+            DispatchQueue.concurrentPerform(iterations: functions.count) { i in
+                out[i] = Result {
+                    try device.makeComputePipelineState(function: functions[i])
+                }
+            }
+        }
+        return try made.map { result in try result!.get() }
+    }
+
     private(set) var absent: Set<String> = []
+
+    struct KernelPipe {
+        let pipe: MTLComputePipelineState
+        let lanes: Int
+    }
+
+    private var byRow = [KernelPipe?](repeating: nil,
+                                      count: Kernel.allCases.count)
+
+    func kernel(_ row: Int) -> KernelPipe {
+        if byRow[row] == nil {
+            let spec = Kernels.rows[row]
+            let pipe = try! pipeline(spec.name)
+            byRow[row] = KernelPipe(
+                pipe: pipe,
+                lanes: spec.rule == .threads
+                    ? min(256, pipe.maxTotalThreadsPerThreadgroup)
+                    : pipe.threadExecutionWidth)
+        }
+        return byRow[row]!
+    }
 
     func makeF32(_ count: Int) -> MTLBuffer {
         device.makeBuffer(length: max(count, 1) * MemoryLayout<Float>.stride,

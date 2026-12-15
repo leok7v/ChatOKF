@@ -648,6 +648,7 @@ public final class Store {
                                   vectors: old.vector + old.bodyVector)
             keptParts[id] = ParagraphEntry(hash: old.hash,
                                            vectors: old.paragraphVectors)
+            noteStates[old.hash] = nil
             unpost(index)
             concepts.remove(at: index)
         }
@@ -1002,10 +1003,12 @@ public final class Store {
         tokenFolder.appendingPathComponent(String(hash, radix: 16) + ".f16")
     }
 
-    static func halves(_ data: Data) -> [Float] {
-        data.withUnsafeBytes { raw in
-            raw.bindMemory(to: Float16.self).map { half in Float(half) }
-        }
+    static func halves(_ data: Data, width: Int) -> [Float]? {
+        let row = width * MemoryLayout<Float16>.stride
+        return data.isEmpty || data.count % row != 0 ? nil
+            : data.withUnsafeBytes { raw in
+                raw.bindMemory(to: Float16.self).map { half in Float(half) }
+            }
     }
 
     static func halfData(_ states: [Float]) -> Data {
@@ -1016,13 +1019,14 @@ public final class Store {
     public func noteTokens(_ concept: Concept) -> [Float] {
         let known = noteStates[concept.hash]
             ?? (try? Data(contentsOf: tokenFile(concept.hash)))
-                .map { data in Store.halves(data) }
+                .flatMap { data in Store.halves(data, width: embedder.dim) }
         let states = known ?? tokenStates(embedder.passagePrefix,
                                           Store.tokenText(concept))
         if known == nil && keepsTokens {
             try? FileManager.default.createDirectory(
                 at: tokenFolder, withIntermediateDirectories: true)
-            try? Store.halfData(states).write(to: tokenFile(concept.hash))
+            try? Store.halfData(states).write(to: tokenFile(concept.hash),
+                                              options: .atomic)
         }
         noteStates[concept.hash] = states
         return states

@@ -98,6 +98,40 @@ final class InklingFaultTests: XCTestCase {
         return (engine, token, engine.refusal != nil)
     }
 
+    private func wrapped(_ ids: [Int32]) throws
+        -> (engine: InklingMetal, slot: Int) {
+        let engine = try InklingMetal(path: InklingTests.file, capacity: 4096)
+        _ = engine.extend(Array(ids[..<300]))
+        let slot = engine.mark()
+        engine.hold([slot])
+        _ = engine.extend(Array(ids[300...]))
+        return (engine, slot)
+    }
+
+    func testAFaultedRestoreOfAWindowIsRefusedAndTriedAgain() throws {
+        _ = try prompt(1)
+        let ids = (0 ..< 2000).map { i in Int32(1000 + (i * 37) % 9000) }
+        let tail = Array(ids[700 ..< 740])
+        let (engine, slot) = try wrapped(ids)
+        engine.back(slot)
+        let want = engine.extend(tail)
+        let plain = engine.logits()
+        engine.back(slot)
+        _ = engine.extend(Array(ids[300...]))
+        GPUGate.shared.simulate(thermal: nil, faultRate: 1)
+        engine.back(slot)
+        GPUGate.shared.simulate(thermal: nil, faultRate: 0)
+        XCTAssertEqual(engine.extend(tail), 0)
+        XCTAssertNotNil(engine.refusal, "a feed ran over a lost window")
+        XCTAssertEqual(engine.pos, 300)
+        XCTAssertTrue(engine.restorable(slot))
+        engine.back(slot)
+        XCTAssertEqual(engine.extend(tail), want)
+        XCTAssertNil(engine.refusal)
+        let apart = InklingTests.worst(plain, engine.logits())
+        XCTAssertLessThan(apart, 1e-3, "the window differs by \(apart)")
+    }
+
     func testAFaultedTokenOnACoolGPUEndsTheTurnAndLaysNothing() throws {
         let ids = try prompt(64)
         let got = try decodedOnce(ids, thermal: nil)

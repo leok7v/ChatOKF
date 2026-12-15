@@ -31,7 +31,7 @@ public struct Qwen4Shape {
             pool = try HeaderKey.found(
                 (g.ints(ratios) ?? []).max().flatMap { v in
                     v > 0 ? v : nil
-                }, ratios)
+                }, ratios, g)
             ple = try PLEShape(g, arch: arch)
         } else {
             return nil
@@ -61,7 +61,7 @@ public struct PLEShape {
             layer = layers[0]
             gram = try HeaderKey.found(
                 g.int(key("ngram_size")).flatMap { v in v > 1 ? v : nil },
-                key("ngram_size") + " of 2 or more")
+                key("ngram_size") + " of 2 or more", g)
             perGram = try HeaderKey.need(g, key("heads_per_ngram"))
             kernel = try HeaderKey.need(g, key("conv_kernel"))
             eos = Int32(g.int(key("eos_token_id")) ?? 0)
@@ -86,11 +86,11 @@ struct Qwen4Mixer {
     let up: GGUFTensor
     let injects: Bool
 
-    init(_ g: GGUF, _ prefix: String) {
-        norm = g.tensor(prefix + "_norm.weight")
-        up = g.tensor(prefix + "_up.weight")
+    init(_ g: GGUF, _ prefix: String) throws {
+        norm = try g.tensor(prefix + "_norm.weight")
+        up = try g.tensor(prefix + "_up.weight")
         let merged = g.maybe(prefix + "_down_inject.weight")
-        down = merged ?? g.tensor(prefix + "_down.weight")
+        down = try merged ?? g.tensor(prefix + "_down.weight")
         injects = merged != nil
     }
 }
@@ -119,16 +119,15 @@ struct Qwen4MoE {
     let sharedDown: GGUFTensor
     let sharedRouter: GGUFTensor
 
-    init(_ g: GGUF, _ il: Int) {
-        func t(_ s: String) -> GGUFTensor { g.tensor("blk.\(il).\(s)") }
-        router = t("ffn_gate_inp.weight")
-        gate = t("ffn_gate_exps.weight")
-        up = t("ffn_up_exps.weight")
-        down = t("ffn_down_exps.weight")
-        sharedGate = t("ffn_gate_shexp.weight")
-        sharedUp = t("ffn_up_shexp.weight")
-        sharedDown = t("ffn_down_shexp.weight")
-        sharedRouter = t("ffn_gate_inp_shexp.weight")
+    init(_ g: GGUF, _ il: Int) throws {
+        router = try g.block(il, "ffn_gate_inp.weight")
+        gate = try g.block(il, "ffn_gate_exps.weight")
+        up = try g.block(il, "ffn_up_exps.weight")
+        down = try g.block(il, "ffn_down_exps.weight")
+        sharedGate = try g.block(il, "ffn_gate_shexp.weight")
+        sharedUp = try g.block(il, "ffn_up_shexp.weight")
+        sharedDown = try g.block(il, "ffn_down_shexp.weight")
+        sharedRouter = try g.block(il, "ffn_gate_inp_shexp.weight")
     }
 
     static func slice(_ w: GGUFTensor, _ e: Int) -> GGUFTensor {
@@ -147,14 +146,13 @@ struct Qwen4PLE {
     let normConv: GGUFTensor
     let conv: GGUFTensor
 
-    init(_ g: GGUF, _ il: Int) {
-        func t(_ s: String) -> GGUFTensor { g.tensor("blk.\(il).\(s)") }
-        key = t("ple_key.weight")
-        value = t("ple_value.weight")
-        normKey = t("ple_norm_key.weight")
-        normQuery = t("ple_norm_query.weight")
-        normConv = t("ple_norm_conv.weight")
-        conv = t("ple_conv1d.weight")
+    init(_ g: GGUF, _ il: Int) throws {
+        key = try g.block(il, "ple_key.weight")
+        value = try g.block(il, "ple_value.weight")
+        normKey = try g.block(il, "ple_norm_key.weight")
+        normQuery = try g.block(il, "ple_norm_query.weight")
+        normConv = try g.block(il, "ple_norm_conv.weight")
+        conv = try g.block(il, "ple_conv1d.weight")
     }
 }
 
@@ -167,33 +165,32 @@ struct Qwen4Layer {
     let moe: Qwen4MoE
     let ple: Qwen4PLE?
 
-    init(_ g: GGUF, _ il: Int, _ cfg: QwenConfig, _ shape: Qwen4Shape) {
-        func t(_ s: String) -> GGUFTensor { g.tensor("blk.\(il).\(s)") }
-        attnMix = Qwen4Mixer(g, "blk.\(il).hc_attn")
-        ffnMix = Qwen4Mixer(g, "blk.\(il).hc_ffn")
-        moe = Qwen4MoE(g, il)
-        ple = shape.ple?.layer == il ? Qwen4PLE(g, il) : nil
+    init(_ g: GGUF, _ il: Int, _ cfg: QwenConfig, _ shape: Qwen4Shape)
+        throws {
+        func t(_ s: String) throws -> GGUFTensor {
+            try g.tensor("blk.\(il).\(s)")
+        }
+        attnMix = try Qwen4Mixer(g, "blk.\(il).hc_attn")
+        ffnMix = try Qwen4Mixer(g, "blk.\(il).hc_ffn")
+        moe = try Qwen4MoE(g, il)
+        ple = try shape.ple?.layer == il ? Qwen4PLE(g, il) : nil
         if cfg.isRecurrent(il) {
-            gdn = Qwen4GDN(qkvz: t("attn_qkv_gate.weight"),
-                           betaAlpha: t("ssm_beta_alpha.weight"),
-                           tail: GDN.Tail(dt: t("ssm_dt.bias"),
-                                          a: t("ssm_a"),
-                                          conv: t("ssm_conv1d.weight"),
-                                          norm: t("ssm_norm.weight")),
-                           out: t("ssm_out.weight"))
+            gdn = try Qwen4GDN(qkvz: t("attn_qkv_gate.weight"),
+                               betaAlpha: t("ssm_beta_alpha.weight"),
+                               tail: GDN.Tail(dt: t("ssm_dt.bias"),
+                                              a: t("ssm_a"),
+                                              conv: t("ssm_conv1d.weight"),
+                                              norm: t("ssm_norm.weight")),
+                               out: t("ssm_out.weight"))
             attn = nil
             indexer = nil
         } else {
             gdn = nil
-            attn = AttnWeights(wq: t("attn_q.weight"), wk: t("attn_k.weight"),
-                               wv: t("attn_v.weight"),
-                               wo: t("attn_output.weight"),
-                               qNorm: t("attn_q_norm.weight"),
-                               kNorm: t("attn_k_norm.weight"))
-            indexer = Qwen4Indexer(q: t("indexer.q_proj.weight"),
-                                   k: t("indexer.k_proj.weight"),
-                                   qNorm: t("indexer.q_norm.weight"),
-                                   kNorm: t("indexer.k_norm.weight"))
+            attn = try QwenLayer.attention(g, il)
+            indexer = try Qwen4Indexer(q: t("indexer.q_proj.weight"),
+                                       k: t("indexer.k_proj.weight"),
+                                       qNorm: t("indexer.q_norm.weight"),
+                                       kNorm: t("indexer.k_norm.weight"))
         }
     }
 }
@@ -203,9 +200,11 @@ struct Qwen4Weights {
     let head: Qwen4Mixer
     let table: GGUFTensor?
 
-    init(_ g: GGUF, _ cfg: QwenConfig, _ shape: Qwen4Shape) {
-        layers = (0..<cfg.nLayer).map { il in Qwen4Layer(g, il, cfg, shape) }
-        head = Qwen4Mixer(g, "output_hc")
+    init(_ g: GGUF, _ cfg: QwenConfig, _ shape: Qwen4Shape) throws {
+        layers = try (0..<cfg.nLayer).map { il in
+            try Qwen4Layer(g, il, cfg, shape)
+        }
+        head = try Qwen4Mixer(g, "output_hc")
         table = g.maybe("per_layer_token_embd.weight")
         if let table { g.gathered(table) }
     }

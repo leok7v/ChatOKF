@@ -72,8 +72,7 @@ func probeWrap(_ user: String) -> String {
         + "fixed, a file of \(file >> 20) MB, a context of \(trained)")
     for gb in [8, 16, 24, 32, 36, 48, 64, 96, 128] {
         let fits = mind.cost.most(MemoryCost.spare(ram: gb << 30, file: file))
-        print("\(gb) GB: \(fits) tokens fit, a context of "
-            + "\(min(trained, fits))")
+        print("\(gb) GB: \(fits) tokens fit")
     }
     exit(0)
 }

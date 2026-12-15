@@ -167,6 +167,13 @@ struct QwenMetalEngineTests {
         try await EngineFaults.decode(chat.backend(), prompt, again: false)
     }
 
+    @Test func aFaultedReplayOfAPartialAcceptIsReported() async throws {
+        let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
+        chat.engine.loadLookup(NgramLookup(longest: 31, shortest: 16))
+        await EngineFaults.kept(chat.engine, chat.tokenizer.encode(
+            QwenMetalEngineTests.prompts[0], addSpecial: true))
+    }
+
     @Test func aPartialAcceptKeepsTheLookupDrafting() throws {
         let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
         let e = chat.engine

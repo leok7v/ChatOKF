@@ -57,6 +57,7 @@ import UIKit
             try made.start(atTime: CHHapticTimeImmediate)
             player = made
         } catch {
+            engine = nil
             Diag.shared.report("[haptic] \(label) failed: \(error)")
         }
         return player

@@ -11,19 +11,6 @@ public struct Mind: Sendable {
     public let drafts: Int
     public let headed: Bool
     public let cost: MemoryCost
-
-    func capped(ram: Int, file: Int) -> Mind {
-        Mind(backend: backend, template: template, vocab: vocab,
-             presets: presets,
-             shape: ModelShape(
-                 towers: shape.towers,
-                 trainedContext: cost.context(shape.trainedContext,
-                                              ram: ram, file: file),
-                 embedding: shape.embedding, eye: shape.eye,
-                 textWeights: shape.textWeights),
-             warm: warm, media: media, drafts: drafts, headed: headed,
-             cost: cost)
-    }
 }
 
 public enum Family {
@@ -41,12 +28,7 @@ public enum Family {
     }
 
     public static func load(_ path: String) throws -> Mind {
-        let mind = try (loads[architecture(path)] ?? qwen)(path)
-        let file = (try? FileManager.default.attributesOfItem(
-            atPath: path)[.size] as? Int) ?? 0
-        return Reserve.caps ? mind.capped(
-            ram: Int(ProcessInfo.processInfo.physicalMemory), file: file)
-            : mind
+        try (loads[architecture(path)] ?? qwen)(path)
     }
 
     static func gemma(_ path: String) throws -> Mind {
@@ -69,7 +51,7 @@ public enum Family {
         return Mind(
             backend: c.backend(), template: c.chatTemplate,
             vocab: c.vocabCount, presets: c.samplingPresets, shape: c.shape,
-            warm: c.weightWarm(drafting: c.headed), media: c.media(),
+            warm: c.weightWarm(drafting: c.headed), media: try c.media(),
             drafts: c.drafting ? InklingChat.drafts : 0, headed: c.headed,
             cost: InklingMetal.cost(c.engine.cfg, half: InklingChat.half))
     }

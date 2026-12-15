@@ -225,7 +225,7 @@ final class ModernBERT {
         g.string("general.architecture") == ModernBERT.arch
     }
 
-    init(gguf g: GGUF) {
+    init(gguf g: GGUF) throws {
         let a = ModernBERT.arch
         nLayer = g.int(a + ".block_count") ?? 13
         nEmbd = g.int(a + ".embedding_length") ?? 384
@@ -240,14 +240,17 @@ final class ModernBERT {
         eosId = Int32(g.int("tokenizer.ggml.eos_token_id") ?? 1)
         bpe = PieceBPE.from(gguf: g)
         gguf = g
-        tokEmb = g.tensor("token_embd.weight")
-        embNorm = EncoderKernels.dequant(g.tensor("token_embd_norm.weight"))
-        outNorm = EncoderKernels.dequant(g.tensor("output_norm.weight"))
+        tokEmb = try g.tensor("token_embd.weight")
+        embNorm = EncoderKernels.dequant(
+            try g.tensor("token_embd_norm.weight"))
+        outNorm = EncoderKernels.dequant(try g.tensor("output_norm.weight"))
         rowScratch = [Float](repeating: 0, count: nEmbd)
         let n = nLayer
-        layers = (0..<n).map { il in
-            func w(_ s: String) -> GGUFTensor { g.tensor("blk.\(il).\(s)") }
-            return Layer(
+        layers = try (0..<n).map { il in
+            func w(_ s: String) throws -> GGUFTensor {
+                try g.tensor("blk.\(il).\(s)")
+            }
+            return try Layer(
                 attnNorm: g.maybe("blk.\(il).attn_norm.weight")
                     .map { t in EncoderKernels.dequant(t) },
                 wqkv: w("attn_qkv.weight"), wo: w("attn_output.weight"),
@@ -420,15 +423,20 @@ public final class ModernBertEmbedder: Embedder {
 
     public static func load(ggufPath: String) -> ModernBertEmbedder? {
         var result: ModernBertEmbedder? = nil
-        if let gguf = try? GGUF(path: ggufPath), ModernBERT.isModernBert(gguf) {
-            result = ModernBertEmbedder(gguf: gguf)
+        do {
+            let gguf = try GGUF(path: ggufPath)
+            if ModernBERT.isModernBert(gguf) {
+                result = try ModernBertEmbedder(gguf: gguf)
+            }
+        } catch {
+            Diag.shared.report("[embedder] no load: \(error)")
         }
         return result
     }
 
-    private init(gguf: GGUF) {
+    private init(gguf: GGUF) throws {
         self.gguf = gguf
-        model = ModernBERT(gguf: gguf)
+        model = try ModernBERT(gguf: gguf)
     }
 
     public func embed(_ text: String) -> [Float] { model.embed(text) }

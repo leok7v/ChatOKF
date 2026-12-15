@@ -24,20 +24,20 @@ public struct Gemma4AudioConfig {
     var context: Int { chunk + pastHorizon + contextRight }
 
     init(_ g: GGUF) throws {
-        func i(_ k: String) -> Int { g.int("gemma4.audio." + k)! }
-        embd = i("embedding_length")
-        layers = i("block_count")
-        chunk = i("chunk_size")
-        contextLeft = i("context_left")
-        contextRight = i("context_right")
-        logitCap = Float(g.double("gemma4.audio.logit_cap")!)
-        residualWeight = Float(g.double("gemma4.audio.residual_weight")!)
-        eps = Float(g.double("gemma4.attention.layer_norm_rms_epsilon")!)
-        headDim = g.tensor("a.blk.0.attn_per_dim_scale").dims[0]
+        let a = "gemma4.audio."
+        embd = try HeaderKey.int(g, a + "embedding_length")
+        layers = try HeaderKey.int(g, a + "block_count")
+        chunk = try HeaderKey.int(g, a + "chunk_size")
+        contextLeft = try HeaderKey.int(g, a + "context_left")
+        contextRight = try HeaderKey.int(g, a + "context_right")
+        logitCap = try HeaderKey.real(g, a + "logit_cap")
+        residualWeight = try HeaderKey.real(g, a + "residual_weight")
+        eps = try HeaderKey.real(g, Gemma4Config.epsilon)
+        headDim = try g.tensor("a.blk.0.attn_per_dim_scale").dims[0]
         heads = embd / headDim
-        ff = g.tensor("a.blk.0.ffw1_up.weight").dims[1]
-        convKernel = g.tensor("a.blk.0.lconv_dw.weight").dims[0]
-        outDim = g.tensor("a.output_proj.weight").dims[1]
+        ff = try g.tensor("a.blk.0.ffw1_up.weight").dims[1]
+        convKernel = try g.tensor("a.blk.0.lconv_dw.weight").dims[0]
+        outDim = try g.tensor("a.output_proj.weight").dims[1]
         activation = try GemmaActivation.read(g, "gemma4.audio.activation")
     }
 }
@@ -74,15 +74,35 @@ public final class Gemma4Audio {
     let relKey: [Float]
     private let srq: [String: SRQ]
 
+    static let products = ["attn_q", "attn_k", "attn_v", "attn_out",
+                           "ffw1_up", "ffw1_down", "ffw2_up", "ffw2_down",
+                           "lconv_start", "lconv_end"]
+    static let norms = ["norm_pre_attn", "norm_post_attn", "norm_out",
+                        "ffw1_norm", "ffw1_post_norm", "ffw2_norm",
+                        "ffw2_post_norm", "lconv_norm", "lconv_conv_norm",
+                        "lconv_dw", "attn_rel_k"]
+    static let ends = ["a.subsample.0.conv.weight",
+                       "a.subsample.0.norm.weight",
+                       "a.subsample.1.conv.weight",
+                       "a.subsample.1.norm.weight",
+                       "a.subsample.proj.weight", "a.output_proj.weight",
+                       "a.output_proj.bias", "mm.audio.weight"]
+
+    static func names(_ layers: Int) -> [String] {
+        (0..<layers).flatMap { il in
+            (products + norms).map { tag in "a.blk.\(il).\(tag).weight" }
+                + ["a.blk.\(il).attn_per_dim_scale"]
+        } + ends
+    }
+
     public init(_ model: Gemma4Model) throws {
         gguf = model.gguf
         cfg = try Gemma4AudioConfig(model.gguf)
+        _ = try model.gguf.all(Gemma4Audio.names(cfg.layers))
         relKey = Gemma4Audio.relativeKeys(model.gguf, cfg)
         var scales: [String: SRQ] = [:]
         for il in 0..<cfg.layers {
-            for tag in ["attn_q", "attn_k", "attn_v", "attn_out",
-                        "ffw1_up", "ffw1_down", "ffw2_up", "ffw2_down",
-                        "lconv_start", "lconv_end"] {
+            for tag in Gemma4Audio.products {
                 let name = "a.blk.\(il).\(tag).weight"
                 scales[name] = SRQ(model.gguf, name)
             }
@@ -109,7 +129,7 @@ public final class Gemma4Audio {
         var out = [Float](repeating: 0, count: cfg.layers * rows * e)
         for il in 0..<cfg.layers {
             let w = Dense.transposedFloats(
-                g.tensor("a.blk.\(il).attn_rel_k.weight"), e, e)
+                g.known("a.blk.\(il).attn_rel_k.weight"), e, e)
             var slice = [Float](repeating: 0, count: rows * e)
             vDSP_mmul(pos, 1, w, 1, &slice, 1, vDSP_Length(rows),
                       vDSP_Length(e), vDSP_Length(e))
@@ -146,9 +166,9 @@ public final class Gemma4Audio {
         var height = frames, width = bins, channels = 1
         for stage in 0..<2 {
             let w = Dense.floats(
-                gguf.tensor("a.subsample.\(stage).conv.weight"))
+                gguf.known("a.subsample.\(stage).conv.weight"))
             let g = Dense.floats(
-                gguf.tensor("a.subsample.\(stage).norm.weight"))
+                gguf.known("a.subsample.\(stage).norm.weight"))
             let outC = w.count / (channels * 9)
             let oh = (height + 1) / 2, ow = (width + 1) / 2
             var next = [Float](repeating: 0, count: oh * ow * outC)
@@ -198,7 +218,7 @@ public final class Gemma4Audio {
         }
         let e = cfg.embd
         var out = [Float](repeating: 0, count: height * e)
-        let w = Dense.transposedFloats(gguf.tensor("a.subsample.proj.weight"),
+        let w = Dense.transposedFloats(gguf.known("a.subsample.proj.weight"),
                                        width * channels, e)
         vDSP_mmul(rows, 1, w, 1, &out, 1, vDSP_Length(height),
                   vDSP_Length(e), vDSP_Length(width * channels))
@@ -255,7 +275,7 @@ public final class Gemma4Audio {
             }
         }
         let k = cfg.convKernel
-        let dw = Dense.floats(gguf.tensor("a.blk.\(il).lconv_dw.weight"))
+        let dw = Dense.floats(gguf.known("a.blk.\(il).lconv_dw.weight"))
         var conv = [Float](repeating: 0, count: n * e)
         for t in 0..<n {
             for c in 0..<e {
@@ -357,7 +377,7 @@ public final class Gemma4Audio {
         var out = [Float](repeating: 0, count: n * o)
         vDSP_mmul(x, 1, mat("a.output_proj.weight", e, o), 1, &out, 1,
                   vDSP_Length(n), vDSP_Length(o), vDSP_Length(e))
-        let bias = Dense.floats(gguf.tensor("a.output_proj.bias"))
+        let bias = Dense.floats(gguf.known("a.output_proj.bias"))
         for t in 0..<n {
             for c in 0..<o { out[t * o + c] += bias[c] }
         }
@@ -365,25 +385,25 @@ public final class Gemma4Audio {
     }
 
     func project(_ tower: [Float], _ n: Int) -> [Float] {
-        GK.projected(gguf.tensor("mm.audio.weight"), tower, n, cfg.outDim,
+        GK.projected(gguf.known("mm.audio.weight"), tower, n, cfg.outDim,
                      eps: cfg.eps)
     }
 
     private func mat(_ name: String, _ inDim: Int,
                      _ outDim: Int) -> [Float] {
-        Dense.transposedFloats(gguf.tensor(name), inDim, outDim)
+        Dense.transposedFloats(gguf.known(name), inDim, outDim)
     }
 
     // Every quantized matmul goes through here so no site skips the clamp.
     private func linear(_ name: String, _ x: [Float], _ n: Int,
                         _ inDim: Int, _ outDim: Int) -> [Float] {
-        (srq[name] ?? SRQ.none).dense(gguf.tensor(name), x, n, inDim, outDim)
+        (srq[name] ?? SRQ.none).dense(gguf.known(name), x, n, inDim, outDim)
     }
 
     private func rms(_ x: inout [Float], _ d: Int, _ rows: Int,
                      _ name: String) {
         GK.rmsnormRows(&x, d: d, rows: rows,
-                       w: Dense.floats(gguf.tensor(name)), eps: cfg.eps)
+                       w: Dense.floats(gguf.known(name)), eps: cfg.eps)
     }
 
     // LayerNorm with a scale and no bias, which the subsampling stages use.
@@ -408,7 +428,7 @@ extension Gemma4Audio {
     func queryScales(_ il: Int) -> [Float] {
         let d = cfg.headDim
         let perDim = Dense.floats(
-            gguf.tensor("a.blk.\(il).attn_per_dim_scale"))
+            gguf.known("a.blk.\(il).attn_per_dim_scale"))
         let q = powf(Float(d), -0.5) / logf(2)
         return (0..<d).map { c in q * logf(1 + expf(perDim[c])) }
     }

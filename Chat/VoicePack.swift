@@ -19,12 +19,15 @@ public enum VoicePack {
     public static let q8 = Pack(name: "q8", file: "supertonic-q8.safetensors",
                                 bytes: 111_959_776)
 
+    static func fitting(gigabytes gb: Int, phone: Bool) -> Pack {
+        phone && gb <= 4 ? q4 : q8
+    }
+
     public static let chosen: Pack = {
-        let byMemory = isOS && installedGB <= 4 ? q4 : q8
         let asked = [q4, q8].first { pack in
             pack.name == Flags.value("voice-pack")
         }
-        return asked ?? byMemory
+        return asked ?? fitting(gigabytes: installedGB, phone: isOS)
     }()
 
     public static let root: URL = {

@@ -87,8 +87,48 @@ final class CommandArgsTests: XCTestCase {
             .map { k in k.name })
         let plain = Set(Flags.registry.filter { k in !k.takesValue }
             .map { k in k.name })
-        XCTAssertTrue(valued.isSuperset(of: ["q4-floor", "q4-at", "rounds"]),
+        XCTAssertTrue(valued.isSuperset(of: ["q4-floor", "rounds"]),
                       "a value after a space reads as 1")
         XCTAssertTrue(plain.isSuperset(of: ["q4-loop", "wide-experts"]))
+    }
+
+    func testAnOldProbeFlagRunsTheSharedProbeOrNamesIt() {
+        let a = CommandArgs(expanded(["x", "m.ggxf", "--mtp-bench", "hi"]))
+        XCTAssertTrue(a.flag("--draft-check"))
+        XCTAssertEqual(a.value("--with"), "head")
+        XCTAssertEqual(a.turns, ["hi"])
+        XCTAssertEqual(refusals(["m.ggxf", "--q4-park"]),
+                       ["--q4-park is now --park\n"])
+        XCTAssertTrue(Set(aliases.keys).isDisjoint(with: retired.keys))
+    }
+
+    func testAScratchNameGivesItsProcessBack() {
+        for kind in scratchKinds {
+            XCTAssertEqual(scratchOwner(scratchName(kind, 4077, UUID())), 4077)
+        }
+    }
+
+    func testANameOfAnotherFormHasNoOwner() {
+        let id = "5E0A3F2C-9B1D-4C7E-8A6F-0D1E2F3A4B5C"
+        let others = ["chatokf-live-\(id)",
+                      "chatokf-live-12345678-9012-4C7E-8A6F-0D1E2F3A4B5C",
+                      "chatokf-live-077-\(id)", "chatokf-live-+77-\(id)",
+                      "chatokf-live-0-\(id)", "chatokf-live--77-\(id)",
+                      "chatokf-live-77-\(id.lowercased())",
+                      "chatokf-live-77-\(id).bak", "chatokf-live-77-",
+                      "chatokf-live-99999999999-\(id)",
+                      "my-chatokf-live-77-\(id)", "kvpool-77-\(id)",
+                      "chatokf-live", ""]
+        for name in others { XCTAssertNil(scratchOwner(name), name) }
+    }
+
+    func testOnlyTheFoldersOfTheChosenProcessAreTaken() {
+        let dead = scratchName("chatokf-live", 11, UUID())
+        let gone = scratchName("park-gate", 11, UUID())
+        let live = scratchName("chatokf-live", 12, UUID())
+        let names = [live, dead, "chatokf-live-\(UUID().uuidString)", gone]
+        XCTAssertEqual(scratchOwned(names) { pid in pid != 12 }, [dead, gone])
+        XCTAssertTrue(processLives(getpid()))
+        XCTAssertTrue(processLives(1), "a process of another user lives")
     }
 }

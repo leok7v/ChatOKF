@@ -44,20 +44,66 @@ enum EngineFaults {
         let want = engine.decode(next)
         engine.back(slot)
         engine.drop(slot)
-        var stopped = false
-        do {
-            _ = try await staged { try await lane.decode(next) }
-        } catch EngineError.stopped {
-            stopped = true
+        let stopped = await staged {
+            await stops { try await lane.decode(next) }
         }
         #expect(stopped, "a faulted decode did not throw")
         #expect(engine.pos == ids.count, "a faulted decode moved the engine")
         #expect(lane.fed.count == ids.count,
                 "the lane kept the token of a failed decode")
+        #expect(await stops { try await lane.extend([next]) },
+                "the lane fed the state of a faulted decode")
+        #expect(engine.pos == ids.count, "a refused feed laid a token")
         if again {
-            #expect(try await lane.decode(next) == want,
+            #expect(engine.decode(next) == want,
                     "the decode after a fault differs")
             #expect(engine.pos == ids.count + 1)
         }
+    }
+
+    static func stops(_ run: () async throws -> Int32) async -> Bool {
+        var cause: (any Error)? = nil
+        do {
+            _ = try await run()
+        } catch {
+            cause = error
+        }
+        return if case .stopped? = cause as? EngineError { true }
+            else { false }
+    }
+
+    static func kept<E: Steps>(_ e: E, _ ids: [Int32]) async {
+        e.setSpeculation(false)
+        e.reset()
+        let next = e.extend(ids)
+        let slot = e.mark()
+        let want = e.decode(next)
+        e.back(slot)
+        #expect(e.verify(next, [7, 8, 9]) != nil)
+        let whole = await staged { e.keep(2) }
+        #expect(!whole, "a faulted keep was not reported")
+        #expect(e.pos == ids.count, "a faulted keep moved the position")
+        e.back(slot)
+        #expect(e.decode(next) == want, "the token after a keep differs")
+        e.back(slot)
+        #expect(e.verify(next, [7, 8, 9]) != nil)
+        #expect(e.keep(2))
+        let left = await staged { e.retract(queued: 1, taken: 1) }
+        #expect(left == .torn, "a faulted drop was not reported")
+        #expect(e.pos == ids.count + 1)
+    }
+
+    static func softFeed<E: Steps>(_ e: E, _ ids: [Int32], _ span: SoftSpan,
+                                   shift: () -> Int) async {
+        e.reset()
+        let none = await staged { e.extend(ids, soft: [span]) }
+        #expect(none == 0 && e.pos == 0)
+        #expect(shift() == 0, "a faulted picture feed left its rope shift")
+        e.reset()
+        e.resume()
+        #expect(e.begin(ids, soft: [span]))
+        #expect(e.lay(ids, at: 0, most: 3) { _, _ in nil } == 3)
+        e.close(ids.prefix(3), at: 0)
+        #expect(shift() == 0, "3 text tokens moved the rope by \(shift())")
     }
 }

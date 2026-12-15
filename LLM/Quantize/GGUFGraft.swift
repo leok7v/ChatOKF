@@ -46,22 +46,22 @@ public enum GGUFGraft {
         let writer = try GGUFWriter(path: out)
         for pair in pageAligned(merged) { writer.metaRaw(pair.0, pair.1) }
         for name in lhsHead.order {
-            let t = lhs.tensor(name)
+            let t = try lhs.tensor(name)
             writer.declare(name, dims: t.dims, type: t.type)
         }
         for name in tower {
-            let t = rhs.tensor(name)
+            let t = try rhs.tensor(name)
             writer.declare(prefix + name, dims: t.dims, type: t.type)
         }
         writer.finishHeader()
         for name in lhsHead.order {
-            let t = lhs.tensor(name)
+            let t = try lhs.tensor(name)
             try writer.append(UnsafeRawBufferPointer(start: t.base,
                                                      count: t.byteCount),
                               expecting: name)
         }
         for name in tower {
-            let t = rhs.tensor(name)
+            let t = try rhs.tensor(name)
             try writer.append(UnsafeRawBufferPointer(start: t.base,
                                                      count: t.byteCount),
                               expecting: prefix + name)
@@ -119,12 +119,12 @@ public enum GGUFGraft {
         let writer = try GGUFWriter(path: out)
         for pair in pageAligned(merged) { writer.metaRaw(pair.0, pair.1) }
         for name in head.order {
-            let t = g.tensor(name)
+            let t = try g.tensor(name)
             writer.declare(name, dims: t.dims, type: t.type)
         }
         writer.finishHeader()
         for name in head.order {
-            let t = g.tensor(name)
+            let t = try g.tensor(name)
             try writer.append(UnsafeRawBufferPointer(start: t.base,
                                                      count: t.byteCount),
                               expecting: name)
@@ -150,12 +150,14 @@ public enum GGUFGraft {
         let writer = try GGUFWriter(path: out)
         for pair in pageAligned(head.kv) { writer.metaRaw(pair.0, pair.1) }
         for name in head.order {
-            let t = swap.contains(name) ? rhs.tensor(name) : lhs.tensor(name)
+            let t = try swap.contains(name) ? rhs.tensor(name)
+                                            : lhs.tensor(name)
             writer.declare(name, dims: t.dims, type: t.type)
         }
         writer.finishHeader()
         for name in head.order {
-            let t = swap.contains(name) ? rhs.tensor(name) : lhs.tensor(name)
+            let t = try swap.contains(name) ? rhs.tensor(name)
+                                            : lhs.tensor(name)
             try writer.append(UnsafeRawBufferPointer(start: t.base,
                                                      count: t.byteCount),
                               expecting: name)

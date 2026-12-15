@@ -214,8 +214,8 @@ struct InklingTests {
             let g = try GGUF(path: InklingTests.file)
             let ctx = try MetalContext(g)
             let plain = try MetalContext(g, tensor: false)
-            let whole = g.tensor("blk.0.ffn_down_exps.weight")
-            let views = [
+            let whole = try g.tensor("blk.0.ffn_down_exps.weight")
+            let views = try [
                 InklingModel.expert(whole, 3),
                 g.tensor("blk.0.attn_k.weight"),
             ]

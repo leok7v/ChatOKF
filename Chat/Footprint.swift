@@ -14,46 +14,10 @@ public enum Footprint {
         public let systemFree: UInt64
     }
 
-    private static func systemVM() -> (wired: UInt64, free: UInt64) {
-        var info = vm_statistics64_data_t()
-        var count = mach_msg_type_number_t(
-            MemoryLayout<vm_statistics64_data_t>.size
-                / MemoryLayout<integer_t>.size)
-        let ok = withUnsafeMutablePointer(to: &info) { p in
-            p.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { q in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, q, &count)
-            }
-        }
-        var out: (wired: UInt64, free: UInt64) = (0, 0)
-        if ok == KERN_SUCCESS {
-            // getpagesize(), not vm_page_size: the latter is a mutable global,
-            // which strict concurrency refuses.
-            let page = UInt64(getpagesize())
-            out = (UInt64(info.wire_count) * page,
-                   UInt64(info.free_count) * page)
-        }
-        return out
-    }
-
-    // Spells out TASK_VM_INFO_COUNT, which Swift cannot import: a wrong
-    // denominator makes task_info fail and the memory log go silently dead.
-
     public static func sample() -> Sample? {
-        var info = task_vm_info_data_t()
-        let info_data = MemoryLayout<task_vm_info_data_t>.size
-        let natural = MemoryLayout<natural_t>.size
-        var count = mach_msg_type_number_t(info_data / natural)
-        let n = Int(count)
-        let ok = withUnsafeMutablePointer(to: &info) { p in
-            p.withMemoryRebound(to: integer_t.self, capacity: n) { q in
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), q,
-                          &count)
-            }
-        }
-        var out: Sample? = nil
-        if ok == KERN_SUCCESS {
-            let vm = systemVM()
-            out = Sample(
+        Machine.task().map { info in
+            let vm = Machine.pages()
+            return Sample(
                 footprint: UInt64(info.phys_footprint),
                 resident: UInt64(info.resident_size),
                 dirty: UInt64(info.internal) + UInt64(info.compressed),
@@ -62,7 +26,6 @@ public enum Footprint {
                 headroomToJetsam: Footprint.availableBytes(),
                 systemWired: vm.wired, systemFree: vm.free)
         }
-        return out
     }
 
     private static let stepMB: UInt64 = 8 * 1_048_576
@@ -83,8 +46,8 @@ public enum Footprint {
 
     private static func describeDevice() {
         let m = ProcessInfo.processInfo
-        let bytes = m.physicalMemory
-        let tier = (bytes + (1 << 29)) >> 30
+        let bytes = Machine.memory
+        let tier = Machine.gigabytes(of: bytes)
         let gib = (Double(bytes) / 1_073_741_824 * 100).rounded(.down) / 100
         Diag.shared.report(.load, String(
             format: "[mem] device: %.2f GiB physical (tier %d GB), "
@@ -184,6 +147,10 @@ extension Footprint {
 
     static func headroom(_ raw: Int) -> UInt64? {
         raw > 0 ? UInt64(raw) : nil
+    }
+
+    static func availableBytes() -> UInt64? {
+        Footprint.headroom(Machine.left)
     }
 
     static func hardwareID() -> String {

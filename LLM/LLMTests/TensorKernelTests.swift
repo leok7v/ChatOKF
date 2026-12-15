@@ -5,53 +5,60 @@ import Testing
 
 struct TensorKernelTests {
 
-    private static func metal(_ name: String) throws -> String {
+    private static func defined(_ name: String, _ text: String) -> Int? {
+        text.components(separatedBy: "\n")
+            .first { line in line.hasPrefix("#define " + name + " ") }
+            .flatMap { line in
+                Int(line.components(separatedBy: " ").last ?? "")
+            }
+    }
+
+    @Test func aBundleWithNoLibraryGivesNoTensorKernel() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        if #available(macOS 26.0, iOS 26.0, *) {
+            #expect(TensorKernels.library(device, Bundle.main) == nil)
+        }
+        #expect(TensorKernels.build(device, wanted: true,
+                                    bundle: Bundle.main).isEmpty)
+    }
+
+    @Test func everyTensorTypeHasAKernelInTheLibrary() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        if #available(macOS 26.0, iOS 26.0, *),
+           device.supportsFamily(.apple10) {
+            let lib = try #require(TensorKernels.library(
+                device, Bundle(for: MetalContext.self)))
+            let names = Set(lib.functionNames)
+            var want: Set<String> = []
+            for type in TensorKernels.types + TensorKernels.kquantTypes {
+                want.insert(try #require(TensorKernels.name(type)))
+            }
+            for type in [GGUFType.f32, .f16] {
+                want.insert(try #require(TensorKernels.dense(type)))
+            }
+            want.formUnion(want.map { n in n + TensorKernels.narrowed })
+            for type in TensorKernels.kquantTypes {
+                let prefix = try #require(MetalEnc.kernelPrefix[type])
+                want.insert(prefix + TensorKernels.grouped)
+            }
+            #expect(names == want)
+        }
+        #expect(TensorKernels.name(.iq2_xxs) == nil)
+    }
+
+    @Test func theTileGeometryIsTheOneOfTheKernels() throws {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("metal/\(name)")
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
-    private static func parts(_ text: String) -> [String] {
-        text.components(separatedBy: "\n\n")
-            .map { part in part.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { part in !part.isEmpty }
-    }
-
-    @Test func aBundleWithNoHeaderGivesNoKQuantDecoder() {
-        #expect(TensorKernels.kquants(Bundle.main) == nil)
-        #expect(TensorKernels.kquants(Bundle(for: MetalContext.self)) != nil)
-    }
-
-    @Test func everyDecoderIsTheBuildTimeDecoderVerbatim() throws {
-        let built = try TensorKernelTests.metal("Kernels.metal")
-            + TensorKernelTests.metal("PTQ1.h")
-        let copies = [TensorKernels.ptq1Decoder, TensorKernels.q4Decoder,
-                      TensorKernels.q2Decoder, TensorKernels.q8Decoder,
-                      TensorKernels.nvfp4Decoder]
-        for copy in copies {
-            let found = TensorKernelTests.parts(copy)
-            #expect(found.count >= 2)
-            for part in found {
-                #expect(built.contains(part),
-                        "not in the build-time kernels: \(part.prefix(60))")
-            }
-        }
-    }
-
-    @Test func everyTensorTypeHasAKernelInTheSource() {
-        for type in TensorKernels.types {
-            let name = TensorKernels.name(type)
-            #expect(name.map { n in
-                TensorKernels.source.contains("GEMM_TENSOR_KERNEL(" + n + ",")
-            } == true, "\(type)")
-        }
-        #expect(TensorKernels.name(.iq2_xxs) == nil)
-        let full = TensorKernels.source(kquants: "")
-        for type in TensorKernels.kquantTypes {
-            let name = TensorKernels.name(type) ?? "none"
-            #expect(full.contains("GEMM_TENSOR_KERNEL(" + name + ","))
+            .appendingPathComponent("metal4/Tensor.metal")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let pairs = [("TILE_ROWS", TensorKernels.rows),
+                     ("TILE_COLUMNS", TensorKernels.columns),
+                     ("TILE_NARROW", TensorKernels.narrow),
+                     ("TILE_DEPTH", TensorKernels.depth),
+                     ("TILE_SIMDGROUPS", TensorKernels.simdgroups)]
+        for (name, value) in pairs {
+            #expect(TensorKernelTests.defined(name, text) == value, "\(name)")
         }
     }
 

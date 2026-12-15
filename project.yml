@@ -61,6 +61,20 @@ targets:
         # OPTIMIZED EVEN IN DEBUG.
         Debug:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
+  tensor:
+    type: metal-library
+    supportedDestinations: [macOS, iOS]
+    sources:
+      - path: LLM/metal4
+    deploymentTarget:
+      macOS: "26.0"
+      iOS: "26.0"
+    settings:
+      base:
+        MTL_LANGUAGE_REVISION: Metal40
+        SKIP_INSTALL: YES
+        INSTALL_OWNER: ""
+        INSTALL_GROUP: ""
   # Speech out: the Supertonic engine and the text shaping in front of it.
   # Self contained, it imports neither LLM nor Chat.
   TTS:
@@ -183,10 +197,6 @@ targets:
       # IQTables/IQKernels are #included by Kernels.metal; compiled on their
       # own they see no codebook and fail.
       - path: LLM/metal
-        excludes:
-          - KQuants.h
-      - path: LLM/metal/KQuants.h
-        buildPhase: resources
       - path: MD/Resources/highlights.ini
         buildPhase: resources
       - path: MD/Resources/STIXTwoMath.otf
@@ -198,6 +208,12 @@ targets:
       - target: TTS
       - target: ASR
       - target: XET
+      - target: tensor
+        link: false
+        embed: true
+        codeSign: false
+        copy:
+          destination: resources
     configFiles:
       Debug: config/platform.xcconfig
       Release: config/platform.xcconfig
@@ -243,17 +259,13 @@ targets:
           - Info.plist
           - words
       - path: LLM/metal
-        excludes:
-          - KQuants.h
-      - path: LLM/metal/KQuants.h
-        buildPhase:
-          copyFiles:
-            destination: productsDirectory
     dependencies:
       - target: LLM
       - target: TTS
       - target: ASR
       - target: XET
+      - target: tensor
+        link: false
     settings:
       base:
         SWIFT_VERSION: "6.0"
@@ -311,13 +323,15 @@ targets:
       # The Metal kernel tests need a default.metallib of their own -- see
       # the LLM target comment; the same trap applies to a test bundle.
       - path: LLM/metal
-        excludes:
-          - KQuants.h
-      - path: LLM/metal/KQuants.h
-        buildPhase: resources
     dependencies:
       - target: LLM
       - target: XET
+      - target: tensor
+        link: false
+        embed: true
+        codeSign: false
+        copy:
+          destination: resources
     settings:
       base:
         SWIFT_VERSION: "6.0"

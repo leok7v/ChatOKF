@@ -3,6 +3,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#include "Blocks.h"
 
 inline float siluf(float x)    { return x / (1.0f + exp(-x)); }
 inline float sigmoidf(float x) { return 1.0f / (1.0f + exp(-x)); }
@@ -21,8 +22,6 @@ inline float srq_side(float v, float s, float lo, float hi) {
 
 // woff is 64-bit because the weight buffer is the whole GGUF (>4 GB). The
 // two-blocks-in-flight shape is TUNED; do not simplify without re-measuring.
-struct GemvArgs { ulong woff; uint K; uint M; };
-
 template <int QK>
 inline void q2_0_gemv_impl(
         device const uchar * weights,
@@ -126,60 +125,12 @@ Q20_GEMV_KERNEL(q2_64_gemv, 64)
 
 
 // out[n*M+m] matches GQ.matvec's column order.
-struct block_q2_0 { half d; uchar qs[32]; };
 struct block_q2_64 { half d; uchar qs[16]; };
-struct block_q4_0 { half d; uchar qs[16]; };
-struct block_q8_0 { half d; char qs[32]; };
 struct block_iq4_nl { half d; uchar qs[16]; };
-
-// The `_h` twins write half DIRECTLY, not via float. Q4_0 splits a byte into
-// element j (LOW nibble) and j+16 (HIGH), so its sub-blocks interleave.
-static inline void dq_q2_codes_h(device const uchar * qs, half d, short il,
-                                 thread half4x4 & reg) {
-    const int bo = il * 4;
-    for (int i = 0; i < 4; i++) {
-        const uchar b = qs[bo + i];
-        reg[i][0] = ((half) ((b >> 0) & 3) - 1.0h) * d;
-        reg[i][1] = ((half) ((b >> 2) & 3) - 1.0h) * d;
-        reg[i][2] = ((half) ((b >> 4) & 3) - 1.0h) * d;
-        reg[i][3] = ((half) ((b >> 6) & 3) - 1.0h) * d;
-    }
-}
-
-static inline void dq_q2_0_h(device const block_q2_0 * xb, short il,
-                             thread half4x4 & reg) {
-    dq_q2_codes_h(xb->qs, xb->d, il, reg);
-}
 
 static inline void dq_q2_64_h(device const block_q2_64 * xb, short il,
                               thread half4x4 & reg) {
     dq_q2_codes_h(xb->qs, xb->d, il, reg);
-}
-
-
-static inline void dq_q4_0_h(device const block_q4_0 * xb, short il,
-                             thread half4x4 & reg) {
-    device const uchar * qs = xb->qs;
-    const half d = xb->d;
-    for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 4; j++) {
-            const uchar byte = qs[i * 4 + j];
-            const uchar code = il == 0 ? (byte & 0x0F) : (byte >> 4);
-            reg[i][j] = ((half) code - 8.0h) * d;
-        }
-    }
-}
-
-static inline void dq_q8_0_h(device const block_q8_0 * xb, short il,
-                             thread half4x4 & reg) {
-    device const char * qs = xb->qs;
-    const half d = xb->d;
-    const int bo = il * 16;
-    for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 4; j++) {
-            reg[i][j] = (half) qs[bo + i * 4 + j] * d;
-        }
-    }
 }
 
 template <typename Reg>
@@ -319,12 +270,6 @@ inline void gemm_mm_impl(
 }
 
 // A kernel cannot be a template in MSL, so each is a named entry point.
-#define MM_TILE_HEAD                                                        \
-        device const uchar * weights [[buffer(0)]],                         \
-        device const float * X       [[buffer(1)]],                         \
-        device       float * dst     [[buffer(2)]],                         \
-        constant GemvArgs  & a       [[buffer(3)]]
-
 #define MM_TILE_TAIL                                                        \
         threadgroup uchar  * shmem   [[threadgroup(0)]],                    \
         uint3  tgpig [[threadgroup_position_in_grid]],                      \
@@ -339,52 +284,19 @@ kernel void NAME(MM_TILE_HEAD,                                              \
         weights, X, dst, a, N, shmem, tgpig, tiitg, sgitg);                 \
 }
 
-struct MoeTile { uint expert; uint col; uint count; };
-
 #define GEMM_MM_ID_KERNEL(NAME, BLOCK, REG, NSUB, QK, DQ)                   \
-kernel void NAME(MM_TILE_HEAD,                                              \
-                 device const MoeTile * tiles  [[buffer(4)]],               \
-                 constant ulong       & stride [[buffer(5)]],               \
-                 MM_TILE_TAIL) {                                            \
+kernel void NAME(MOE_TILE_HEAD, MM_TILE_TAIL) {                             \
     const MoeTile t = tiles[tgpig.x];                                       \
-    GemvArgs at = a;                                                        \
-    at.woff += stride * t.expert;                                           \
     gemm_mm_impl<BLOCK, REG, NSUB, QK, DQ>(                                 \
-        weights, X + (ulong) t.col * a.K, dst + (ulong) t.col * a.M, at,    \
-        t.count, shmem, uint3(0, tgpig.y, 0), tiitg, sgitg);                \
+        weights, X + (ulong) t.col * a.K, dst + (ulong) t.col * a.M,        \
+        moe_args(a, stride, t), t.count, shmem,                             \
+        uint3(0, tgpig.y, 0), tiitg, sgitg);                                \
 }
 
 GEMM_MM_KERNEL(q2_0_gemm_mm_h, block_q2_0, half,  8, 128, dq_q2_0_h)
 GEMM_MM_KERNEL(q2_64_gemm_mm_h, block_q2_64, half, 4, 64, dq_q2_64_h)
 GEMM_MM_KERNEL(q4_0_gemm_mm_h, block_q4_0, half,  2,  32, dq_q4_0_h)
 GEMM_MM_KERNEL(q8_0_gemm_mm_h, block_q8_0, half,  2,  32, dq_q8_0_h)
-
-struct block_nvfp4 { uchar d[4]; uchar qs[32]; };
-
-constant half kvalues_nvfp4[16] = {
-    0.0h, 1.0h, 2.0h, 3.0h, 4.0h, 6.0h, 8.0h, 12.0h,
-    0.0h, -1.0h, -2.0h, -3.0h, -4.0h, -6.0h, -8.0h, -12.0h
-};
-
-static inline half nvfp4_scale_h(uchar x) {
-    const int e = (x >> 3) & 15;
-    const float m = (float) (x & 7);
-    const float raw = e == 0 ? ldexp(m, -9) : ldexp(1.0f + m / 8.0f, e - 7);
-    return x == 0 || x == 0x7F ? 0.0h : (half) (raw * 0.5f);
-}
-
-static inline void dq_nvfp4_h(device const block_nvfp4 * xb, short il,
-                              thread half4x4 & reg) {
-    device const uchar * qs = xb->qs + il * 8;
-    const half d = nvfp4_scale_h(xb->d[il]);
-    for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 4; j++) {
-            const uchar byte = qs[(i % 2) * 4 + j];
-            const uchar code = i < 2 ? (byte & 0x0F) : (byte >> 4);
-            reg[i][j] = kvalues_nvfp4[code] * d;
-        }
-    }
-}
 
 GEMM_MM_KERNEL(nvfp4_gemm_mm_h, block_nvfp4, half, 4, 64, dq_nvfp4_h)
 
@@ -2292,13 +2204,10 @@ kernel void assist_cluster_argmax(
 
 static inline void dq_iq4_nl_h(device const block_iq4_nl * xb, short il,
                                thread half4x4 & reg) {
-    device const uchar * qs = xb->qs;
-    const half d = xb->d;
     for (int i = 0; i < 4; i++) {
         for (int j = 0; j < 4; j++) {
-            const uchar byte = qs[i * 4 + j];
-            const uchar code = il == 0 ? (byte & 0x0F) : (byte >> 4);
-            reg[i][j] = (half) kvalues_iq4nl[code] * d;
+            const uchar code = nibble(xb->qs, i * 4 + j, il != 0);
+            reg[i][j] = (half) kvalues_iq4nl[code] * xb->d;
         }
     }
 }

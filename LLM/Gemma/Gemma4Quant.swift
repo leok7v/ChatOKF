@@ -393,9 +393,9 @@ enum GQ {
     }
 }
 
-struct SRQ {
+struct SRQ: Equatable {
 
-    struct Side {
+    struct Side: Equatable {
         let scale: Float
         let lo: Float
         let hi: Float

@@ -133,9 +133,8 @@ import XCTest
         XCTAssertEqual(Session.yes([]), 0)
     }
 
-    func testTokenStatesAreKeptPerNoteAndPrunedWhenStale() throws {
-        let embedder = try encoder()
-        let root = temporaryRoot()
+    private func car(_ root: URL, _ embedder: ModernBertEmbedder) throws
+        -> (note: Concept, made: [Float]) {
         let store = Store(root: root, embedder: embedder)
         _ = try store.write(id: "home/car", type: "Note", title: "Car",
                             description: "The user drives a 2014 Civic.",
@@ -143,7 +142,13 @@ import XCTest
         store.load()
         store.keepsTokens = true
         let note = try XCTUnwrap(store.concept("home/car"))
-        let made = store.noteTokens(note)
+        return (note, store.noteTokens(note))
+    }
+
+    func testTokenStatesAreKeptPerNoteAndPrunedWhenStale() throws {
+        let embedder = try encoder()
+        let root = temporaryRoot()
+        let (note, made) = try car(root, embedder)
         let folder = root.appendingPathComponent(
             Store.tokenFolderName(for: embedder.name))
         let stale = folder.appendingPathComponent("deadbeef.f16")
@@ -159,6 +164,44 @@ import XCTest
         let worst = zip(read, made).map { pair in abs(pair.0 - pair.1) }.max()
         XCTAssertLessThan(worst ?? 1, 0.01)
         try? FileManager.default.removeItem(at: root)
+    }
+
+    func testABrokenTokenFileIsMadeAgain() throws {
+        let embedder = try encoder()
+        let root = temporaryRoot()
+        let (note, made) = try car(root, embedder)
+        let file = root.appendingPathComponent(
+            Store.tokenFolderName(for: embedder.name))
+            .appendingPathComponent(String(note.hash, radix: 16) + ".f16")
+        let whole = try Data(contentsOf: file)
+        for size in [0, 2, whole.count - 1] {
+            try whole.prefix(size).write(to: file)
+            let again = Store(root: root, embedder: embedder)
+            again.load()
+            again.keepsTokens = true
+            XCTAssertEqual(again.noteTokens(note).count, made.count,
+                           "a file of \(size) bytes was taken")
+            XCTAssertEqual(try Data(contentsOf: file), whole)
+        }
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func testANoteInFlightDoesNotComeBackAfterForgetAll() async throws {
+        let memories = try seeded()
+        await memories.awaitOpen()
+        let note = ConversationNote(conversation: UUID(), title: "Dog",
+                                    asked: ["Where do I walk the dog?"],
+                                    concludes: true)
+        let keep = Task {
+            await memories.keep(note, ConversationNote.parsed(
+                "title: A walk with Biscuit\nfacts: walks Biscuit daily"),
+                title: "Dog")
+        }
+        await Task.yield()
+        memories.forgetAll()
+        _ = await keep.value
+        XCTAssertTrue(memories.list.isEmpty, "an erased note is shown")
+        XCTAssertNil(memories.note("person/pet-name"))
     }
 
     func testSwitchOffRecallsNothing() async throws {
@@ -578,11 +621,36 @@ import XCTest
 
 @MainActor final class ConversationNoteTests: XCTestCase {
 
-    func testOnlyShortRealPromptsAreKept() {
-        let long = String(repeating: "word ", count: 60)
+    func testAPromptWithNoSpacesCounts() {
+        let said = ["\u{6211}\u{7684}\u{72D7}\u{53EB}\u{5C0F}\u{767D}"
+                        + "\u{FF0C}\u{6628}\u{5929}\u{751F}\u{75C5}"
+                        + "\u{4E86}",
+                    "\u{59B9}\u{306F}\u{6771}\u{4EAC}\u{3067}\u{50CD}"
+                        + "\u{3044}\u{3066}\u{3044}\u{307E}\u{3059}"]
+        XCTAssertEqual(ConversationNote.asked(said, samples: []), said)
+        XCTAssertEqual(ConversationNote.asked(["\u{4F60}\u{597D}"],
+                                              samples: []), [],
+                       "a greeting of one word counts for nothing")
+    }
+
+    func testALongPromptCountsAndIsCutInPieces() {
+        let long = String(repeating: "word ", count: 100) + "end"
+        let asked = ConversationNote.asked([long], samples: [])
+        XCTAssertEqual(asked, [long])
+        let pieces = ConversationNote.pieces(long)
+        XCTAssertEqual(pieces.count, 3)
+        XCTAssertEqual(pieces.joined(separator: " "), long)
+        XCTAssertTrue(pieces.allSatisfy { piece in
+            piece.count <= ConversationNote.pieceLimit
+        })
+        XCTAssertEqual(ConversationNote.pieces("How are you?"),
+                       ["How are you?"])
+    }
+
+    func testOnlyRealPromptsAreKept() {
         let sample = "Tell me a story about this picture"
         let asked = ConversationNote.asked(
-            ["Hi there.", "What should  I cook\ntonight?", long, sample,
+            ["Hi there.", "What should  I cook\ntonight?", sample,
              "How long do I roast a chicken?"], samples: [sample])
         XCTAssertEqual(asked, ["What should I cook tonight?",
                                "How long do I roast a chicken?"])

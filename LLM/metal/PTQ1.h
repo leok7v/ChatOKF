@@ -1,9 +1,3 @@
-struct block_ptq1_0 { uchar qs[24]; uchar qh[2]; half d; };
-
-static inline ushort ptq1_pow3(ushort n) {
-    return n == 0 ? 1 : n == 1 ? 3 : n == 2 ? 9 : n == 3 ? 27 : 81;
-}
-
 static inline float ptq1_trit(uchar b, ushort n) {
     const uchar q = (uchar) (b * ptq1_pow3(n));
     return (float) (((ushort) q * 3) >> 8);
@@ -29,50 +23,6 @@ static inline float ptq1_trit_f(uchar b, ushort n) {
     const float u = (float) b * (1.0f / 256.0f);
     const float p = (float) ptq1_pow3(n);
     return floor(3.0f * p * u) - 3.0f * floor(p * u);
-}
-
-static inline float4 ptq1_trit4(float4 u, float pw) {
-    return floor(3.0f * pw * u) - 3.0f * floor(pw * u);
-}
-
-static inline float4 ptq1_u4(device const uchar * q) {
-    return float4(*(device const uchar4 *) q) * (1.0f / 256.0f);
-}
-
-static inline void dq_ptq1_0_h(device const block_ptq1_0 * xb, short il,
-                               thread half4x4 & reg) {
-    device const uchar * p = (device const uchar *) xb;
-    const float d = (float) xb->d;
-    float4 t[4];
-    if (il < 5) {
-        const float pw = (float) ptq1_pow3(il);
-        #pragma clang loop unroll(full)
-        for (short i = 0; i < 4; i++) {
-            t[i] = ptq1_trit4(ptq1_u4(p + 4 * i), pw);
-        }
-    } else if (il < 7) {
-        const float p0 = (float) ptq1_pow3(2 * (il - 5));
-        const float4 u0 = ptq1_u4(p + 16);
-        const float4 u1 = ptq1_u4(p + 20);
-        t[0] = ptq1_trit4(u0, p0);
-        t[1] = ptq1_trit4(u1, p0);
-        t[2] = ptq1_trit4(u0, 3.0f * p0);
-        t[3] = ptq1_trit4(u1, 3.0f * p0);
-    } else {
-        const float4 u0 = ptq1_u4(p + 16);
-        const float4 u1 = ptq1_u4(p + 20);
-        const float h0 = (float) p[24] * (1.0f / 256.0f);
-        const float h1 = (float) p[25] * (1.0f / 256.0f);
-        const float4 h = float4(h0, h1, h0, h1);
-        t[0] = ptq1_trit4(u0, 81.0f);
-        t[1] = ptq1_trit4(u1, 81.0f);
-        t[2] = floor(float4(3.0f, 3.0f, 9.0f, 9.0f) * h)
-             - 3.0f * floor(float4(1.0f, 1.0f, 3.0f, 3.0f) * h);
-        t[3] = floor(float4(27.0f, 27.0f, 81.0f, 81.0f) * h)
-             - 3.0f * floor(float4(9.0f, 9.0f, 27.0f, 27.0f) * h);
-    }
-    #pragma clang loop unroll(full)
-    for (short i = 0; i < 4; i++) { reg[i] = half4((t[i] - 1.0f) * d); }
 }
 
 __attribute__((always_inline))

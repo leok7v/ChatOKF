@@ -1,7 +1,7 @@
 import Foundation
 
 enum Reserve {
-    static let caps = false
+    static let ceiling = Int.max
 
-    static func bytes(_ ram: Int) -> Int { ram / 4 }
+    static func left() -> Int { os_proc_available_memory() }
 }

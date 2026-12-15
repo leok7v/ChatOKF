@@ -235,14 +235,20 @@ actor MemoryStore {
         return recalled > own
     }
 
+    static let piecesHeard = 32
+
     func unechoed(_ lines: [ConversationNote.Line], said: [String],
                   recalled: Set<String>) -> [ConversationNote.Line] {
         var out = lines
-        if let store, !recalled.isEmpty {
+        let repeatable = lines.contains { line in
+            ConversationNote.echoable(line) && !said.contains(line.text)
+        }
+        if let store, !recalled.isEmpty, repeatable {
             let vectors = heard(store, recalled)
-            let own = said.compactMap { text in
-                embedder?.embedPassage(text)
-            }
+            let own = said.flatMap { text in ConversationNote.pieces(text) }
+                .suffix(MemoryStore.piecesHeard).compactMap { text in
+                    embedder?.embedPassage(text)
+                }
             out = lines.filter { line in
                 !ConversationNote.echoable(line)
                     || !echoes(line.text, vectors, own)

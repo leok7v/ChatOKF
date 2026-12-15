@@ -22,7 +22,9 @@ public struct Gemma4UnifiedMedia {
 
     public init(_ model: Gemma4Model) throws {
         let g = model.gguf
-        func v(_ name: String) -> [Float] { Dense.floats(g.tensor(name)) }
+        func v(_ name: String) throws -> [Float] {
+            Dense.floats(try g.tensor(name))
+        }
         embd = model.cfg.nEmbd
         normEps = Float(g.double("gemma4.vision.norm_epsilon") ?? 1e-5)
         visionRmsEps = Float(g.double("gemma4.vision.rms_epsilon") ?? 1e-6)
@@ -32,17 +34,17 @@ public struct Gemma4UnifiedMedia {
             "a soft token IS a frame of raw samples, so its width is the "
             + "whole audio frontend")
         audioMaxTokens = g.int("gemma4.audio.max_soft_tokens") ?? 750
-        ln1w = v("v.patch_norm.1.weight")
-        ln1b = v("v.patch_norm.1.bias")
-        ln2w = v("v.patch_norm.2.weight")
-        ln2b = v("v.patch_norm.2.bias")
-        ln3w = v("v.patch_norm.3.weight")
-        ln3b = v("v.patch_norm.3.bias")
-        dense = g.tensor("v.patch_embd.weight")
-        denseBias = v("v.patch_embd.bias")
-        posEmbd = g.tensor("v.position_embd.weight")
-        visionProj = g.tensor("mm.vision.weight")
-        audioProj = g.tensor("mm.audio.weight")
+        ln1w = try v("v.patch_norm.1.weight")
+        ln1b = try v("v.patch_norm.1.bias")
+        ln2w = try v("v.patch_norm.2.weight")
+        ln2b = try v("v.patch_norm.2.bias")
+        ln3w = try v("v.patch_norm.3.weight")
+        ln3b = try v("v.patch_norm.3.bias")
+        dense = try g.tensor("v.patch_embd.weight")
+        denseBias = try v("v.patch_embd.bias")
+        posEmbd = try g.tensor("v.position_embd.weight")
+        visionProj = try g.tensor("mm.vision.weight")
+        audioProj = try g.tensor("mm.audio.weight")
     }
 
     // Off the projection itself, so a mismatch fails loudly instead of reading

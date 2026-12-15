@@ -2291,6 +2291,24 @@ final class ChatSessionTests: XCTestCase {
             "the post-rescue decode must become the answer")
     }
 
+    func testAFaultInsideThinkEndsTheTurnAndIsNotAnEos() async throws {
+        let backend = Tape(
+            scripts: [[1001, 1001, 1002]],
+            vocab: vocab([(1001, "Still weighing it. "),
+                          (1002, "So the summary stands. ")]))
+        backend.faultAt = 2
+        let session = ChatSession(
+            backend: backend, template: template, system: "You are a bot.",
+            vocabSize: 256, enableThinking: true)
+        let (thought, content) = await heard(session, "summarize")
+        XCTAssertTrue(thought.contains("Still weighing it."), thought)
+        XCTAssertEqual(content, "", "the turn went on after the fault")
+        let end = session.lastMetrics.endReason
+        XCTAssertEqual(end, "stop", "a faulted decode ended as \(end)")
+        XCTAssertFalse(backend.longestText.contains("</think>"),
+                       "a close was laid after the fault")
+    }
+
     func testAnswerlessTurnIsNotReportedAsAUserStop() async throws {
         let backend = Tape(
             scripts: [[1001]],

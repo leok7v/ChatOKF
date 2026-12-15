@@ -118,22 +118,24 @@ final class InklingDraft {
         gguf = g
         cfg = c
         self.trunk = trunk
-        layers = (0..<c.nLayer).map { i in
-            InklingDraft.layer(g, c, i, lead)
+        layers = try (0..<c.nLayer).map { i in
+            try InklingDraft.layer(g, c, i, lead)
         }
         let own = g.maybe(lead + "token_embd_norm.weight")
         embedNorm = own.map { t in InklingModel.floats(t) }
             ?? trunk.embedNorm
-        outputNorm = InklingModel.floats(g.tensor(lead + "output_norm.weight"))
-        mask = InklingModel.floats(g.tensor(lead + "mask_embd.weight"))
-        markMix = InklingModel.floats(g.tensor(lead + "markov_ctx_mix.weight"))
-        markNorm = InklingModel.floats(
-            g.tensor(lead + "markov_ctx_norm.weight"))
-        previous = g.tensor(lead + "markov_w1.weight")
-        joint = Dense(g.tensor(lead + "joint_proj.weight"))
-        jointBias = InklingModel.floats(g.tensor(lead + "joint_proj.bias"))
-        fold = Dense(g.tensor(lead + "markov_w2.weight"))
-        foldBias = InklingModel.floats(g.tensor(lead + "markov_w2.bias"))
+        func f(_ name: String) throws -> [Float] {
+            InklingModel.floats(try g.tensor(lead + name))
+        }
+        outputNorm = try f("output_norm.weight")
+        mask = try f("mask_embd.weight")
+        markMix = try f("markov_ctx_mix.weight")
+        markNorm = try f("markov_ctx_norm.weight")
+        previous = try g.tensor(lead + "markov_w1.weight")
+        joint = Dense(try g.tensor(lead + "joint_proj.weight"))
+        jointBias = try f("joint_proj.bias")
+        fold = Dense(try g.tensor(lead + "markov_w2.weight"))
+        foldBias = try f("markov_w2.bias")
         keys = [[Float]](repeating: [], count: c.nLayer)
         values = [[Float]](repeating: [], count: c.nLayer)
         precondition(mask.count == (c.block - 1) * c.nEmbd,
@@ -242,24 +244,26 @@ final class InklingDraft {
     }
 
     private static func layer(_ g: GGUF, _ c: InklingDraftConfig,
-                              _ i: Int, _ lead: String) -> Layer {
-        func t(_ name: String) -> GGUFTensor {
-            g.tensor(lead + "blk.\(i).\(name).weight")
+                              _ i: Int, _ lead: String) throws -> Layer {
+        func t(_ name: String) throws -> GGUFTensor {
+            try g.tensor(lead + "blk.\(i).\(name).weight")
         }
-        func f(_ name: String) -> [Float] { InklingModel.floats(t(name)) }
-        func m(_ name: String, _ rows: Int, _ cols: Int) -> Dense {
-            let d = Dense(t(name))
+        func f(_ name: String) throws -> [Float] {
+            InklingModel.floats(try t(name))
+        }
+        func m(_ name: String, _ rows: Int, _ cols: Int) throws -> Dense {
+            let d = Dense(try t(name))
             precondition(d.rows == rows && d.cols == cols,
                          "blk.\(i).\(name) is \(d.rows) by \(d.cols)")
             return d
         }
         let e = c.nEmbd
         let wide = c.nHead * c.headDim
-        let ff = t("ffn_gate").dims[1]
-        let mix = f("ctx_mix")
+        let ff = try t("ffn_gate").dims[1]
+        let mix = try f("ctx_mix")
         precondition(mix.count == c.targets.count,
                      "blk.\(i).ctx_mix holds \(mix.count) weights")
-        return Layer(
+        return try Layer(
             mix: mix, ctxNorm: f("ctx_norm"),
             kCtx: m("attn_k_ctx", c.kvDim, e),
             vCtx: m("attn_v_ctx", c.kvDim, e),

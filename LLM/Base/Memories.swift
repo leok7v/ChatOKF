@@ -86,8 +86,8 @@ import Observation
                 let opened = await owner.open(excludedFromBackup: excluded,
                                               encoder: encoder)
                 if let self, let opened, !Task.isCancelled {
-                    self.adopt(opened.snapshot)
                     self.isOpen = true
+                    self.adopt(opened.snapshot)
                     Task(priority: .utility) { await Memories.build(owner) }
                     ReadBudget.shared.ranker = { query, texts in
                         await owner.scores(query, texts)
@@ -123,7 +123,9 @@ import Observation
     private var adopted = 0
 
     func adopt(_ snapshot: MemorySnapshot?) {
-        if let snapshot, snapshot.serial > adopted { apply(snapshot) }
+        if isOpen, let snapshot, snapshot.serial > adopted {
+            apply(snapshot)
+        }
     }
 
     private func apply(_ snapshot: MemorySnapshot) {
@@ -504,6 +506,24 @@ import Observation
     public func takeNoted() -> [Remembered] {
         let out = noted
         noted = []
+        return out
+    }
+
+    public func lines(of note: ConversationNote, from session: ChatSession,
+                      brief: Bool) async -> [ConversationNote.Line] {
+        var out: [ConversationNote.Line] = []
+        if brief {
+            let body = concepts[ConversationNote.id(note.conversation)]?.body
+            let old = ConversationNote.parsed(body ?? "")
+            let fresh = BriefNote.fresh(note.asked, beside: old)
+            let shares = fresh.isEmpty ? [] : await session.judge(
+                frame: BriefNote.frame, items: fresh.map { l in l.text },
+                options: BriefNote.options, label: "episode")
+            out = old + BriefNote.told(fresh, shares)
+        } else {
+            out = ConversationNote.parsed(
+                await session.extractNotes(ConversationNote.instruction))
+        }
         return out
     }
 

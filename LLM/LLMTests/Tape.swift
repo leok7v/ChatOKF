@@ -50,6 +50,10 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
     var marks: Set<Int32> = []
     var controlIds: Set<Int32> { marks }
     var loseState = false
+    var faultAt: Int? = nil
+    private var decodes = 0
+    private var failed = false
+    var refusal: EngineError? { failed ? .stopped : nil }
 
     static let image: Int32 = 999
     static let audio: Int32 = 996
@@ -212,7 +216,10 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
         return out
     }
 
+    func shouldStop() -> Bool { failed }
+
     func extend(_ ids: [Int32]) -> Int32 {
+        failed = false
         if extendDelayMs > 0 {
             Thread.sleep(forTimeInterval: Double(extendDelayMs) / 1000)
         }
@@ -272,6 +279,12 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
     }
 
     func decode(_ token: Int32) -> Int32 {
+        decodes += 1
+        failed = decodes == faultAt
+        return failed ? eosId : laid(token)
+    }
+
+    private func laid(_ token: Int32) -> Int32 {
         tape.append(token)
         decoding = true
         let out = nextScripted()

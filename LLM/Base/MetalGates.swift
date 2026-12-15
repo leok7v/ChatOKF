@@ -166,6 +166,15 @@ public final class GPUGate: @unchecked Sendable {
         return ok
     }
 
+    func settled(_ buffers: [MTLCommandBuffer], _ tag: String,
+                 _ ctx: MetalContext,
+                 touching pools: [Int: MetalKVPool]) -> Bool {
+        buffers.last?.waitUntilCompleted()
+        for cb in buffers { ctx.clock.add(cb) }
+        for (_, pool) in pools { pool.touch() }
+        return verdict(buffers, tag)
+    }
+
     func backoff(_ attempt: Int) {
         Thread.sleep(forTimeInterval: 0.1 * pow(2, Double(attempt)))
     }
@@ -267,12 +276,21 @@ public final class GPUContender: @unchecked Sendable {
             let width = 1 << 16
             let a = ctx.makeF32(width)
             let b = ctx.makeF32(width)
+            let n = ctx.makeU32(1)
+            n.u32(1)[0] = UInt32(width)
+            let pipe = try! ctx.pipeline("add_inplace")
+            let grid = MTLSize(width: width, height: 1, depth: 1)
             while live {
                 if BackgroundGate.shared.parked {
                     Thread.sleep(forTimeInterval: 0.25)
                 } else if let cb = queue?.makeCommandBuffer(),
                           let e = cb.makeComputeCommandEncoder() {
-                    MetalEnc(ctx: ctx, e: e).add(x: a, y: b, n: width)
+                    MetalEnc(ctx: ctx, e: e).run(
+                        "add_inplace", pipe, grid: grid, lanes: 256,
+                        groups: false) { e in
+                        e.setBuffers([a, b, n], offsets: [0, 0, 0],
+                                     range: 0 ..< 3)
+                    }
                     e.endEncoding()
                     cb.commit()
                     cb.waitUntilCompleted()

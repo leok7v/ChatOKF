@@ -17,8 +17,7 @@ public struct ParkBudget: Sendable {
         let values = try? dir.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         let free = values?.volumeAvailableCapacityForImportantUsage ?? 0
-        return ParkBudget(free: Int(free),
-                          ram: Int(ProcessInfo.processInfo.physicalMemory))
+        return ParkBudget(free: Int(free), ram: Machine.memory)
     }
 
     public func refusal(for bytes: Int) -> String? {

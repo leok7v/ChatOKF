@@ -30,6 +30,13 @@ private struct MetalHarness {
         return []
     }
 
+    func norm(_ f: MetalEnc, _ x: MTLBuffer, _ t: GGUFTensor,
+              _ out: MTLBuffer, _ n: Int) {
+        let at = off(t)
+        f.row(.rmsnormBF16, [x, at.buf, out],
+              [Int(at.local), n, Kernels.bits(model.cfg.eps)], grid: 1)
+    }
+
     func gemvBesideSIMD(_ w: GGUFTensor) -> (want: [Float], got: [Float]) {
         let K = w.dims[0], M = w.dims[1]
         let x = activations(K)
@@ -118,7 +125,7 @@ struct GemmaMetalKernelTests {
     @Test(needsGemmaWeights) func bf16RmsnormMatchesSIMD() throws {
         let path = try #require(gemmaGgufPath)
         let h = try MetalHarness(path)
-        let t = h.model.gguf.tensor("blk.0.attn_norm.weight")
+        let t = try h.model.gguf.tensor("blk.0.attn_norm.weight")
         #expect(t.type == .bf16)
         let n = h.model.cfg.nEmbd
         let x = activations(n)
@@ -128,8 +135,7 @@ struct GemmaMetalKernelTests {
         let xb = h.ctx.makeF32(x)
         let ob = h.ctx.makeF32(n)
         _ = h.run(n) { f in
-            f.rmsnormBF16(x: xb, weightOff: h.off(t), out: ob, n: n,
-                          eps: h.model.cfg.eps)
+            h.norm(f, xb, t, ob, n)
         }
         let got = Array(ob.f32(n))
         let cos = cosine(want, got)
@@ -152,8 +158,8 @@ struct GemmaMetalKernelTests {
 
         let xb = h.ctx.makeF32(x)
         _ = h.run(hd * rows) { f in
-            f.rmsnormRowsNoWeight(x: xb, xoff: 0, d: hd, rows: rows,
-                                  eps: h.model.cfg.eps)
+            f.row(.rmsnormRowsNoweight, [xb],
+                  [0, hd, 0, Kernels.bits(h.model.cfg.eps)], grid: rows)
         }
         let got = Array(xb.f32(hd * rows))
         let cos = cosine(want, got)
@@ -467,7 +473,7 @@ struct GemmaMetalKernelTests {
         let eng = try Gemma4MetalEngine(model, drafts: 3)
         let first = eng.extend(ids)
         #expect(eng.verify(first, [7, 8]) != nil)
-        eng.keep(1)
+        #expect(eng.keep(1))
         #expect(eng.pos == at + 1)
         let got = try #require(eng.single(eng.picked(0)))
         #expect(Vectors.argmax(got) == Vectors.argmax(want))
@@ -479,7 +485,7 @@ struct GemmaMetalKernelTests {
     @Test(needsGemmaWeights) func batchedGemmMatchesSIMDPerType() throws {
         let path = try #require(gemmaGgufPath)
         let h = try MetalHarness(path)
-        let cases = [
+        let cases = try [
             ("q4_0 lconv_start", h.model.gguf.tensor(
                 "a.blk.0.lconv_start.weight")),
             ("q2_0 ffw1_up", h.model.gguf.tensor(
@@ -592,8 +598,8 @@ struct GemmaMetalKernelTests {
         let bFma = h.ctx.makeF32(x)
         let bY = h.ctx.makeF32(y)
         _ = h.run(n) { f in
-            f.siluInPlace(x: bSilu, n: n)
-            f.fmaInPlace(x: bFma, y: bY, n: n, s: 0.5)
+            f.row(.siluInplace, [bSilu], [n], grid: n)
+            f.row(.fmaInplace, [bFma, bY], [n, Kernels.bits(0.5)], grid: n)
         }
         let cs = cosine(wantSilu, Array(bSilu.f32(n)))
         let cf = cosine(wantFma, Array(bFma.f32(n)))
@@ -609,7 +615,7 @@ struct GemmaMetalKernelTests {
         let e = a.cfg.embd, k = a.cfg.convKernel
         let n = 50
         let wide = activations(n * 2 * e)
-        let dw = Dense.floats(
+        let dw = try Dense.floats(
             h.model.gguf.tensor("a.blk.0.lconv_dw.weight"))
         var wantGlu = [Float](repeating: 0, count: n * e)
         for t in 0..<n {
@@ -637,9 +643,9 @@ struct GemmaMetalKernelTests {
         let bDw = h.ctx.makeF32(dw)
         let bConv = h.ctx.makeF32(n * e)
         _ = h.run(n * e) { f in
-            f.gluRows(src: bWide, dst: bGlu, rows: n, width: e)
-            f.depthwiseCausal(x: bGlu, w: bDw, out: bConv, rows: n,
-                              width: e, k: k)
+            f.row(.gluRows, [bWide, bGlu], [n, e], grid: n * e)
+            f.row(.depthwiseCausal, [bGlu, bDw, bConv], [n, e, k],
+                  grid: n * e)
         }
         let cg = cosine(wantGlu, Array(bGlu.f32(n * e)))
         let cc = cosine(wantConv, Array(bConv.f32(n * e)))
@@ -668,7 +674,7 @@ struct GemmaMetalKernelTests {
         let bX = h.ctx.makeF32(x)
         let bS = h.ctx.makeF32(scales)
         _ = h.run(n * e) { f in
-            f.scaleHeadDims(x: bX, scales: bS, rows: n, width: e, hd: d)
+            f.row(.scaleHeadDims, [bX, bS], [n, e, d], grid: n * e)
         }
         let c = cosine(want, Array(bX.f32(n * e)))
         #expect(c >= 0.99999, "scale_head_dims cosine \(c)")
@@ -692,12 +698,10 @@ struct GemmaMetalKernelTests {
         let bRel = h.ctx.makeF32(a.relativeSlice(0))
         let bOut = h.ctx.makeF32(n * e)
         _ = h.run(n * e) { f in
-            f.gemmaAudioAttn(q: bQ, k: bK, v: bV, relk: bRel, out: bOut,
-                             rows: n, width: e, heads: a.cfg.heads,
-                             hd: a.cfg.headDim, chunk: a.cfg.chunk,
-                             context: a.cfg.context,
-                             past: a.cfg.pastHorizon,
-                             cap: a.cfg.logitCap)
+            f.row(.gemmaAudioAttn, [bQ, bK, bV, bRel, bOut],
+                  [n, e, a.cfg.heads, a.cfg.headDim, a.cfg.chunk,
+                   a.cfg.context, a.cfg.pastHorizon,
+                   Kernels.bits(a.cfg.logitCap)], grid: n * a.cfg.heads)
         }
         let got = Array(bOut.f32(n * e))
         let c = cosine(want, got)
@@ -725,8 +729,8 @@ struct GemmaMetalKernelTests {
 
             let xb = h.ctx.makeF32(x)
             _ = h.run(hd * nH) { f in
-                f.ropeGemma(x: xb, headDim: hd, nHead: nH, rotated: rot,
-                            base: base, pos: 37)
+                f.row(.ropeGemma, [xb], [hd, nH, rot, Kernels.bits(base), 37],
+                      grid: nH * rot)
             }
             let got = Array(xb.f32(hd * nH))
             let cos = cosine(want, got)
@@ -770,8 +774,8 @@ struct GemmaMetalKernelTests {
         let path = try #require(gemmaGgufPath)
         let h = try MetalHarness(path)
         let g = h.model.gguf
-        let post = g.tensor("blk.0.post_attn_norm.weight")
-        let pre = g.tensor("blk.0.ffn_norm.weight")
+        let post = try g.tensor("blk.0.post_attn_norm.weight")
+        let pre = try g.tensor("blk.0.ffn_norm.weight")
         let n = h.model.cfg.nEmbd
         let eps = h.model.cfg.eps
         let x = activations(n)
@@ -783,15 +787,14 @@ struct GemmaMetalKernelTests {
         let t4 = h.ctx.makeF32(n)
         let y4 = h.ctx.makeF32(n)
         _ = h.run(n) { f in
-            f.normAddNormBF16(x: xb, c: cb, post: h.off(post),
-                              pre: h.off(pre), y: yb, n: n, rows: 1,
-                              eps: eps, s: 0.75)
-            f.rmsnormBF16(x: cb, weightOff: h.off(post), out: t4, n: n,
-                          eps: eps)
-            f.add(x: x4, y: t4, n: n)
-            f.scaleInPlace(x: x4, n: n, s: 0.75)
-            f.rmsnormBF16(x: x4, weightOff: h.off(pre), out: y4, n: n,
-                          eps: eps)
+            let a = h.off(post), b = h.off(pre)
+            f.row(.normAddNormBF16, [xb, cb, a.buf, b.buf, yb],
+                  [Int(a.local), Int(b.local), n, Kernels.bits(eps),
+                   Kernels.bits(0.75), 1], grid: 1)
+            h.norm(f, cb, post, t4, n)
+            f.row(.addInplace, [x4, t4], [n], grid: n)
+            f.row(.scaleInplace, [x4], [n, Kernels.bits(0.75)], grid: n)
+            h.norm(f, x4, pre, y4, n)
         }
         let dx = maxAbsDiff(Array(xb.f32(n)), Array(x4.f32(n)))
         let dy = maxAbsDiff(Array(yb.f32(n)), Array(y4.f32(n)))

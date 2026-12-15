@@ -1,33 +1,187 @@
 import Foundation
 import Metal
 
+enum DraftSlot {
+    static let feats = 0, g = 1, gn = 2, ik = 3, iv = 4, x = 5, nn = 6
+    static let dyn = 7, cin = 8, q = 9, k = 10, v = 11, att = 12, aout = 13
+    static let gt = 14, up = 15, logits = 16, gates = 17, ids = 18
+    static let blocks = 19, pos3 = 20
+    static let count = 21
+}
+
+enum DraftPart { case inject, injectOne, picture, block }
+
+struct DraftParts {
+    let s: DraftShape
+    let layers: [DraftLayer]
+    let fc, encNorm, outNorm, selHidden, embed, head: GGUFTensor
+    let pools: [MetalKVPool]
+    let proj: Int
+}
+
+struct DraftBuilder {
+    let p: DraftParts
+    var d: Sheet
+
+    private var s: DraftShape { p.s }
+
+    static func build(_ parts: DraftParts, _ part: DraftPart,
+                      _ wires: inout Wires) -> Graph {
+        let block = part == .block
+        var b = DraftBuilder(p: parts, d: Sheet(
+            rows: block ? .k(parts.s.block) : .rows(1), w: wires))
+        if block {
+            b.block()
+        } else {
+            b.inject(one: part == .injectOne, picture: part == .picture)
+        }
+        wires = b.d.w
+        return b.d.g
+    }
+
+    private mutating func norm(_ x: Operand, _ t: GGUFTensor, _ y: Operand) {
+        Emit.rmsnormBatch(&d.g, &d.w, x: x, norm: t, y: y, n: s.embd,
+                          rows: d.rows, eps: s.eps)
+    }
+
+    private mutating func heads(_ x: Operand, _ t: GGUFTensor, count: Int) {
+        Emit.rmsnormRows(&d.g, &d.w, x: x, d: s.hd,
+                         rows: d.rows.times(count), norm: t, eps: s.eps)
+    }
+
+    private mutating func turn(_ x: Operand, count: Int, one: Bool) {
+        Emit.rope(&d.g, x: x, pos3: nil, one: one, rows: d.rows,
+                  headDim: s.hd, heads: count, nRot: s.hd, base: s.base)
+    }
+
+    private mutating func inject(one: Bool, picture: Bool) {
+        let n = s.embd, kv = s.kv * s.hd
+        let made = d.span(DraftSlot.g, n), normed = d.span(DraftSlot.gn, n)
+        let k = d.span(DraftSlot.ik, kv), v = d.span(DraftSlot.iv, kv)
+        d.gemm(p.fc, x: d.span(DraftSlot.feats, s.targets.count * n),
+               out: made)
+        norm(made, p.encNorm, normed)
+        let shape = KeyShape(headDim: s.hd, heads: s.kv, nRot: s.hd,
+                             base: s.base, eps: s.eps)
+        for (il, L) in p.layers.enumerated() {
+            d.keys(KeyWeights(wk: L.wk, wv: L.wv, norm: L.kNorm), shape,
+                   p.pools[il], x: normed, k: k, v: v, one: one,
+                   paired: true,
+                   pos3: picture ? d.span(DraftSlot.pos3, 3) : nil)
+        }
+    }
+
+    private mutating func block() {
+        let n = s.embd
+        let x = d.span(DraftSlot.x, n), nn = d.span(DraftSlot.nn, n)
+        d.g.embed(d.w.weight(p.embed), ids: d.span(DraftSlot.ids, 1), out: x,
+                  width: n)
+        for (il, L) in p.layers.enumerated() {
+            attention(L, d.w.pool(p.pools[il]))
+            feed(L)
+        }
+        norm(x, p.outNorm, nn)
+        d.g.open()
+        d.gemm(p.head, x: nn, out: d.span(DraftSlot.logits, p.head.dims[1]))
+        d.gemm(p.selHidden, x: nn, out: d.span(DraftSlot.gates, s.rank))
+        d.g.shut()
+    }
+
+    private mutating func conv(_ src: Operand, _ base: GGUFTensor,
+                               _ out: Operand, side: Int) {
+        let at = d.w.window(base)
+        let total = d.rows.times(s.embd)
+        d.g.kernel(.q4Dconv,
+                   [src, d.span(DraftSlot.dyn, p.proj), at.bound, out],
+                   [at.at, .k(s.embd), .k(s.group), .k(s.kernel), .k(side),
+                    .k(s.block), .k(p.proj), total], grid: total)
+    }
+
+    private mutating func add(_ x: Operand, _ y: Operand) {
+        let total = d.rows.times(s.embd)
+        d.g.kernel(.addInplace, [x, y], [total], grid: total)
+    }
+
+    private mutating func lead(_ x: Operand, _ weight: GGUFTensor,
+                               _ proj: GGUFTensor, _ base: GGUFTensor) {
+        let nn = d.span(DraftSlot.nn, s.embd)
+        norm(x, weight, nn)
+        d.gemm(proj, x: nn, out: d.span(DraftSlot.dyn, p.proj))
+        conv(nn, base, d.span(DraftSlot.cin, s.embd), side: 0)
+    }
+
+    private mutating func attention(_ L: DraftLayer, _ pool: Int) {
+        let n = s.embd, kv = s.kv * s.hd, wide = s.heads * s.hd
+        let x = d.span(DraftSlot.x, n)
+        let cin = d.span(DraftSlot.cin, n), aout = d.span(DraftSlot.aout, n)
+        let q = d.span(DraftSlot.q, wide), att = d.span(DraftSlot.att, wide)
+        let k = d.span(DraftSlot.k, kv), v = d.span(DraftSlot.v, kv)
+        lead(x, L.attnNorm, L.attnProj, L.attnBase)
+        d.g.open()
+        d.gemm(L.wq, x: cin, out: q)
+        d.gemm(L.wk, x: cin, out: k)
+        d.gemm(L.wv, x: cin, out: v)
+        d.g.shut()
+        d.g.open()
+        heads(q, L.qNorm, count: s.heads)
+        heads(k, L.kNorm, count: s.kv)
+        d.g.shut()
+        d.g.open()
+        turn(q, count: s.heads, one: false)
+        turn(k, count: s.kv, one: false)
+        d.g.shut()
+        d.g.append(pool: pool, k: k, v: v, kvDim: kv)
+        d.g.attend(pool: pool,
+                   AttendShape(headDim: s.hd, heads: s.heads, kvHeads: s.kv,
+                               scale: 1 / Float(s.hd).squareRoot(), gated: 0,
+                               window: s.window),
+                   q: q, gate: q, out: att,
+                   blocks: Operand(slot: DraftSlot.blocks,
+                                   len: .k(2 * (s.block + 8) * 4)))
+        d.gemm(L.wo, x: att, out: cin)
+        conv(cin, L.attnBase, aout, side: 1)
+        add(aout, x)
+    }
+
+    private mutating func feed(_ L: DraftLayer) {
+        let n = s.embd, ff = L.gate.dims[1]
+        let x = d.span(DraftSlot.x, n)
+        let cin = d.span(DraftSlot.cin, n), aout = d.span(DraftSlot.aout, n)
+        let gt = d.span(DraftSlot.gt, ff), up = d.span(DraftSlot.up, ff)
+        lead(aout, L.ffnNorm, L.ffnProj, L.ffnBase)
+        d.g.open()
+        d.gemm(L.gate, x: cin, out: gt)
+        d.gemm(L.up, x: cin, out: up)
+        d.g.shut()
+        let total = d.rows.times(ff)
+        d.g.kernel(.siluMul, [gt, up], [total], grid: total)
+        d.gemm(L.down, x: gt, out: cin)
+        conv(cin, L.ffnBase, x, side: 1)
+        add(x, aout)
+    }
+}
+
 final class Qwen4MetalDraft {
     let s: DraftShape
-    private let layers: [DraftLayer]
-    private let fc, encNorm, outNorm, selHidden, selPrev, selNext: GGUFTensor
-    private let embed, head: GGUFTensor
+    private let parts: DraftParts
+    private let selPrev, selNext: GGUFTensor
     private let ctx: MetalContext
-    private let map: UnsafeRawPointer
     private let vocab: Int
-    private var pools: [MetalKVPool]
+    private let pools: [MetalKVPool]
     private let x, nn, dyn, cin, q, k, v, att, aout, gt, up: MTLBuffer
     private let logits, gates, ids, blocks: MTLBuffer
     private var g, gn, ik, iv: MTLBuffer?
+    private var wires: Wires
+    private var graphs: [DraftPart: Graph] = [:]
+    private let area: ArgArea
 
-    init(_ g: GGUF, _ s: DraftShape, ctx: MetalContext,
-         map: UnsafeRawPointer, embed: GGUFTensor, head: GGUFTensor) {
+    init(_ g: GGUF, _ s: DraftShape, ctx: MetalContext, embed: GGUFTensor,
+         head: GGUFTensor) throws {
         self.s = s
         self.ctx = ctx
-        self.map = map
-        self.embed = embed
-        self.head = head
-        layers = (0..<s.layers).map { il in DraftLayer(g, il) }
-        fc = g.tensor("dflash.fc.weight")
-        encNorm = g.tensor("dflash.enc.output_norm.weight")
-        outNorm = g.tensor("dflash.output_norm.weight")
-        selHidden = g.tensor("dflash.selector_hidden.weight")
-        selPrev = g.tensor("dflash.selector_predecessor.weight")
-        selNext = g.tensor("dflash.selector_successor.weight")
+        let layers = try (0..<s.layers).map { il in try DraftLayer(g, il) }
+        selPrev = try g.tensor("dflash.selector_predecessor.weight")
+        selNext = try g.tensor("dflash.selector_successor.weight")
         vocab = head.dims[1]
         let pages = MetalKVPool.pagesFor(g, P: 512)
         pools = (0..<s.layers).map { _ in
@@ -37,6 +191,12 @@ final class Qwen4MetalDraft {
         let rows = s.block, n = s.embd
         let ff = layers[0].gate.dims[1]
         let proj = layers[0].attnProj.dims[1]
+        parts = try DraftParts(
+            s: s, layers: layers, fc: g.tensor("dflash.fc.weight"),
+            encNorm: g.tensor("dflash.enc.output_norm.weight"),
+            outNorm: g.tensor("dflash.output_norm.weight"),
+            selHidden: g.tensor("dflash.selector_hidden.weight"),
+            embed: embed, head: head, pools: pools, proj: proj)
         x = ctx.makeF32(rows * n); nn = ctx.makeF32(rows * n)
         dyn = ctx.makeF32(rows * proj); cin = ctx.makeF32(rows * n)
         q = ctx.makeF32(rows * s.heads * s.hd)
@@ -49,6 +209,8 @@ final class Qwen4MetalDraft {
         gates = ctx.makeF32(rows * s.rank)
         ids = ctx.makeU32(rows)
         blocks = ctx.makeU32(2 * (rows + 8))
+        wires = Wires(ctx: ctx, scratch: DraftSlot.count)
+        area = ArgArea(bytes: 1 << 16, ctx.device)
     }
 
     var len: Int { pools[0].len }
@@ -61,101 +223,48 @@ final class Qwen4MetalDraft {
 
     var width: Int { s.targets.count * s.embd }
 
+    var blockLogits: [Float] { Array(logits.f32(s.block * vocab)) }
+
+    var blockGates: [Float] { Array(gates.f32(s.block * s.rank)) }
+
     func truncate(to rows: Int) {
         for p in pools where p.len > rows { p.truncate(to: rows) }
-    }
-
-    private func off(_ t: GGUFTensor) -> WeightRef {
-        ctx.window(UInt64(t.base - map))
     }
 
     private func grown(_ buf: MTLBuffer?, _ floats: Int) -> MTLBuffer {
         ctx.grown(buf, floats: floats, kept: false)
     }
 
-    func inject(_ f: MetalEnc, feats: MTLBuffer, rows N: Int, pos: Int) {
+    private func frame(_ feats: MTLBuffer?, _ pos3: MTLBuffer?, rows: Int,
+                       rope: Int) -> GraphFrame {
+        let spare = x
+        return GraphFrame(
+            bufs: [feats ?? spare, g ?? spare, gn ?? spare, ik ?? spare,
+                   iv ?? spare, x, nn, dyn, cin, q, k, v, att, aout, gt, up,
+                   logits, gates, ids, blocks, pos3 ?? spare] + wires.fixed,
+            tensors: wires.tensors, refs: wires.refs, pools: wires.pools,
+            vars: [rows, len, rope], area: area, srqs: wires.srqs)
+    }
+
+    private func run(_ part: DraftPart, _ f: MetalEnc, feats: MTLBuffer?,
+                     pos3: MTLBuffer? = nil, rows: Int, rope: Int,
+                     serial: Bool) {
+        let fresh = graphs[part] == nil
+        if fresh { graphs[part] = DraftBuilder.build(parts, part, &wires) }
+        Runner.whole(graphs[part]!, f,
+                     frame(feats, pos3, rows: rows, rope: rope), fresh: fresh,
+                     owner: "the draft head of Qwen4", serial: serial)
+    }
+
+    func inject(_ f: MetalEnc, feats: MTLBuffer, rows N: Int, pos: Int,
+                pos3: MTLBuffer? = nil, serial: Bool) {
         let n = s.embd, kvDim = s.kv * s.hd
         g = grown(g, N * n); gn = grown(gn, N * n)
         ik = grown(ik, N * kvDim); iv = grown(iv, N * kvDim)
-        f.gemm(fc, X: feats, out: g!, off: off(fc), N: N)
-        f.rmsnormBatch(x: g!, weightOff: off(encNorm), y: gn!, n: n, rows: N,
-                       eps: s.eps)
-        for (il, L) in layers.enumerated() {
-            let pool = pools[il]
-            let at = pool.len
-            f.parallel {
-                f.gemm(L.wk, X: gn!, out: ik!, off: off(L.wk), N: N)
-                f.gemm(L.wv, X: gn!, out: iv!, off: off(L.wv), N: N)
-            }
-            f.rmsnormRows(x: ik!, xoff: 0, d: s.hd, rows: N * s.kv,
-                          weightOff: off(L.kNorm), eps: s.eps)
-            f.ropeBatch(x: ik!, headDim: s.hd, nHead: s.kv, nRot: s.hd,
-                        base: s.base, basePos: pos, N: N)
-            pool.appendBatch(N)
-            f.kvAppendBatch(kCurN: ik!, vCurN: iv!, kAddr: pool.kAddr,
-                            vAddr: pool.vAddr, pages: pool.residentPages,
-                            kvDim: kvDim, basePos: at, P: pool.P, N: N)
-        }
-    }
-
-    private func conv(_ f: MetalEnc, _ src: MTLBuffer, _ base: GGUFTensor,
-                      _ out: MTLBuffer, side: Int) {
-        f.q4Dconv(x: src, dyn: dyn, baseOff: off(base), out: out, n: s.embd,
-                  group: s.group, kernel: s.kernel, side: side,
-                  block: s.block, dstride: dyn.length / 4 / s.block,
-                  rows: s.block)
-    }
-
-    private func layer(_ f: MetalEnc, _ L: DraftLayer, _ pool: MetalKVPool,
-                       pos0: Int) {
-        let n = s.embd, N = s.block, kvDim = s.kv * s.hd
-        f.rmsnormBatch(x: x, weightOff: off(L.attnNorm), y: nn, n: n,
-                       rows: N, eps: s.eps)
-        f.gemm(L.attnProj, X: nn, out: dyn, off: off(L.attnProj), N: N)
-        conv(f, nn, L.attnBase, cin, side: 0)
-        f.parallel {
-            f.gemm(L.wq, X: cin, out: q, off: off(L.wq), N: N)
-            f.gemm(L.wk, X: cin, out: k, off: off(L.wk), N: N)
-            f.gemm(L.wv, X: cin, out: v, off: off(L.wv), N: N)
-        }
-        f.parallel {
-            f.rmsnormRows(x: q, xoff: 0, d: s.hd, rows: N * s.heads,
-                          weightOff: off(L.qNorm), eps: s.eps)
-            f.rmsnormRows(x: k, xoff: 0, d: s.hd, rows: N * s.kv,
-                          weightOff: off(L.kNorm), eps: s.eps)
-        }
-        f.parallel {
-            f.ropeBatch(x: q, headDim: s.hd, nHead: s.heads, nRot: s.hd,
-                        base: s.base, basePos: pos0, N: N)
-            f.ropeBatch(x: k, headDim: s.hd, nHead: s.kv, nRot: s.hd,
-                        base: s.base, basePos: pos0, N: N)
-        }
-        let at = pool.len
-        pool.appendBatch(N)
-        f.kvAppendBatch(kCurN: k, vCurN: v, kAddr: pool.kAddr,
-                        vAddr: pool.vAddr, pages: pool.residentPages,
-                        kvDim: kvDim, basePos: at, P: pool.P, N: N)
-        f.attnBatch(qN: q, kAddr: pool.kAddr, vAddr: pool.vAddr,
-                    pages: pool.residentPages, gateN: q, outN: att,
-                    hd: s.hd, nH: s.heads, nKV: s.kv, kvDim: kvDim,
-                    P: pool.P, scale: 1 / Float(s.hd).squareRoot(),
-                    basePos: at, N: N, gated: 0, window: s.window,
-                    blocks: blocks)
-        f.gemm(L.wo, X: att, out: cin, off: off(L.wo), N: N)
-        conv(f, cin, L.attnBase, aout, side: 1)
-        f.add(x: aout, y: x, n: N * n)
-        f.rmsnormBatch(x: aout, weightOff: off(L.ffnNorm), y: nn, n: n,
-                       rows: N, eps: s.eps)
-        f.gemm(L.ffnProj, X: nn, out: dyn, off: off(L.ffnProj), N: N)
-        conv(f, nn, L.ffnBase, cin, side: 0)
-        f.parallel {
-            f.gemm(L.gate, X: cin, out: gt, off: off(L.gate), N: N)
-            f.gemm(L.up, X: cin, out: up, off: off(L.up), N: N)
-        }
-        f.siluMul(a: gt, b: up, n: N * L.gate.dims[1])
-        f.gemm(L.down, X: gt, out: cin, off: off(L.down), N: N)
-        conv(f, cin, L.ffnBase, x, side: 1)
-        f.add(x: x, y: aout, n: N * n)
+        var part = N == 1 ? DraftPart.injectOne : .inject
+        if pos3 != nil { part = .picture }
+        run(part, f, feats: feats, pos3: pos3, rows: N, rope: pos,
+            serial: serial)
     }
 
     static func bound(_ blocks: MTLBuffer, rows N: Int, at: Int,
@@ -170,7 +279,7 @@ final class Qwen4MetalDraft {
 
     var floor = Float(Flags.double("q4-floor") ?? 0.5)
 
-    func draft(_ anchor: Int32, pos0: Int) -> [Int32] {
+    func draft(_ anchor: Int32, pos0: Int, serial: Bool) -> [Int32] {
         let N = s.block, at = len
         let idp = ids.contents().assumingMemoryBound(to: Int32.self)
         idp[0] = anchor
@@ -178,18 +287,8 @@ final class Qwen4MetalDraft {
         Qwen4MetalDraft.bound(blocks, rows: N, at: at, causal: s.causal)
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
-        let f = MetalEnc(ctx: ctx, e: e, concurrent: true)
-        f.embedBatch(ids: ids, weightOff: off(embed), out: x, nEmbd: s.embd,
-                     N: N, type: embed.type)
-        for (il, L) in layers.enumerated() {
-            layer(f, L, pools[il], pos0: pos0)
-        }
-        f.rmsnormBatch(x: x, weightOff: off(outNorm), y: nn, n: s.embd,
-                       rows: N, eps: s.eps)
-        f.parallel {
-            f.gemm(head, X: nn, out: logits, off: off(head), N: N)
-            f.gemm(selHidden, X: nn, out: gates, off: off(selHidden), N: N)
-        }
+        run(.block, MetalEnc(ctx: ctx, e: e, concurrent: true), feats: nil,
+            rows: N, rope: pos0, serial: serial)
         e.endEncoding()
         let ok = GPUGate.shared.submit(cb, "q4.draft")
         ctx.clock.add(cb)

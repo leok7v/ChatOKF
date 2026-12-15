@@ -652,9 +652,11 @@ public enum QwenMetalSelfTest {
         let sb = ctx.makeF32(signs)
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder()!
-        MetalEnc(ctx: ctx, e: e).hadamard(x: xb, out: ob, signs: sb, K: K,
-                                          rows: rows, block: block,
-                                          inverse: inverse)
+        var s = Sheet.loose(ctx)
+        Emit.hadamard(&s.g, &s.w, x: s.w.whole(xb), out: s.w.whole(ob),
+                      signs: sb, K: K, rows: .k(rows), block: block,
+                      inverse: inverse)
+        s.run(MetalEnc(ctx: ctx, e: e), ArgArea(ctx), owner: "a self test")
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
@@ -691,7 +693,6 @@ public enum QwenMetalSelfTest {
                                          _ ctx: MetalContext, _ w: GGUFTensor,
                                          rows: Int, add: Bool) -> Float {
         let n = w.dims[0]
-        let off = ctx.window(UInt64(w.base - model.gguf.map))
         let x = fill(rows * n, seed: 86)
         let r = fill(rows * n, seed: 87)
         let sb = ctx.makeF32(fill(n, seed: 88).map { v in
@@ -703,14 +704,21 @@ public enum QwenMetalSelfTest {
         let yb = ctx.makeF32(rows * n), hb = ctx.makeF32(rows * n)
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder()!
-        let f = MetalEnc(ctx: ctx, e: e)
-        if add { f.add(x: xa, y: ra, n: rows * n) }
-        f.rmsnormBatch(x: xa, weightOff: off, y: ya, n: n, rows: rows,
-                       eps: 1e-6)
-        f.hadamard(x: ya, out: ha, signs: sb, K: n, rows: rows, block: 512,
-                   inverse: false)
-        f.rmsnormHadamard(x: xb, r: add ? rb : nil, weightOff: off, y: yb,
-                          rot: hb, signs: sb, n: n, rows: rows, eps: 1e-6)
+        var s = Sheet.loose(ctx)
+        let N = Val.k(rows), normed = s.w.whole(ya)
+        if add {
+            s.g.kernel(.addInplace, [s.w.whole(xa), s.w.whole(ra)],
+                       [N.times(n)], grid: N.times(n))
+        }
+        Emit.rmsnormBatch(&s.g, &s.w, x: s.w.whole(xa), norm: w, y: normed,
+                          n: n, rows: N, eps: 1e-6)
+        Emit.hadamard(&s.g, &s.w, x: normed, out: s.w.whole(ha), signs: sb,
+                      K: n, rows: N, block: 512, inverse: false)
+        Emit.rmsnormHadamard(&s.g, &s.w, x: s.w.whole(xb),
+                             r: add ? s.w.whole(rb) : nil, norm: w,
+                             y: s.w.whole(yb), rot: s.w.whole(hb), signs: sb,
+                             n: n, rows: N, eps: 1e-6)
+        s.run(MetalEnc(ctx: ctx, e: e), ArgArea(ctx), owner: "a self test")
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
@@ -732,7 +740,10 @@ public enum QwenMetalSelfTest {
         let ob = ctx.makeF32(rows * width)
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder()!
-        MetalEnc(ctx: ctx, e: e).hadamardGroup(x: xb, out: ob, rows: rows, g)
+        var s = Sheet.loose(ctx)
+        Emit.hadamardGroup(&s.g, x: s.w.whole(xb), out: s.w.whole(ob),
+                           rows: .k(rows), g)
+        s.run(MetalEnc(ctx: ctx, e: e), ArgArea(ctx), owner: "a self test")
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()

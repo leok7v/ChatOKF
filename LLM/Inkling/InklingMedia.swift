@@ -21,15 +21,15 @@ public final class InklingMedia: Senses, @unchecked Sendable {
     public var audioSampleRate: Double { 0 }
     public var maxAudioSeconds: Double { 0 }
 
-    func tower() -> InklingMetalViT {
+    func tower() throws -> InklingMetalViT {
         if vit == nil {
-            vit = InklingMetalViT(engine.model.gguf, ctx: engine.ctx)
+            vit = try InklingMetalViT(engine.model.gguf, ctx: engine.ctx)
         }
         return vit!
     }
 
     public func image(_ data: Data, budget: Int) throws -> Attached {
-        let t = tower()
+        let t = try tower()
         let c = t.cfg
         let most = min(max(1, budget), InklingImage.defaultTokens)
         let px = try? InklingImage.pixels(

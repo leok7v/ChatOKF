@@ -23,79 +23,12 @@ public enum InklingGate {
             text + ChatWire.derive(template).header)
     }
 
-    public static func bench(path: String, prefill: Int, decode: Int,
-                             batch: Int, sampled: Bool = false,
-                             tensors: Bool = true) throws -> String {
-        let engine = try InklingMetal(path: path,
-                                      capacity: prefill + decode + 8,
-                                      start: prefill + decode + 8)
-        engine.tensors = tensors
-        engine.narrows = !Flags.on("wide-experts")
-        if sampled {
-            let presets = SamplingPresets.require(gguf: engine.model.gguf,
-                                                  path: path)
-            engine.sampler = Sampler(
-                vocabSize: engine.cfg.nVocab,
-                config: presets.select(thinking: false, vision: false))
+    public static func tune(_ engine: any Loom, batch: Int?, tensors: Bool) {
+        if let engine = engine as? InklingMetal {
+            engine.width = batch ?? engine.width
+            engine.tensors = tensors
+            engine.narrows = !Flags.on("wide-experts")
         }
-        engine.width = batch
-        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
-        let ids = (0..<prefill).map { _ in
-            seed = seed &* 6364136223846793005 &+ 1442695040888963407
-            return Int32((seed >> 33) % UInt64(engine.cfg.nVocab))
-        }
-        _ = engine.extend(Array(ids.prefix(4)))
-        engine.reset()
-        let depth = max(0, prefill - batch)
-        _ = engine.extend(Array(ids.prefix(depth)))
-        if Flags.on("metal-timing") { engine.profile = [:] }
-        engine.split = [:]
-        var began = Date()
-        var next = engine.extend(Array(ids.dropFirst(depth)))
-        let read = Date().timeIntervalSince(began)
-        let fill = engine.split ?? [:]
-        let kernels = engine.profile ?? [:]
-        if Flags.on("metal-timing") { engine.profile = [:] }
-        engine.split = [:]
-        began = Date()
-        for _ in 0..<decode { next = engine.decode(next) }
-        let wrote = Date().timeIntervalSince(began)
-        var out = [String(format: "pp%d %.1f t/s", prefill,
-                          Double(prefill - depth) / read),
-                   String(format: "tg%d %.1f t/s", decode,
-                          Double(decode) / wrote)]
-        for (name, seconds) in (engine.profile ?? [:]).sorted(by: {
-            a, b in a.value > b.value
-        }) {
-            out.append(String(format: "%7.2f ms a token  %@",
-                              seconds * 1000 / Double(decode), name))
-        }
-        for (name, seconds) in kernels.sorted(by: { a, b in
-            a.value > b.value
-        }).prefix(14) {
-            out.append(String(format: "%7.2f ms of the last batch  %@",
-                              seconds * 1000, name))
-        }
-        let batches = 1.0
-        for (part, seconds) in [("wall", read), ("wait", fill["wait"] ?? 0),
-                                ("gpu", fill["gpu"] ?? 0),
-                                ("sort", fill["sort"] ?? 0)] {
-            out.append(String(format: "%7.2f ms a batch of the prefill in %@",
-                              seconds * 1000 / batches, part))
-        }
-        let parts = engine.split ?? [:]
-        let known = ["wait", "read", "pick"].reduce(0.0) { sum, part in
-            sum + (parts[part] ?? 0)
-        }
-        for (part, seconds) in [("encode", wrote - known),
-                                ("wait", parts["wait"] ?? 0),
-                                ("gpu", parts["gpu"] ?? 0),
-                                ("read", parts["read"] ?? 0),
-                                ("pick", parts["pick"] ?? 0)] {
-            out.append(String(format: "%7.2f ms a token in %@",
-                              seconds * 1000 / Double(decode), part))
-        }
-        return out.joined(separator: "\n")
     }
 
     static func faults() -> Int {
@@ -182,60 +115,6 @@ public enum InklingGate {
         return out.joined(separator: "\n")
     }
 
-    public static func copy(path: String, ids: [Int32], repeated: Int,
-                            decode: Int) throws -> String {
-        var out: [String] = []
-        var first: [Int32] = []
-        for drafts in [false, true] {
-            let engine = try InklingMetal(
-                path: path, capacity: ids.count + repeated + decode + 64)
-            if drafts {
-                engine.loadLookup(NgramLookup(longest: InklingChat.drafts))
-            }
-            var next = engine.extend(ids + ids.prefix(repeated))
-            var wrote: [Int32] = []
-            let began = Date()
-            for _ in 0..<decode {
-                wrote.append(next)
-                next = engine.decode(next)
-            }
-            let seconds = Date().timeIntervalSince(began)
-            engine.dropQueued()
-            let spec = engine.drainSpecTurn()
-            if !drafts { first = wrote }
-            let same = zip(first, wrote).prefix { a, b in a == b }.count
-            out.append(String(
-                format: "%@ tg%d %.1f t/s, %d cycles, %d of %d drafts "
-                    + "accepted, %d tokens as the plain decode",
-                drafts ? "lookup" : "plain ", decode,
-                Double(decode) / seconds, spec?.cycles ?? 0,
-                spec?.accepted ?? 0, spec?.drafted ?? 0, same))
-        }
-        return out.joined(separator: "\n")
-    }
-
-    public static func reply(_ chat: InklingChat, ids: [Int32],
-                             decode: Int, drafts: Bool, sampled: Bool)
-        -> (wrote: [Int32], seconds: Double, spec: SpecTurn?) {
-        let engine = chat.engine
-        engine.reset()
-        engine.setSpeculation(drafts)
-        let preset = chat.samplingPresets.select(thinking: false,
-                                                 vision: false)
-        engine.sampler = sampled
-            ? Sampler(vocabSize: engine.cfg.nVocab, config: preset) : nil
-        var next = engine.extend(ids)
-        var wrote: [Int32] = []
-        let began = Date()
-        while wrote.count < decode && !chat.tokenizer.eosIds.contains(next) {
-            wrote.append(next)
-            next = engine.decode(next)
-        }
-        let seconds = Date().timeIntervalSince(began)
-        engine.dropQueued()
-        return (wrote, seconds, engine.drainSpecTurn())
-    }
-
     static func logProbs(_ logits: [Float]) -> [Double] {
         let top = Double(logits.max() ?? 0)
         var sum = 0.0
@@ -292,56 +171,5 @@ public enum InklingGate {
                 + "mean KL %.6f\nworst KL %.6f\nsame top token %d of %d",
             ids.count, batch, nllExact / n, nllFast / n, divergence / n,
             worst, same, ids.count - 1)
-    }
-
-    public static func run(path: String, ids: [Int32], top: Int,
-                           taps: Bool, gpu: Bool,
-                           batch: Int) throws -> String {
-        var out: [String] = []
-        var sums: [String: Double] = [:]
-        var order: [String] = []
-        let tap: (String, Int, [Float]) -> Void = { name, slot, x in
-            let key = "\(name)[\(slot)]"
-            if sums[key] == nil { order.append(key) }
-            sums[key] = x.reduce(name == "result_norm" ? 0
-                                                       : sums[key] ?? 0) {
-                s, v in s + Double(v)
-            }
-        }
-        var logits: [Float] = []
-        let began = Date()
-        if gpu {
-            let engine = try InklingMetal(path: path)
-            if taps { engine.tap = tap }
-            if Flags.on("metal-timing") { engine.profile = [:] }
-            engine.width = batch
-            _ = engine.extend(ids)
-            logits = engine.logits()
-            for (name, seconds) in (engine.profile ?? [:]).sorted(by: {
-                a, b in a.value > b.value
-            }) {
-                out.append(String(format: "%7.3f ms a token  %@",
-                                  seconds * 1000 / Double(ids.count), name))
-            }
-        } else {
-            let engine = try InklingEngine(path: path)
-            if taps { engine.tap = tap }
-            var hidden: [Float] = []
-            for id in ids { hidden = engine.forward(token: Int(id)) }
-            logits = engine.logits(hidden)
-        }
-        out.append(String(format: "%d tokens in %.2fs", ids.count,
-                          Date().timeIntervalSince(began)))
-        for key in order {
-            out.append(String(format: "%@ n=0 sum=%.6f", key, sums[key]!))
-        }
-        let ranked = (0..<logits.count).sorted { a, b in
-            logits[a] > logits[b]
-        }
-        for id in ranked.prefix(top) {
-            out.append(String(format: "top id %d logit %.4f", id,
-                              logits[id]))
-        }
-        return out.joined(separator: "\n")
     }
 }

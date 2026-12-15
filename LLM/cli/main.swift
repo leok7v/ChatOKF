@@ -1,12 +1,18 @@
 import Foundation
 import LLM
 
-let args = CommandArgs(CommandLine.arguments)
+let args = CommandArgs(expanded(CommandLine.arguments))
 let rawArgs = args.all
+let refused = refusals(rawArgs)
+if !refused.isEmpty {
+    err(refused.joined())
+    exit(2)
+}
+keepScratchClean()
 let longDoc = args.flag("--longdoc")
 let forceIngest = args.flag("--ingest")
 let noCarry = args.flag("--no-carry")
-let useGPU = !args.flag("--cpu")
+let useGPU = !args.flag("--cpu") || args.flag("--metal")
 // No memory reason to cap: the paged KV grows lazily.
 let capVal = args.int("-n")
 let maxTokens = capVal ?? Int.max
@@ -46,7 +52,8 @@ let softReasoning = args.int("--soft-reasoning") ?? 0
 let suppressReasoning = args.flag("--no-reason")
 let systemPrompt = args.text("--system") ?? "You are a helpful assistant."
 let memoryDrill: MemoryDrill? = args.value("--memories").map { root in
-    MemoryDrill(root: root, network: args.flag("--tools"))
+    MemoryDrill(root: root, network: args.flag("--tools"),
+                brief: args.flag("--brief-notes"))
 }
 args.consume("--import", hasValue: true)
 let toolRunner: (any ToolRunner)? = args.flag("--no-tools") ? nil
@@ -93,12 +100,6 @@ if args.flag("--table") { runTable(args) }
 if args.flag("--draft-head") { runDraftHead(args) }
 if args.flag("--head-in") { runHead(args) }
 if args.flag("--assist") { runAssist(args) }
-if isModelFile(arg1), args.flag("--assist-probe") {
-    try runAssistProbe(arg1, args)
-}
-if isModelFile(arg1), args.flag("--assist-bench") {
-    try runAssistBench(arg1, args)
-}
 if args.flag("--splice") { runSplice(args) }
 if isModelFile(arg1), args.flag("--replay-make") {
     try runReplayMake(arg1, args)
@@ -117,15 +118,14 @@ if args.flag("--recall-bench") { await runRecallBench(args) }
 if args.flag("--recall-probe") { runRecallProbe(args) }
 if isModelFile(arg1), args.flag("--cost") { probeCost(arg1) }
 if isModelFile(arg1), args.flag("--ladder") { runLadder(arg1, args) }
-if isModelFile(arg1), args.flag("--q4-taps") || args.flag("--q4-greedy")
-    || args.flag("--q4-ab") || args.flag("--q4-profile")
-    || args.flag("--q4-prefill") || args.flag("--q4-kernels")
-    || args.flag("--q4-draft") || args.flag("--q4-mdraft")
-    || args.flag("--q4-park") || args.flag("--q4-router") {
+if isModelFile(arg1) { try await runEngineProbes(arg1) }
+if isModelFile(arg1), args.flag("--q4-ab") || args.flag("--q4-prefill")
+    || args.flag("--q4-kernels") || args.flag("--q4-draft")
+    || args.flag("--q4-router") {
     try runQwen4(arg1, args)
 }
 if isModelFile(arg1), InklingGate.isModel(arg1) {
-    try await runInkling(arg1, args)
+    try runInkling(arg1, args)
 }
 if isModelFile(arg1) { try await runGgufMain() }
 

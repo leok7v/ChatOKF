@@ -29,6 +29,55 @@ struct Qwen4MetalEngineTests {
         DraftQueue.check(engine, prompt, vocab: model.cfg.nVocab, queue: 2)
     }
 
+    @Test(.enabled(if: TensorKernelTests.qwen4 != nil))
+    func aFeedOfOneTokenAfterADecodeReadsTheLiveRecurrentSlot() throws {
+        let model = try QwenModel(path: TensorKernelTests.qwen4!)
+        let engine = try Qwen4MetalEngine(model)
+        let ids = Qwen4MetalEngineTests.ids
+        let tail = Array(ids[0 ..< 3])
+        _ = engine.extend(ids)
+        for t in tail.dropLast() { _ = engine.single(t) }
+        _ = engine.extend([tail[2]])
+        let stepped = engine.read() ?? []
+        engine.reset()
+        _ = engine.extend(ids + tail)
+        let whole = engine.read() ?? []
+        let apart = zip(stepped, whole).map { a, b in abs(a - b) }.max() ?? 9
+        #expect(stepped.count == model.cfg.nVocab)
+        #expect(apart < 0.5, "the logits are \(apart) apart")
+    }
+
+    @Test(.enabled(if: TensorKernelTests.qwen4 != nil))
+    func aProductForEachExpertReadsAsTheGroupedTiles() throws {
+        let model = try QwenModel(path: TensorKernelTests.qwen4!)
+        let engine = try Qwen4MetalEngine(model)
+        let prompt = (0 ..< 4).flatMap { _ in Qwen4MetalEngineTests.ids }
+        _ = engine.extend(prompt)
+        let tiled = engine.read() ?? []
+        engine.reset()
+        engine.groups = false
+        _ = engine.extend(prompt)
+        let looped = engine.read() ?? []
+        let alike = Qwen4MetalEngineTests.correlation(tiled, looped)
+        print("Q4-LOOP the logits correlate at \(alike)")
+        #expect(looped.count == model.cfg.nVocab)
+        #expect(alike > 0.97, "the logits correlate at \(alike)")
+    }
+
+    private static func correlation(_ x: [Float], _ y: [Float]) -> Float {
+        let a = x.reduce(0, +) / Float(x.count)
+        let b = y.reduce(0, +) / Float(y.count)
+        var xy: Float = 0
+        var xx: Float = 0
+        var yy: Float = 0
+        for (p, q) in zip(x, y) {
+            xy += (p - a) * (q - b)
+            xx += (p - a) * (p - a)
+            yy += (q - b) * (q - b)
+        }
+        return xy / (xx * yy).squareRoot()
+    }
+
     @Test func aBlockRowOfTheDraftHeadReadsItsOwnWindowAndNoLaterRow() {
         let span = { (r: Int, stored: Int, window: Int, causal: Bool) in
             Qwen4Draft.span(row: r, rows: 8, stored: stored, window: window,
@@ -118,6 +167,12 @@ struct Qwen4MetalEngineTests {
     }
 
     @Test(.enabled(if: TensorKernelTests.qwen4 != nil))
+    func aFaultedSettleOfAPartialAcceptIsReported() async throws {
+        let engine = try Qwen4Chat(ggufPath: TensorKernelTests.qwen4!).engine
+        await EngineFaults.kept(engine, Qwen4MetalEngineTests.ids)
+    }
+
+    @Test(.enabled(if: TensorKernelTests.qwen4 != nil))
     func theRouteGivesTheUpExpertsTheirOwnTypeAndStride() throws {
         let model = try QwenModel(path: TensorKernelTests.qwen4!)
         let ctx = try MetalContext(model.gguf)
@@ -126,15 +181,12 @@ struct Qwen4MetalEngineTests {
         let weight = ctx.makeF32(used)
         let args = ctx.device.makeBuffer(length: 3 * used * size,
                                          options: .storageModeShared)!
-        let route = Q4RouteArgs(
-            gate: 0, up: 1 << 20, down: 1 << 21, gateStride: 1000,
-            upStride: 3000, downStride: 5000, experts: UInt32(experts),
-            used: UInt32(used), K: 2048, F: 512, tyG: 12, blkG: 144,
-            tyU: 13, blkU: 176, tyD: 14, blkD: 210)
+        let route = [0, 1 << 20, 1 << 21, 1000, 3000, 5000, experts, used,
+                     2048, 512, 12, 144, 13, 176, 14, 210]
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder()!
-        MetalEnc(ctx: ctx, e: e).q4Route(logits: logits, weight: weight,
-                                         args: args, route: route)
+        MetalEnc(ctx: ctx, e: e).row(.q4Route, [logits, weight, args], route,
+                                     grid: 1)
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()

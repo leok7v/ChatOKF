@@ -80,7 +80,7 @@ final class EncoderTests: XCTestCase {
     private func a25m() throws -> ModernBERT {
         let gguf = try GGUF(path: try a25mPath())
         XCTAssertTrue(ModernBERT.isModernBert(gguf))
-        return ModernBERT(gguf: gguf)
+        return try ModernBERT(gguf: gguf)
     }
 
     private struct A25mReference {
@@ -158,7 +158,7 @@ final class EncoderTests: XCTestCase {
                      (EncoderTests.halfRepo, EncoderTests.a25mHalf)]
         for (repo, file) in files {
             if let path = TestWeights.clone(repo, file) {
-                let model = ModernBERT(gguf: try GGUF(path: path))
+                let model = try ModernBERT(gguf: try GGUF(path: path))
                 var lowest: Float = 1
                 var worst: Float = 0
                 for (text, theirs) in reference.vectors {
@@ -224,7 +224,7 @@ final class EncoderTests: XCTestCase {
         let before = Resident.sample()
         let gguf = try GGUF(path: path)
         let parsed = Resident.sample()
-        let model = ModernBERT(gguf: gguf)
+        let model = try ModernBERT(gguf: gguf)
         let loaded = Resident.sample()
         let vector = model.embed(String(
             repeating: "The basement smells musty every July. ", count: 30))
@@ -322,7 +322,7 @@ final class EncoderTests: XCTestCase {
         print("[quant] file                                    MB   python"
               + "   long   corpus mean  lowest  same-nn  cold s")
         for (path, embedder) in loadable {
-            let model = ModernBERT(gguf: try GGUF(path: path))
+            let model = try ModernBERT(gguf: try GGUF(path: path))
             var lowest: Float = 1
             for (text, theirs) in reference.vectors {
                 lowest = min(lowest, dot(embedder.embed(text), theirs))

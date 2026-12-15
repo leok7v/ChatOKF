@@ -23,7 +23,7 @@ public enum MetalGolden {
     public static func run(ggufPath: String, dir: String) throws -> String {
         let g = try GGUF(path: ggufPath)
         let ctx = try MetalContext(g)
-        try ctx.prewarm()
+        try ctx.prewarm(KernelFamily.all)
         try FileManager.default.createDirectory(
             atPath: dir, withIntermediateDirectories: true)
 
@@ -53,46 +53,43 @@ public enum MetalGolden {
 
         var cases: [Case] = []
         let eps: Float = 1e-6
+        let bits = { (v: Float) in Kernels.bits(v) }
+        let area = ArgArea(ctx)
+        func listed(_ f: MetalEnc, _ build: (inout Sheet) -> Void) {
+            var s = Sheet.loose(ctx)
+            build(&s)
+            s.run(f, area, owner: "a golden")
+        }
 
         for (ty, tag) in [(GGUFType.f32, "f32"), (.bf16, "bf16")] {
             if let w = vector(ty) {
                 let n = min(w.dims[0], 2048)
                 let rows = 3
+                let half = ty == .bf16
+                let at = off(w)
+                let norm = [Int(at.local), n, bits(eps)]
                 let x1 = ctx.makeF32(fill(n, seed: 11))
                 let o1 = ctx.makeF32(n)
                 cases.append(Case(name: "rmsnorm_\(tag)", out: o1,
                                   count: n) { f in
-                    if ty == .bf16 {
-                        f.rmsnormBF16(x: x1, weightOff: off(w), out: o1,
-                                      n: n, eps: eps)
-                    } else {
-                        f.rmsnorm(x: x1, weightOff: off(w), out: o1, n: n,
-                                  eps: eps)
-                    }
+                    f.row(half ? .rmsnormBF16 : .rmsnorm, [x1, at.buf, o1],
+                          norm, grid: 1)
                 })
                 let x2 = ctx.makeF32(fill(rows * n, seed: 12))
                 let o2 = ctx.makeF32(rows * n)
                 cases.append(Case(name: "rmsnorm_batch_\(tag)", out: o2,
                                   count: rows * n) { f in
-                    if ty == .bf16 {
-                        f.rmsnormBatchBF16(x: x2, weightOff: off(w), y: o2,
-                                           n: n, rows: rows, eps: eps)
-                    } else {
-                        f.rmsnormBatch(x: x2, weightOff: off(w), y: o2, n: n,
-                                       rows: rows, eps: eps)
-                    }
+                    f.row(half ? .rmsnormBatchBF16 : .rmsnormBatch,
+                          [x2, at.buf, o2], norm + (half ? [] : [n, n]),
+                          grid: rows)
                 })
                 let d = 128, r = 4
                 let x3 = ctx.makeF32(fill(d * r, seed: 13))
                 cases.append(Case(name: "rmsnorm_rows_\(tag)", out: x3,
                                   count: d * r) { f in
-                    if ty == .bf16 {
-                        f.rmsnormRowsBF16(x: x3, xoff: 0, d: d, rows: r,
-                                          weightOff: off(w), eps: eps)
-                    } else {
-                        f.rmsnormRows(x: x3, xoff: 0, d: d, rows: r,
-                                      weightOff: off(w), eps: eps)
-                    }
+                    f.row(half ? .rmsnormRowsBF16 : .rmsnormRows,
+                          [x3, at.buf], [Int(at.local), d, 0, bits(eps)],
+                          grid: r)
                 })
             }
         }
@@ -100,18 +97,18 @@ public enum MetalGolden {
         let xNo = ctx.makeF32(fill(d * r, seed: 14))
         cases.append(Case(name: "rmsnorm_rows_noweight", out: xNo,
                           count: d * r) { f in
-            f.rmsnormRowsNoWeight(x: xNo, xoff: 0, d: d, rows: r, eps: eps)
+            f.row(.rmsnormRowsNoweight, [xNo], [0, d, 0, bits(eps)], grid: r)
         })
         let xL2 = ctx.makeF32(fill(d * r, seed: 15))
         cases.append(Case(name: "l2norm_rows", out: xL2, count: d * r) { f in
-            f.l2normRows(x: xL2, xoff: 0, d: d, rows: r, eps: eps)
+            f.row(.l2normRows, [xL2], [0, d, 0, bits(eps)], grid: r)
         })
         let toks = 3, perTok = 2, stride = 512
         let xL2B = ctx.makeF32(fill(toks * stride, seed: 16))
         cases.append(Case(name: "l2norm_rows_batch", out: xL2B,
                           count: toks * stride) { f in
-            f.l2normRowsBatch(x: xL2B, d: d, rowsPerTok: perTok,
-                              tokStride: stride, tokens: toks, eps: eps)
+            f.row(.l2normRowsBatch, [xL2B], [d, perTok, stride, bits(eps)],
+                  grid: toks * perTok)
         })
         let lnN = 256, lnRows = 3
         let lnX = ctx.makeF32(fill(lnRows * lnN, seed: 17))
@@ -120,35 +117,35 @@ public enum MetalGolden {
         let lnY = ctx.makeF32(lnRows * lnN)
         cases.append(Case(name: "vit_layernorm", out: lnY,
                           count: lnRows * lnN) { f in
-            f.layerNorm(x: lnX, w: lnW, b: lnB, y: lnY, n: lnN,
-                        rows: lnRows, eps: eps)
+            f.row(.vitLayernorm, [lnX, lnW, lnB, lnY], [lnN, bits(eps)],
+                  grid: lnRows)
         })
 
         let hd = 128, nH = 2
         let rNeox = ctx.makeF32(fill(hd * nH, seed: 20))
         cases.append(Case(name: "rope_neox", out: rNeox,
                           count: hd * nH) { f in
-            f.rope(x: rNeox, headDim: hd, nHead: nH, nRot: 64, base: 1e6,
-                   pos: 37)
+            f.row(.ropeNeox, [rNeox], [hd, nH, 64, bits(1e6), 37],
+                  grid: nH * 32)
         })
         let nBat = 3
         let rBat = ctx.makeF32(fill(nBat * hd * nH, seed: 21))
         cases.append(Case(name: "rope_batch", out: rBat,
                           count: nBat * hd * nH) { f in
-            f.ropeBatch(x: rBat, headDim: hd, nHead: nH, nRot: 64, base: 1e6,
-                        basePos: 5, N: nBat)
+            f.row(.ropeBatch, [rBat], [hd, nH, 64, bits(1e6), 5, nBat],
+                  grid: nBat * nH * 32)
         })
         let rGem = ctx.makeF32(fill(hd * nH, seed: 22))
         cases.append(Case(name: "rope_gemma", out: rGem,
                           count: hd * nH) { f in
-            f.ropeGemma(x: rGem, headDim: hd, nHead: nH, rotated: 16,
-                        base: 1e4, pos: 37)
+            f.row(.ropeGemma, [rGem], [hd, nH, 16, bits(1e4), 37],
+                  grid: nH * 16)
         })
         let rGemB = ctx.makeF32(fill(nBat * hd * nH, seed: 23))
         cases.append(Case(name: "rope_gemma_batch", out: rGemB,
                           count: nBat * hd * nH) { f in
-            f.ropeGemmaBatch(x: rGemB, headDim: hd, nHead: nH, rotated: 16,
-                             base: 1e4, basePos: 5, N: nBat)
+            f.row(.ropeGemmaBatch, [rGemB], [hd, nH, 16, bits(1e4), 5, nBat],
+                  grid: nBat * nH * 16)
         })
         var pos3: [Int32] = []
         for n in 0..<nBat {
@@ -162,8 +159,8 @@ public enum MetalGolden {
         }
         cases.append(Case(name: "rope_mrope_batch", out: mrX,
                           count: nBat * hd * nH) { f in
-            f.ropeMBatch(x: mrX, pos3: mrP, headDim: hd, nHead: nH, nRot: 64,
-                         base: 1e6, N: nBat)
+            f.row(.ropeMropeBatch, [mrX, mrP], [hd, nH, 64, bits(1e6), nBat],
+                  grid: nBat * nH * 32)
         })
         let vN = 4
         let vX = ctx.makeF32(fill(vN * hd * nH, seed: 25))
@@ -171,15 +168,14 @@ public enum MetalGolden {
         let vSin = ctx.makeF32(fill(vN * hd, seed: 27))
         cases.append(Case(name: "vit_rope", out: vX,
                           count: vN * hd * nH) { f in
-            f.visionRope(x: vX, cos: vCos, sin: vSin, rowStride: hd * nH,
-                         off: 0, headDim: hd, nHead: nH, N: vN)
+            f.row(.vitRope, [vX, vCos, vSin], [hd * nH, 0, hd, nH, vN],
+                  grid: vN * nH * (hd / 2))
         })
         let gvX = ctx.makeF32(fill(vN * hd * nH, seed: 28))
         cases.append(Case(name: "gemma_vit_rope", out: gvX,
                           count: vN * hd * nH) { f in
-            f.gemmaVisionRope(x: gvX, cos: vCos, sin: vSin,
-                              rowStride: hd * nH, headDim: hd, nHead: nH,
-                              N: vN)
+            f.row(.gemmaVitRope, [gvX, vCos, vSin], [hd * nH, 0, hd, nH, vN],
+                  grid: vN * nH * (hd / 2))
         })
 
         for ty in [GGUFType.q2_0, .q2_64, .q4_0, .q8_0, .bf16, .f32]
@@ -218,8 +214,12 @@ public enum MetalGolden {
                 let o = ctx.makeF32(rows * K)
                 let nm = "hadamard_\(block)" + (inverse ? "_inv" : "")
                 cases.append(Case(name: nm, out: o, count: rows * K) { f in
-                    f.hadamard(x: x, out: o, signs: signs, K: K, rows: rows,
-                               block: block, inverse: inverse)
+                    listed(f) { s in
+                        Emit.hadamard(&s.g, &s.w, x: s.w.whole(x),
+                                      out: s.w.whole(o), signs: signs, K: K,
+                                      rows: .k(rows), block: block,
+                                      inverse: inverse)
+                    }
                 })
             }
         }
@@ -238,9 +238,13 @@ public enum MetalGolden {
                 let h = ctx.makeF32(rows * n)
                 let nm = (add ? "add_" : "") + "rmsnorm_had_512"
                 cases.append(Case(name: nm, out: h, count: rows * n) { f in
-                    f.rmsnormHadamard(x: x, r: add ? r : nil, weightOff: off(w),
-                                      y: y, rot: h, signs: signs, n: n,
-                                      rows: rows, eps: eps)
+                    listed(f) { s in
+                        Emit.rmsnormHadamard(
+                            &s.g, &s.w, x: s.w.whole(x),
+                            r: add ? s.w.whole(r) : nil, norm: w,
+                            y: s.w.whole(y), rot: s.w.whole(h), signs: signs,
+                            n: n, rows: .k(rows), eps: eps)
+                    }
                 })
             }
         }
@@ -250,7 +254,10 @@ public enum MetalGolden {
         let gx = ctx.makeF32(fill(3 * gw, seed: 72))
         let go = ctx.makeF32(3 * gw)
         cases.append(Case(name: "hadamard_group", out: go, count: 3 * gw) { f in
-            f.hadamardGroup(x: gx, out: go, rows: 3, grp)
+            listed(f) { s in
+                Emit.hadamardGroup(&s.g, x: s.w.whole(gx),
+                                   out: s.w.whole(go), rows: .k(3), grp)
+            }
         })
 
         for hd in [256, 512] {
@@ -307,8 +314,9 @@ public enum MetalGolden {
         let vOut = ctx.makeF32(aN * vE)
         cases.append(Case(name: "vit_attn", out: vOut,
                           count: aN * vE) { f in
-            f.visionAttn(qkv: vQkv, out: vOut, n: aN, embd: vE, hd: vHd,
-                         nHead: vHeads, scale: 0.125)
+            f.row(.vitAttn, [vQkv, vOut], [aN, vE, vHd, vHeads, bits(0.125)],
+                  grid: (aN + 15) / 16, high: vHeads,
+                  tgmem: (2 * 32 + 16) * vHd * 4)
         })
         // Gate on the tensors, not on try?: Gemma4AudioConfig force-unwraps its
         // metadata and fatals on a file without an audio tower.
@@ -323,11 +331,10 @@ public enum MetalGolden {
             let aout = ctx.makeF32(an * ae)
             cases.append(Case(name: "gemma_audio_attn", out: aout,
                               count: an * ae) { f in
-                f.gemmaAudioAttn(q: aq, k: ak, v: av, relk: arel, out: aout,
-                                 rows: an, width: ae, heads: ac.heads,
-                                 hd: ac.headDim, chunk: ac.chunk,
-                                 context: ac.context, past: ac.pastHorizon,
-                                 cap: ac.logitCap)
+                f.row(.gemmaAudioAttn, [aq, ak, av, arel, aout],
+                      [an, ae, ac.heads, ac.headDim, ac.chunk, ac.context,
+                       ac.pastHorizon, bits(ac.logitCap)],
+                      grid: an * ac.heads)
             })
         }
 
