@@ -155,6 +155,48 @@ import Testing
                 == "minus forty-two dollars and ten cents")
     }
 
+    @Test func aNumeralThatIsNotAnASCIIDigitStaysAsWritten() {
+        let kept = [
+            "\u{0663} \u{0643}\u{062A}\u{0628}", "\u{0661}\u{0662}\u{0663}",
+            "\u{096B} \u{0906}\u{092E}", "\u{FF11}\u{FF12}", "5\u{00B2}",
+            "5\u{00B2} + 3\u{00B3}", "\u{00BD} cup", "1\u{00BD}",
+            "\u{2460} first", "x\u{00B2} + 1\u{00BD}",
+        ]
+        for text in kept {
+            #expect(SpokenNumbers.expand(text) == text)
+        }
+        #expect(SpokenNumbers.expand("7 \u{0663}") == "seven \u{0663}")
+    }
+
+    @Test func aRoundThousandIsAQuantityAndARoundCenturyIsAYear() {
+        #expect(SpokenNumbers.say("2000") == "two thousand")
+        #expect(SpokenNumbers.expand("2000 tokens") == "two thousand tokens")
+        #expect(SpokenNumbers.say("1900") == "nineteen hundred")
+        #expect(SpokenNumbers.say("2010") == "twenty ten")
+    }
+
+    @Test func aVersionStringIsLeftAlone() {
+        let kept = [
+            "version 1.2.3", "192.168.1.1", "iOS 18.2.1 is out", "v18.2",
+            "10.0.0.1", "build 1,2,3", "v1.2 and Qwen3.5",
+        ]
+        for text in kept {
+            #expect(SpokenNumbers.expand(text) == text)
+        }
+        #expect(SpokenNumbers.say("1.234.567")
+                == "one million two hundred thirty-four thousand "
+                + "five hundred sixty-seven")
+        #expect(SpokenNumbers.expand("pay $1.2.3 now") == "pay $1.2.3 now")
+    }
+
+    @Test func aFractionUnderOneIsNeverAGroup() {
+        #expect(SpokenNumbers.say("0.125") == "zero point one two five")
+        #expect(SpokenNumbers.say("0.001") == "zero point zero zero one")
+        #expect(SpokenNumbers.say("0,125") == "zero point one two five")
+        #expect(SpokenNumbers.say("1.234")
+                == "one thousand two hundred thirty-four")
+    }
+
     @Test func aVeryLargeNumberStillReads() {
         #expect(SpokenNumbers.say("12345678") == "twelve million three "
                 + "hundred forty-five thousand six hundred seventy-eight")

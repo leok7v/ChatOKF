@@ -72,6 +72,56 @@ final class MathTypesetTests: XCTestCase {
         XCTAssertThrowsError(try Parser.parse(fractions))
     }
 
+    func testAHugeLengthOrSizeIsBoundedOrRefused() {
+        let nines = String(repeating: "9", count: 400)
+        let deep = String(repeating: "\\frac{a}{", count: 200) + "x"
+            + String(repeating: "}", count: 200)
+        let sources = ["a\\kern{99999999999999999999pt}b",
+                       "\\rule{1e30pt}{1pt}",
+                       "\\rule{99999999999pt}{99999999999pt}",
+                       "a\\hspace{\(nines)em}b", "a\\\\[\(nines)pt]b", deep]
+        let sizes: [CGFloat] = [22, 1e30, .infinity, .nan, -4]
+        for tex in sources {
+            for size in sizes {
+                let layout = TeX.layout(tex, size: size)
+                let extent = max(layout?.width ?? 0, layout?.height ?? 0)
+                XCTAssertFalse(extent > KaTeX.maxExtent,
+                               "\(tex.prefix(24)) at \(size): \(extent)")
+                _ = layout?.cgImage(scale: 3, padding: 4)
+            }
+        }
+        for side in [CGFloat(2e20), .infinity, .nan, -1, 20000] {
+            let pixels = MathLayout.rasterSize(CGSize(width: side,
+                                                      height: 10))
+            XCTAssertEqual(pixels.width, 0, "\(side)")
+        }
+        XCTAssertEqual(MathLayout.rasterSize(
+            CGSize(width: 99.2, height: 10)).width, 100)
+        XCTAssertNil(TeX.layout("x", size: 1e30))
+        XCTAssertNotNil(TeX.layout("a\\kern{12pt}b\\rule{1em}{0.5pt}",
+                                   size: 22))
+    }
+
+    func testAHugeImageSideIsClamped() throws {
+        let nines = String(repeating: "9", count: 30)
+        let url = try XCTUnwrap(URL(string: "https://e.com/p.png"))
+        for md in ["![p](https://e.com/p.png){width=\(nines) height=\(nines)}",
+                   "<img src=\"https://e.com/p.png\" width=\"\(nines)\">"] {
+            let doc = Markdown.parse(md)
+            var side: CGFloat = -1
+            if case .image(_, _, let w, _)? = doc.items.first?.block {
+                side = w ?? -1
+            }
+            XCTAssertEqual(side, Markdown.maxImageSide, md)
+            if side <= Markdown.maxImageSide {
+                let png = Data([0x89, 0x50, 0x4E, 0x47])
+                XCTAssertTrue(Markdown.html(doc, title: "t",
+                                            images: [url: png])
+                                  .contains("width:16384px"), md)
+            }
+        }
+    }
+
     func testThirtyNestedBracesStillParse() {
         let nested = String(repeating: "{", count: 30) + "x"
             + String(repeating: "}", count: 30)
@@ -83,16 +133,14 @@ final class MathTypesetTests: XCTestCase {
     // readable where an empty box is not.
     func testAnUnknownMacroStillReads() {
         XCTAssertNil(TeX.layout("\\notarealmacro{x}", size: 20))
-        let spelled = String(TeX.render("\\alpha + \\beta",
-                                        display: true).characters)
+        let spelled = String(TeX.render("\\alpha + \\beta").characters)
         XCTAssertEqual(spelled, "\u{03B1} + \u{03B2}")
     }
 
     // The control-word boundary. Without it a token map substitution fires
     // inside a longer command and the fallback text reads as gibberish.
     func testASubstitutionStopsAtTheWordBoundary() {
-        let spelled = String(TeX.render("\\newcommand", display: false)
-                                .characters)
+        let spelled = String(TeX.render("\\newcommand").characters)
         XCTAssertFalse(spelled.contains("\u{2260}"),
                        "\\ne matched inside \\newcommand: \(spelled)")
     }
@@ -136,7 +184,7 @@ final class MathTypesetTests: XCTestCase {
         for source in [#"\left(\sum_i a_i\right)"#,
                        #"\LEFT(\sum_i a_i\RIGHT)"#,
                        #"\Left(\sum_i a_i\Right)"#] {
-            let out = String(TeX.render(source, display: true).characters)
+            let out = String(TeX.render(source).characters)
             XCTAssertFalse(out.lowercased().contains("right"), out)
             XCTAssertFalse(out.lowercased().contains("left"), out)
             XCTAssertTrue(out.contains("\u{2211}"), out)
@@ -145,8 +193,7 @@ final class MathTypesetTests: XCTestCase {
 
     // Case folding is ONLY for the no-ops.
     func testAMiscasedRealCommandIsNotFolded() {
-        let out = String(TeX.render(#"\ALPHA + \beta"#, display: true)
-                            .characters)
+        let out = String(TeX.render(#"\ALPHA + \beta"#).characters)
         XCTAssertFalse(out.contains("\u{03B1}"), out)
         XCTAssertFalse(out.contains("\\"), out)
         XCTAssertTrue(out.contains("\u{03B2}"), out)

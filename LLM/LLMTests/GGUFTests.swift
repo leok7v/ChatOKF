@@ -312,18 +312,32 @@ final class GGUFTests: XCTestCase {
         }
     }
 
+    func testAFileWithNoSamplingCardThrowsWithTheNameOfTheFile() throws {
+        let path = try keyed([("general.architecture", .string("qwen35"))])
+        let g = try GGUF(path: path)
+        let file = URL(fileURLWithPath: path).lastPathComponent
+        XCTAssertThrowsError(try SamplingPresets.require(gguf: g,
+                                                         path: path)) {
+            error in
+            XCTAssertTrue("\(error)".contains(file), "\(error)")
+        }
+    }
+
     func testAFileGoesToItsFamilyByItsArchitecture() throws {
-        for arch in ["gemma4", "inkling2_loop", "qwen35", "qwen4exp"] {
+        let kinds: [String: ModelKind] = [
+            "gemma4": .gemma, "inkling2_loop": .inkling, "qwen35": .qwen,
+            "qwen3": .qwen, "qwen4exp": .qwen4]
+        for (arch, kind) in kinds {
             let path = try qwenFile(arch, interval: 4)
             XCTAssertEqual(Family.architecture(path), arch)
+            XCTAssertEqual(try Family.kind(path), kind)
         }
         XCTAssertEqual(Family.architecture("/nonexistent/nowhere.gguf"), "")
-        XCTAssertEqual(Family.loads.keys.sorted(),
-                       [Gemma4Model.architecture, InklingModel.architecture,
-                        Qwen4Chat.architecture])
-        XCTAssertEqual(Gemma4Model.architecture, "gemma4")
-        XCTAssertEqual(InklingModel.architecture, "inkling2_loop")
-        XCTAssertEqual(Qwen4Chat.architecture, "qwen4exp")
+        XCTAssertEqual(Set(Family.loads.keys), Set(kinds.keys))
+        XCTAssertThrowsError(try Family.kind(qwenFile("mamba", interval: 4))) {
+            error in
+            XCTAssertTrue("\(error)".contains("mamba"), "\(error)")
+        }
     }
 
     func testATiedEmbeddingIsReadByEveryToken() throws {

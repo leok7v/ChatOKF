@@ -107,6 +107,83 @@ final class StateBytesTests: XCTestCase {
         }
     }
 
+    static let ring = 7, bands = 2, each = 3
+
+    private func places(_ rows: Range<Int>) -> [Int] {
+        let t = StateBytesTests.self
+        return (0 ..< t.bands).flatMap { band in
+            rows.flatMap { row in
+                (0 ..< t.each).map { k in
+                    (band * t.ring + row % t.ring) * t.each + k
+                }
+            }
+        }
+    }
+
+    func testALiveRowOfARingIsWrittenInItsOrderAndReadBackToItsPlace()
+        throws {
+        let t = StateBytesTests.self
+        let size = t.ring * t.bands * t.each
+        let held = (0 ..< size).map { i in UInt8(100 + i) }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("live-rows-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for rows in [0 ..< 0, 0 ..< 5, 11 ..< 16, 9 ..< 14, 10 ..< 17] {
+            let parts = LiveRows.bytes(rows, ring: t.ring, bands: t.bands,
+                                       each: t.each)
+            let at = places(rows)
+            var want = Data()
+            StateBytes.putHeader(&want)
+            for v in [77, 5, rows.upperBound, at.count] {
+                StateBytes.putInt(&want, v)
+            }
+            want.append(contentsOf: at.map { i in held[i] })
+            try LiveRows.save("rows", in: dir, tag: 77,
+                              [5, rows.upperBound]) { file in
+                try held.withUnsafeBytes { raw in
+                    try file.write(contentsOf: LiveRows.block(
+                        raw.baseAddress!, parts))
+                }
+            }
+            let names = try FileManager.default.contentsOfDirectory(
+                atPath: dir.path)
+            XCTAssertEqual(names, ["rows"], "a part file was left")
+            let got = try Data(contentsOf: dir.appendingPathComponent("rows"))
+            XCTAssertEqual(got, want, "the bytes of the rows \(rows)")
+            var back = [UInt8](repeating: 0, count: size)
+            let read = StateBytes.read(got) { r in
+                LiveRows.matches(&r, tag: 77, [5]) && r.int()
+                    == rows.upperBound && back.withUnsafeMutableBytes { raw in
+                        LiveRows.fill(raw.baseAddress!, parts, from: &r)
+                    }
+            }
+            XCTAssertEqual(read, true)
+            let live = Set(at)
+            XCTAssertEqual(back, held.indices.map { i in
+                live.contains(i) ? held[i] : 0
+            }, "the places of the rows \(rows)")
+        }
+    }
+
+    func testABlockOfAnotherSizeFillsNothing() {
+        let held = [UInt8](repeating: 9, count: 8)
+        let part = [(at: 0, count: 8)]
+        let data = held.withUnsafeBytes { raw in
+            LiveRows.block(raw.baseAddress!, part)
+        }
+        var back = [UInt8](repeating: 0, count: 12)
+        let read = StateBytes.read(data, named: false) { r in
+            back.withUnsafeMutableBytes { raw in
+                LiveRows.fill(raw.baseAddress!, [(at: 0, count: 12)],
+                              from: &r)
+            }
+        }
+        XCTAssertEqual(read, false)
+        XCTAssertEqual(back, [UInt8](repeating: 0, count: 12))
+    }
+
     func testACountThatTheFileCannotHoldIsCut() {
         for count in [-1, 1 << 40] {
             var out = Data()

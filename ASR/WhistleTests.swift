@@ -58,6 +58,39 @@ import TTS
         #expect(up == [0, 0.5, 1, 1])
     }
 
+    @Test func aWavWithARateOfZeroGivesNoSamples() {
+        let data = WhistleTests.wav([0, 16384, -16384, 8192], rate: 0,
+                                    channels: 1)
+        #expect(Transcriber.samples(wav: data).isEmpty)
+        #expect(Transcriber.resampled([0, 1], rate: 0).isEmpty)
+        #expect(Transcriber.resampled([], rate: 0).isEmpty)
+        #expect(Transcriber.resampled([0, 1], rate: -8000).isEmpty)
+    }
+
+    @Test func aRecordWithSizesThatOverflowIsRefused() throws {
+        var bytes = [UInt8](repeating: 0, count: recordAt(Slot.count) + 64)
+        let head: [(at: Int, value: Int)] = [
+            (0, Layout.tag), (4, Slot.count), (8, Layout.books),
+            (20, Model.vocab), (28, Model.dim),
+        ]
+        for field in head {
+            bytes.replaceSubrange(field.at ..< field.at + 4,
+                                  with: WhistleTests.le(field.value, 4))
+        }
+        let record = recordAt(0)
+        bytes[record] = UInt8(Layout.fp32)
+        bytes[record + 1] = 4
+        for d in 0 ..< 4 {
+            bytes.replaceSubrange(record + 4 + d * 4 ..< record + 8 + d * 4,
+                                  with: [255, 255, 255, 255])
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".cact")
+        try Data(bytes).write(to: url)
+        #expect(Transcriber(pack: url.path) == nil)
+        try FileManager.default.removeItem(at: url)
+    }
+
     @Test(.enabled(if: WhistleTests.pack != nil))
     func aBeamOrADepthOutOfRangeIsRefused() throws {
         let path = try #require(WhistleTests.pack)

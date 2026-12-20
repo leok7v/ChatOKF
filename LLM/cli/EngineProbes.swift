@@ -162,7 +162,7 @@ func faster(_ a: [ProfileRow], _ b: [ProfileRow]) -> [ProfileRow] {
     let lane = try loadBonsai(path).backend
     let width = args.int("--count") ?? 1
     var best: [ProfileRow] = []
-    if let engine = lane.engine as? any Profiled {
+    if let engine = lane.engine as? any Looked {
         lane.useSpeculation(false)
         await lane.reset()
         var next = try await lane.extend(benchIds(lane.encode))
@@ -172,7 +172,9 @@ func faster(_ a: [ProfileRow], _ b: [ProfileRow]) -> [ProfileRow] {
         let plainMs = Date().timeIntervalSince(t0) * 1000 / 32
         let ids = width == 1 ? [next]
             : (0 ..< width).map { k in Int32(1000 + (k * 37) % 9000) }
-        for _ in 0 ..< 3 { best = faster(best, engine.profiled(ids)) }
+        for _ in 0 ..< 3 {
+            best = faster(best, engine.look(.profile(ids))?.rows ?? [])
+        }
         if !best.isEmpty { print(profileTable(best, plainMs: plainMs)) }
     }
     if best.isEmpty { err("this engine has no profile of \(width) tokens\n") }

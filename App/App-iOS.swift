@@ -42,11 +42,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             ContentView(model: model)
                 .onChange(of: scenePhase) { _, phase in
                     BackgroundGate.shared.setBackgrounded(phase != .active)
-                    model.sceneActive(phase == .active)
+                    model.sceneChanged(ChatOKFApp.scene(phase))
                     if phase == .background { commitInBackground() }
                     if phase != .active, model.fetching { holdForHandover() }
                 }
         }
+    }
+
+    static func scene(_ phase: ScenePhase) -> ChatModel.Scene {
+        var out = ChatModel.Scene.inactive
+        if phase == .active {
+            out = .active
+        } else if phase == .background {
+            out = .background
+        }
+        return out
     }
 
     static let handoverSeconds = 12.0

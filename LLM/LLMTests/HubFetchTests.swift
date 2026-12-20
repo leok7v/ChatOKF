@@ -607,6 +607,52 @@ struct HubFetchTests {
         drop(part)
     }
 
+    @Test func aFileThatFailsItsDigestIsPulledTwiceAtMost() async throws {
+        let (blob, good) = fixture(2, 256 << 10)
+        let e = HubFetch.Entry(path: good.path, size: good.size,
+                               oid: String(repeating: "0", count: 64),
+                               lfs: true)
+        let part = scratch()
+        RangeServer.store.reset(blob)
+        let p = pump()
+        await #expect(throws: HubError.self) {
+            try await HubFetch.pull("leok7v/fixture", "abc123", e,
+                                    part.deletingPathExtension(), p, false,
+                                    .bridge, { _ in })
+        }
+        #expect(RangeServer.store.sent == 2 * e.size,
+                "a file with bad bytes was pulled more than two times")
+        p.done()
+        drop(part)
+    }
+
+    @Test func aListedFileThatTheTreeLacksIsAnError() throws {
+        let one = HubFetch.Entry(path: "a.gguf", size: 1, oid: "", lfs: true)
+        #expect(throws: HubError.self) {
+            try HubFetch.wanted([one], files: ["a.gguf", "tower.gguf"],
+                                prefix: "")
+        }
+        #expect(try HubFetch.wanted([one], files: ["a.gguf"], prefix: "")
+            .count == 1)
+        #expect(try HubFetch.wanted([one], files: nil, prefix: "").count == 1)
+        #expect(throws: HubError.self) {
+            try HubFetch.wanted([one], files: nil, prefix: "towers")
+        }
+    }
+
+    @Test func aParkedDownloadQueuesNoMoreThanTheRoomHolds() {
+        let span = HubFetch.span
+        let margin = HubFetch.pieceMargin
+        #expect(HubFetch.affordable(room: 10 * span + margin, pending: 0)
+                == 10)
+        #expect(HubFetch.affordable(room: 10 * span + margin,
+                                    pending: 4 * span) == 6)
+        #expect(HubFetch.affordable(room: margin + span - 1, pending: 0) == 0)
+        #expect(HubFetch.affordable(room: 0, pending: 3 * span) == 0)
+        #expect(HubFetch.affordable(room: 3 * span + margin,
+                                    pending: -span) == 3)
+    }
+
     @Test func aDownloadLargerThanTheVolumeIsRefusedBeforeItStarts() throws {
         let part = scratch()
         let root = part.deletingLastPathComponent()

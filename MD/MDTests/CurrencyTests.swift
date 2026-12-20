@@ -64,6 +64,43 @@ final class CurrencyTests: XCTestCase {
         XCTAssertEqual(maths("see $$x^2$$ here"), ["x^2"])
     }
 
+    func testDollarsInsideACodeTagStayCode() {
+        let cases: [(String, String, [String])] = [
+            ("Set <code>$PATH</code> and <code>$HOME</code> ok",
+             "Set $PATH and $HOME ok", ["$PATH", "$HOME"]),
+            ("Use <code>$HOME$</code> now", "Use $HOME$ now", ["$HOME$"]),
+            ("Press <kbd>$</kbd> then <kbd>$</kbd>", "Press $ then $",
+             ["$", "$"]),
+        ]
+        for (md, shown, codes) in cases {
+            let a = Markdown.inline(md)
+            XCTAssertEqual(String(a.characters), shown)
+            let got = a.runs.filter { run in
+                run.inlinePresentationIntent?.contains(.code) == true
+            }.map { run in String(a[run.range].characters) }
+            XCTAssertEqual(got, codes, md)
+        }
+    }
+
+    func testAPriceLegendIsNotADisplay() {
+        let legends = [
+            "$ - cheap\n$$ - moderate\n$$$ - expensive",
+            "$ - cheap\n\n$$ - moderate\n\n$$$ - expensive",
+            "- $ - cheap\n- $$ - moderate\n- $$$ - expensive",
+        ]
+        for md in legends {
+            let plain = Markdown.plainText(Markdown.parse(md))
+            XCTAssertTrue(plain.contains("$$ - moderate"), plain)
+            XCTAssertTrue(plain.contains("$$$ - expensive"), plain)
+        }
+        let open = Markdown.parse("Prices:\n\n$$ and up\n\nMore text.\n\n# H")
+        XCTAssertEqual(open.items.count, 4)
+        XCTAssertEqual(Markdown.parse("$$ E = mc^2").items.first?.block,
+                       .math("E = mc^2"))
+        XCTAssertEqual(Markdown.parse("$$\nspeed = x\n$$").items.first?.block,
+                       .math("speed = x"))
+    }
+
     func testAnUnclosedDollarStaysText() {
         let s = "it costs $5"
         XCTAssertEqual(maths(s), [])

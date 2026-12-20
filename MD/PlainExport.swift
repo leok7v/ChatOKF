@@ -61,13 +61,10 @@ enum PlainExport {
         for item in items {
             var mark = item.marker
             if let c = item.checked { mark = c ? "[x]" : "[ ]" }
-            let inner = render(item.blocks)
-            let lines = inner.split(separator: "\n",
-                                    omittingEmptySubsequences: false)
-                .map(String.init)
+            let lines = itemLines(item.blocks)
             if let first = lines.first {
                 out += "\(mark) \(first)\n"
-                for rest in lines.dropFirst() where !rest.isEmpty {
+                for rest in lines.dropFirst() {
                     out += "  \(rest)\n"
                 }
             }
@@ -75,18 +72,50 @@ enum PlainExport {
         return out
     }
 
+    private static func itemLines(_ blocks: [Markdown.Block]) -> [String] {
+        var lines: [String] = []
+        for block in blocks {
+            var own = renderBlock(block)
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map(String.init)
+            if own.last?.isEmpty == true { own.removeLast() }
+            if case .code = block {
+                lines += own
+            } else {
+                lines += own.filter { line in !line.isEmpty }
+            }
+        }
+        return lines
+    }
+
+    private static func target(_ link: URL?, after label: String) -> String {
+        var result = ""
+        if let link, link.absoluteString != label {
+            result = " (" + link.absoluteString + ")"
+        }
+        return result
+    }
+
     // Plain text has no baseline to offset, so a script run spends the
     // Unicode the TeX renderer already keeps tables of.
     private static func plain(_ a: AttributedString) -> String {
         var out = ""
+        var link: URL? = nil
+        var label = ""
         for run in a.runs {
-            let segment = String(a[run.range].characters)
-            if let level = run[ScriptAttribute.self] {
-                out += TeX.unicodeScript(segment, superscript: level > 0)
-            } else {
-                out += segment
+            if run.link != link {
+                out += target(link, after: label)
+                link = run.link
+                label = ""
             }
+            var segment = String(a[run.range].characters)
+            if let level = run[ScriptAttribute.self] {
+                segment = TeX.unicodeScript(segment, superscript: level > 0)
+            }
+            out += segment
+            label += segment
         }
+        out += target(link, after: label)
         return out.replacingOccurrences(
             of: "[ \t]*" + Markdown.lineBreak + "[ \t]*", with: "  \n",
             options: .regularExpression)

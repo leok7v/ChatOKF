@@ -37,6 +37,7 @@ extension ChatModel {
                         flashNote(shown: Words.say("Switching to %@",
                                                    Models.display(kin)))
                         switchModel(kin)
+                        if modelName != kin { resumeAfterLoad = nil }
                     } else {
                         show(restored, as: id)
                         resumeShown(id, plan, leaving)
@@ -118,15 +119,14 @@ extension ChatModel {
     }
 
     private func resumeParked(_ id: UUID, _ shown: Int) async {
-        let resumed = session.hasParked(id)
-            ? await session.resumeParked(
-                id, sessionConfig(), onEvent: { [weak self] e in
-                    self?.recordTrace(e)
-                })
-            : false
+        let resumed = await session.resumeParked(
+            id, messages, sessionConfig(), onEvent: { [weak self] e in
+                self?.recordTrace(e)
+            })
+        if resumed == .torn { session.dropParked(id) }
         if shown != transcriptSerial || Task.isCancelled {
             Diag.shared.report(.load, "[park] resumed a chat no longer shown")
-        } else if resumed {
+        } else if resumed == .live {
             generatedTitle = ChatModel.storedTitle(id)
             readOnly = false
             statsLabel = savedLabel
@@ -136,7 +136,6 @@ extension ChatModel {
     }
 
     private func replayInstead(_ id: UUID, _ shown: Int) async {
-        session.dropParked(id)
         let plan = await session.resumePlan(id, messages)
         if shown != transcriptSerial {
             Diag.shared.report(.load, "[park] left before the replay")
@@ -148,7 +147,8 @@ extension ChatModel {
     }
 
     private static func storedTitle(_ id: UUID) -> String? {
-        ConversationStore.shared.list.first { convo in convo.id == id }?.title
+        ConversationStore.shared.list.first { convo in convo.id == id }?
+            .generatedTitle
     }
 
     static var resumingNotice: String {
@@ -158,7 +158,8 @@ extension ChatModel {
     private func replay(_ id: UUID, _ turns: [PlannedTurn]) async {
         replaying = true
         prefilling = true
-        let ok = await session.replay(turns, budget: imageBudget.tokens,
+        let ok = await session.replay(turns, of: id,
+                                      budget: imageBudget.tokens,
                                       sessionConfig()) { [weak self] e in
             self?.recordTrace(e)
         }
@@ -187,43 +188,46 @@ extension ChatModel {
         }
     }
 
-    func deleteConversation(_ id: UUID) {
+    func edit(chats edit: TrashEdit<UUID>) {
+        switch edit {
+        case .trash(let id): deleteConversation(id)
+        case .restore(let id): restoreConversation(id)
+        case .deleteForever(let id): deleteForever(id)
+        case .emptyTrash: emptyTrash()
+        }
+    }
+
+    private func deleteConversation(_ id: UUID) {
         closeIfShowing(id)
         Task { @MainActor in
             await ConversationStore.shared.trash(id)
-            session.dropParked(id)
-            await session.memories.trash(ConversationNote.id(id))
+            await session.trashed(id)
             await sweepAttachments()
         }
     }
 
-    func restoreConversation(_ id: UUID) {
+    private func restoreConversation(_ id: UUID) {
         Task { @MainActor in
             await ConversationStore.shared.restore(id)
-            await session.memories.restore(ConversationNote.id(id))
-            session.refreshStorage()
+            await session.restored(id)
         }
     }
 
-    func deleteForever(_ id: UUID) {
+    private func deleteForever(_ id: UUID) {
         closeIfShowing(id)
         Task { @MainActor in
             await ConversationStore.shared.deleteForever(id)
-            session.dropParked(id)
-            await session.memories.deleteForever(ConversationNote.id(id))
+            await session.deleted(id)
             await sweepAttachments()
         }
     }
 
-    func emptyTrash() {
+    private func emptyTrash() {
         let gone = ConversationStore.shared.trashed.map { convo in convo.id }
         for id in gone { closeIfShowing(id) }
         Task { @MainActor in
             await ConversationStore.shared.emptyTrash()
-            for id in gone {
-                session.dropParked(id)
-                await session.memories.deleteForever(ConversationNote.id(id))
-            }
+            for id in gone { await session.deleted(id) }
             await sweepAttachments()
         }
     }
@@ -236,20 +240,21 @@ extension ChatModel {
             generatedTitle = nil
             messages = []
             traceEvents = []
+            session.dropNote()
             newChat()
         }
     }
 
-    func clearAllConversations() {
-        let gone = ConversationStore.shared.list.map { convo in convo.id }
-        currentConversationId = nil
-        if readOnly { newChat() }
+    func clearAllConversations(in store: ConversationStore = .shared) {
+        commitCurrent()
+        let shown = currentConversationId
+        if let shown { closeIfShowing(shown) }
         Task { @MainActor in
-            await ConversationStore.shared.trashAll()
-            for id in gone {
-                session.dropParked(id)
-                await session.memories.trash(ConversationNote.id(id))
-            }
+            await store.settled()
+            let listed = store.list.map { convo in convo.id }
+            let gone = Set(listed).union(shown.map { id in [id] } ?? [])
+            await store.trashAll()
+            for id in gone { await session.trashed(id) }
             await sweepAttachments()
         }
     }
@@ -257,7 +262,7 @@ extension ChatModel {
     func sweepAttachments() async {
         await session.sweepAttachments(
             liveMessages: messages,
-            liveDocURLs: attachedDocs.compactMap { d in d.url })
+            liveDocURLs: draft.docs.compactMap { d in d.url })
         session.refreshStorage()
     }
 

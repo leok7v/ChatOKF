@@ -59,8 +59,8 @@ func traceWrite(_ obj: [String: Any]) {
 
 @MainActor
 func reportHints(_ s: ChatSession) async {
-    let title = await s.makeTitle()
-    let hint = await s.makeFollowup()
+    let title = await s.ask(.title)
+    let hint = await s.ask(.followup)
     err("[hint] title    = \(title.debugDescription)\n")
     err("[hint] followup = \(hint.debugDescription)\n")
 }
@@ -91,6 +91,8 @@ func cliToolRound(_ event: ToolRoundEvent) -> String {
     if let result = event.result {
         out = "[tool \(event.round)] \(named) -> "
             + "\(result.count) chars\n"
+    } else if let progress = event.progress {
+        out = "[tool \(event.round)] \(named): \(progress.text)\n"
     }
     return out
 }
@@ -237,6 +239,7 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     if rawArgs.contains("--probe") || rawArgs.contains("--ids") {
         try await runProbe(loaded)
     }
+    if args.flag("--gate-turns") { try await runGateTurns(loaded) }
     if let file = args.value("--judge") { try await runJudge(loaded, file) }
     try await runChat(loaded)
 }
@@ -393,22 +396,20 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     exit(0)
 }
 
-@MainActor func makeSession(_ loaded: LoadedChat) async -> ChatSession {
-    let session = ChatSession(
-        backend: loaded.backend, template: loaded.template,
-        system: systemPrompt, vocabSize: loaded.vocabCount,
-        presets: greedyDecode ? SamplingPresets.greedy : loaded.presets,
-        enableThinking: enableThinking, reasoningEffort: reasoningEffort,
-        maxTokens: maxTokens,
-        maxReasoning: maxReasoning, softReasoningCap: softReasoning,
-        overthink: overthink, seed: seedVal, runner: toolRunner,
-        context: contextVal)
-    await session.setSuppressReasoning(suppressReasoning)
-    return session
+@MainActor func makeSession(_ loaded: LoadedChat) -> ChatSession {
+    opened(loaded.backend, loaded.template, vocab: loaded.vocabCount,
+           ChatSetup(
+               system: systemPrompt,
+               presets: greedyDecode ? .greedy : loaded.presets,
+               thinking: enableThinking, suppressed: suppressReasoning,
+               effort: reasoningEffort, maxTokens: maxTokens,
+               maxReasoning: maxReasoning, softReasoning: softReasoning,
+               overthink: overthink, seed: seedVal, runner: toolRunner,
+               context: contextVal))
 }
 
 @MainActor func runChat(_ loaded: LoadedChat) async throws {
-    let session = await makeSession(loaded)
+    let session = makeSession(loaded)
     let live = scratchFolder("chatokf-live")
     if (try? await session.attach(live: live)) == nil {
         err("[state] this backend keeps no state on disk\n")
@@ -443,8 +444,8 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     }
     var ok = true
     if rawArgs.contains("--title") {
-        let t1 = await session.makeTitle()
-        let t2 = await session.makeTitle()
+        let t1 = await session.ask(.title)
+        let t2 = await session.ask(.title)
         err("[title] \"\(t1)\"\n")
         ok = t1 == t2 && !t1.isEmpty
         err(ok ? "[title] PASS: identical across regeneration "
@@ -453,10 +454,6 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     }
     if rawArgs.contains("--hint") { await reportHints(session) }
     exit(ok ? 0 : 1)
-}
-
-func dated(_ text: String, _ index: Int) -> String {
-    (index == 0 ? Flags.todayLine() + "\n\n" : "") + text
 }
 
 struct TurnRecord {
@@ -475,8 +472,10 @@ struct TurnRecord {
     let first = SeedRow()
     if letters != nil {
         await session.setLogitTap { logits in first.keep(logits) }
-        await session.setTrace { event in
-            if event.kind == .prefill { first.seal() }
+        await session.apply { s in
+            s.trace = { event in
+                if event.kind == .prefill { first.seal() }
+            }
         }
     }
     let quickAt = quickAfterVal
@@ -511,16 +510,12 @@ struct TurnRecord {
             onReasoning: onReasoning,
             onToolRound: { event in err(cliToolRound(event)) })
     } else {
-        record.asked = MemoryDrill.Asked(text: user)
-        if let drill = memoryDrill {
-            record.asked = await drill.before(user,
-                                              pp: session.lastMetrics.pp)
-        }
-        let asked = dated(record.asked.text, index)
-        stream = session.reply(
-            asked, onReasoning: onReasoning,
+        let sent = await typed(
+            session, memoryDrill, user, index, onReasoning: onReasoning,
             onTool: { name in tools.add(name) },
             onToolRound: { event in err(cliToolRound(event)) })
+        record.asked = sent.asked
+        stream = sent.stream
     }
     if let stream {
         print("\nUSER: \(shown)\nASSISTANT: ", terminator: "")
@@ -532,7 +527,7 @@ struct TurnRecord {
         record.content = content
         print()
         let m = session.lastMetrics
-        ReadBudget.shared.setRate(m.pp)
+        if m.pp > 0 { await session.apply { s in s.readRate = m.pp } }
         let outcome = await session.turnOutcome
         err(String(format: "[ctx %d | think %d | gen %d | pp %.1f t/s | "
             + "tg %.1f t/s | %@ %@ %.0fs]\n", m.ctx, m.thinkTokens,
@@ -597,12 +592,11 @@ struct TurnRecord {
     return out
 }
 
-func reportHost(_ what: String, _ parts: [String: Double]?, per count: Int) {
-    if let parts, !parts.isEmpty {
-        err("[host] \(what): " + parts.sorted { a, b in a.key < b.key }
-            .map { name, ms in
-                String(format: "%@ %.2f ms", name, ms / Double(count))
-            }.joined(separator: ", ") + "\n")
+func reportHost(_ what: String, _ seen: EngineSeen?, per count: Int) {
+    if let rows = seen?.rows, !rows.isEmpty {
+        err("[host] \(what): " + rows.map { r in
+            String(format: "%@ %.2f ms", r.kernel, r.ms / Double(count))
+        }.joined(separator: ", ") + "\n")
     }
 }
 
@@ -620,17 +614,17 @@ func reportHost(_ what: String, _ parts: [String: Double]?, per count: Int) {
     var warm = try await backend.extend(ids)
     for _ in 0 ..< 8 { warm = try await backend.decode(warm) }
     await backend.reset()
-    let timed = backend.engine as? any Timed
-    _ = timed?.drainHost()
+    let timed = backend.engine as? any Looked
+    _ = timed?.look(.host)
     let p0 = Date()
     var next = try await backend.extend(ids)
     let ppSec = Date().timeIntervalSince(p0)
-    let reading = timed?.drainHost()
+    let reading = timed?.look(.host)
     let g0 = Date()
     for _ in 0 ..< gen { next = try await backend.decode(next) }
     let tgSec = Date().timeIntervalSince(g0)
     reportHost("the prompt", reading, per: 1)
-    reportHost("a token", timed?.drainHost(), per: gen)
+    reportHost("a token", timed?.look(.host), per: gen)
     print(String(format: "%@  pp%d %.1f t/s  |  tg%d %.1f t/s", label,
                  ids.count, Double(ids.count) / ppSec, gen,
                  Double(gen) / tgSec))

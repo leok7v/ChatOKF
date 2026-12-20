@@ -199,8 +199,8 @@ final class QwenMetalMTP {
     let pool: MetalKVPool
     private(set) var origin = 0
     private let own: [MTLBuffer]
-    private var wires: Wires
-    private var graphs: [MTPPart: Graph] = [:]
+    private(set) var wires: Wires
+    private(set) var graphs: [MTPPart: Graph] = [:]
     private let area: ArgArea
 
     init(_ model: QwenModel, _ w: QwenMTP, ctx: MetalContext, pageP: Int) {
@@ -314,6 +314,10 @@ final class QwenMetalMTP {
 
 struct QwenMTPSeedScratch {
     let cat, cur, normed, k1, v1: MTLBuffer
+
+    static func floats(_ c: QwenConfig) -> Int {
+        4 * c.nEmbd + 2 * c.headDim * c.nHeadKV
+    }
 
     init(ctx: MetalContext, cfg c: QwenConfig, N: Int) {
         cat = ctx.makeF32(N * 2 * c.nEmbd)

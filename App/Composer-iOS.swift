@@ -2,14 +2,6 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ComposerMenuStyle: ViewModifier {
-
-    func body(content: Content) -> some View {
-        content.menuStyle(.automatic)
-    }
-
-}
-
 struct AttachButton: View {
 
     let model: ChatModel
@@ -36,7 +28,7 @@ struct AttachButton: View {
                       allowedContentTypes: model.attachableTypes,
                       allowsMultipleSelection: true) { result in
             if case let .success(urls) = result {
-                model.handleDrop(urls, at: model.caret)
+                model.handleDrop(urls, at: model.draft.caret)
             }
         }
         .onChange(of: photos) { _, items in load(items) }
@@ -52,7 +44,7 @@ struct AttachButton: View {
     }
 
     private var glyph: some View {
-        Image(systemName: model.attachGlyph)
+        Image(systemName: model.draft.glyph)
             .frame(width: 22, height: 22)
     }
 
@@ -67,11 +59,13 @@ struct AttachButton: View {
                         if let movie = try? await item.loadTransferable(
                             type: PickedMovie.self) {
                             model.attachClip(movie.url, isVideo: true,
-                                             at: model.caret, file: movie.name)
+                                             at: model.draft.caret,
+                                             file: movie.name)
                         }
                     } else if let data = try? await item.loadTransferable(
                         type: Data.self) {
-                        model.attachImage(data, name: "image", at: model.caret)
+                        model.attachImage(data, name: "image",
+                                          at: model.draft.caret)
                     }
                 }
                 photos = []

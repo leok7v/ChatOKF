@@ -1,21 +1,25 @@
 import Foundation
 import Metal
 
-enum GemmaSlot {
-    static let x = 0, normed = 1, contrib = 2, q = 3, k = 4, v = 5
-    static let attnOut = 6, gateNull = 7, ffnGate = 8, ffnUp = 9
-    static let ple = 10, pleProj = 11, pleGate = 12, clamp = 13
-    static let blocks = 14, wide = 15, back = 15
-    static let count = 16
+enum GemmaSlot: Int, GraphSlot {
+    case x = 0, normed, contrib, q, k, v, attnOut, gateNull, ffnGate, ffnUp
+    case ple, pleProj, pleGate, clamp, blocks
     static let parts = 3
 }
+
+enum GemmaTrunkSlot: Int, GraphSlot { case wide = 15 }
+
+enum GemmaDraftSlot: Int, GraphSlot { case back = 15 }
 
 struct GemmaRegime {
     let one: Bool
     let blocked: Bool
     var all = false
+    var few = 0
 
-    var key: Int { (one ? 1 : 0) | (blocked ? 2 : 0) | (all ? 4 : 0) }
+    var key: Int {
+        (one ? 1 : 0) | (blocked ? 2 : 0) | (all ? 4 : 0) | few << 3
+    }
 }
 
 struct GemmaParts {
@@ -73,8 +77,8 @@ struct GemmaBuilder {
         return b.g
     }
 
-    func s(_ slot: Int, _ width: Int) -> Operand {
-        Operand(slot: slot, len: rows.times(width * 4))
+    func s(_ slot: some GraphSlot, _ width: Int) -> Operand {
+        slot.span(rows.times(width * 4))
     }
 
     func named(_ name: String) -> GGUFTensor {
@@ -89,12 +93,18 @@ struct GemmaBuilder {
             && (c.input.active || c.output.active)
     }
 
-    mutating func linear(_ t: GGUFTensor, x: Operand, out: Int) {
-        g.linear(w.weight(t, srq: srq(t)), x: x, out: s(out, t.dims[1]),
+    mutating func linear(_ t: GGUFTensor, x: Operand, out: some GraphSlot) {
+        linear(t, x: x, to: out.rawValue)
+    }
+
+    private mutating func linear(_ t: GGUFTensor, x: Operand, to slot: Int) {
+        g.linear(w.weight(t, srq: srq(t)), x: x,
+                 out: Operand(slot: slot, len: rows.times(t.dims[1] * 4)),
                  scratch: s(GemmaSlot.clamp, t.dims[0]), n: rows)
     }
 
-    mutating func batchNorm(_ t: GGUFTensor, from x: Int, to y: Int) {
+    mutating func batchNorm(_ t: GGUFTensor, from x: some GraphSlot,
+                            to y: some GraphSlot) {
         let at = w.window(t)
         g.kernel(.rmsnormBatchBF16, [s(x, width), at.bound, s(y, width)],
                  [at.at, .k(width), .f(cfg.eps)], grid: rows)
@@ -128,8 +138,7 @@ struct GemmaBuilder {
         Emit.softcap(&g, logits, count: .k(c.nVocab), cap: c.logitSoftcap)
         g.mark(GemmaSlot.parts * c.nLayer + 1)
         if regime.all {
-            let wide = Operand(slot: GemmaSlot.wide,
-                               len: rows.times(c.nVocab * 4))
+            let wide = s(GemmaTrunkSlot.wide, c.nVocab)
             g.linear(head, x: s(GemmaSlot.normed, c.nEmbd), out: wide,
                      scratch: s(GemmaSlot.clamp, output.dims[0]), n: rows)
             Emit.softcap(&g, wide, count: rows.times(c.nVocab),
@@ -174,7 +183,7 @@ struct GemmaBuilder {
                                   : "output_norm.weight")
     }
 
-    private mutating func activate(a: Operand, b: Operand, n: Val,
+    mutating func activate(a: Operand, b: Operand, n: Val,
                                    from: Int) {
         if activation == .geluTanh {
             g.kernel(.geluMul, [a, b], [n, .k(from)], grid: n)
@@ -263,8 +272,7 @@ struct GemmaBuilder {
                  q: s(GemmaSlot.q, hd * heads),
                  gate: s(GemmaSlot.gateNull, hd * heads), out: out,
                  blocks: regime.blocked
-                     ? Operand(slot: GemmaSlot.blocks, len: .rows(8, plus: 64))
-                     : nil)
+                     ? GemmaSlot.blocks.span(.rows(8, plus: 64)) : nil)
         linear(wo, x: out, out: GemmaSlot.contrib)
     }
 
@@ -272,7 +280,9 @@ struct GemmaBuilder {
         let L = p.model.layers[il]
         normAddNorm(post: named("blk.\(il).post_attn_norm.weight"),
                     pre: named("blk.\(il).ffn_norm.weight"), scale: 1)
-        if p.ffn {
+        if p.ffn, let experts = L.experts {
+            GemmaExpertLayer.add(&self, il, L, experts)
+        } else if p.ffn {
             mlp(gate: L.ffnGate, up: L.ffnUp, down: L.ffnDown, nFF: L.nFF)
         } else {
             Emit.zeroed(&g, s(GemmaSlot.contrib, width),
@@ -302,7 +312,7 @@ struct GemmaBuilder {
                  out: Operand(slot: cat.slot, len: .k(head.backbone * 4)),
                  count: head.backbone, scale: c.embedScale)
         let bytes = Val.k(head.backbone * 4)
-        g.copy(Operand(slot: GemmaSlot.back, len: bytes),
+        g.copy(GemmaDraftSlot.back.span(bytes),
                out: Operand(slot: cat.slot, off: bytes, len: bytes),
                bytes: bytes)
         linear(head.preProj, x: cat, out: GemmaSlot.x)
@@ -314,11 +324,11 @@ struct GemmaBuilder {
             clustered(d, normed, pick)
         } else {
             let logits = w.whole(p.logits!)
-            linear(head.output, x: normed, out: logits.slot)
+            linear(head.output, x: normed, to: logits.slot)
             g.kernel(.argmaxRows, [logits, pick], [.k(c.nVocab)],
                      grid: .k(1))
         }
-        linear(head.postProj, x: normed, out: w.slot(d.back))
+        linear(head.postProj, x: normed, to: w.slot(d.back))
         g.mark(1)
     }
 

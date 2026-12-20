@@ -2,7 +2,7 @@ import Foundation
 
 // SentencePiece-flavoured and driven by the GGUF metadata (metaspace, byte
 // fallback, ignore_merges, token types): a second implementation, not a branch.
-public struct GemmaTokenizer: Sendable {
+package struct GemmaTokenizer: Sendable {
     private let vocab: [String: Int32]
     private let pieces: [String]
     private let types: [Int]
@@ -12,14 +12,14 @@ public struct GemmaTokenizer: Sendable {
     private let byteFallback: Bool
     private let ignoreMerges: Bool
     private let specials: SpecialIndex
-    public let controlIds: Set<Int32>
+    package let controlIds: Set<Int32>
 
-    public let eosId: Int32
+    package let eosId: Int32
     // A runtime comparing against the scalar alone runs past <end_of_turn>.
-    public let eosIds: Set<Int32>
-    public let bosId: Int32
-    public let padId: Int32
-    public let unkId: Int32
+    package let eosIds: Set<Int32>
+    package let bosId: Int32
+    package let padId: Int32
+    package let unkId: Int32
 
     init(gguf g: GGUF) throws {
         let listed = g.strings("tokenizer.ggml.tokens")
@@ -66,14 +66,14 @@ public struct GemmaTokenizer: Sendable {
         unkId = Int32(g.int("tokenizer.ggml.unknown_token_id") ?? 3)
     }
 
-    public var vocabCount: Int { pieces.count }
+    package var vocabCount: Int { pieces.count }
 
-    public var bosToken: String {
+    package var bosToken: String {
         let i = Int(bosId)
         return i >= 0 && i < pieces.count ? pieces[i] : ""
     }
 
-    public func encode(_ text: String, addSpecial: Bool = true) -> [Int32] {
+    package func encode(_ text: String, addSpecial: Bool = true) -> [Int32] {
         var out: [Int32] = []
         var rest = Substring(text)
         while !rest.isEmpty {
@@ -126,7 +126,7 @@ public struct GemmaTokenizer: Sendable {
 
     // The gate proved all three are needed: byte fallback for the emoji probe,
     // the metaspace rewrite for the leading-space one.
-    public func decodeBytes(_ ids: [Int32]) -> [UInt8] {
+    package func decodeBytes(_ ids: [Int32]) -> [UInt8] {
         var out: [UInt8] = []
         for id in ids {
             let i = Int(id)
@@ -146,11 +146,11 @@ public struct GemmaTokenizer: Sendable {
         return out
     }
 
-    public func decode(_ ids: [Int32]) -> String {
+    package func decode(_ ids: [Int32]) -> String {
         String(decoding: decodeBytes(ids), as: UTF8.self)
     }
 
-    public func tokenBytes(_ id: Int32) -> [UInt8] { decodeBytes([id]) }
+    package func tokenBytes(_ id: Int32) -> [UInt8] { decodeBytes([id]) }
 }
 
 extension GemmaTokenizer: Tokenizing {}

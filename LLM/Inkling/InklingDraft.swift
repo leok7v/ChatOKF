@@ -110,6 +110,7 @@ final class InklingDraft {
     private var hidden: [Float] = []
     private var bases: [[Float]?] = []
     var split: [String: Cost]?
+    var waiting: [[[Float]]] = []
 
     init(path: String, trunk: InklingModel) throws {
         let g = try GGUF(path: path)
@@ -183,14 +184,10 @@ final class InklingDraft {
             throw GGUFErr.parse("the file holds no \(architecture) head")
         }
         func need(_ key: String) throws -> Int {
-            let v = g.int(a + key)
-            if v == nil { throw GGUFErr.parse("missing \(a + key)") }
-            return v!
+            try HeaderKey.int(g, a + key)
         }
         func real(_ key: String) throws -> Float {
-            let v = g.double(a + key)
-            if v == nil { throw GGUFErr.parse("missing \(a + key)") }
-            return Float(v!)
+            try HeaderKey.real(g, a + key)
         }
         let n = try need("block_count")
         let pattern = g.ints(a + "attention.sliding_window_pattern") ?? []

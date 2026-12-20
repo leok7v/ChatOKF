@@ -1,10 +1,10 @@
 import Foundation
 
-public struct QwenChat {
-    public let engine: QwenEngine
-    public let tokenizer: Tokenizer
-    public let chatTemplate: String
-    public let samplingPresets: SamplingPresets
+package struct QwenChat {
+    package let engine: QwenEngine
+    package let tokenizer: Tokenizer
+    package let chatTemplate: String
+    package let samplingPresets: SamplingPresets
 
     // Minimal ChatML fallback when a GGUF ships no chat_template (rare).
     static let fallbackTemplate = """
@@ -14,7 +14,7 @@ public struct QwenChat {
         {% endif %}
         """
 
-    public init(ggufPath: String) throws {
+    package init(ggufPath: String) throws {
         let m = try QwenModel(path: ggufPath)
         engine = QwenEngine(m)
         var tok = try Tokenizer(gguf: m.gguf)
@@ -23,11 +23,11 @@ public struct QwenChat {
         tokenizer = tok
         chatTemplate = m.gguf.string("tokenizer.chat_template")
             ?? QwenChat.fallbackTemplate
-        samplingPresets = SamplingPresets.require(gguf: m.gguf,
-                                                  path: ggufPath)
+        samplingPresets = try SamplingPresets.require(gguf: m.gguf,
+                                                      path: ggufPath)
     }
 
-    public func backend() -> Lane {
+    package func backend() -> Lane {
         Lane(engine: engine, tokenizer: tokenizer)
     }
 }

@@ -80,27 +80,28 @@ func probeWrap(_ user: String) -> String {
 @MainActor func probeNet() async {
     if args.flag("--web") {
         let q = args.value("--web") ?? ""
-        print(await Tools.websearch(q, count: 5))
+        print(await Tools.websearch(q, count: 5).text)
         exit(0)
     }
     if args.flag("--wiki") {
         let q = args.value("--wiki") ?? ""
-        print(await Tools.wikipediaQuery(q, simple: !args.flag("--english")))
+        print(await Tools.wikipediaQuery(
+            q, simple: !args.flag("--english")).text)
         exit(0)
     }
     if args.flag("--news") {
         let topic = args.value("--news")
-        print(await Tools.news(topic))
+        print(await Tools.news(topic).text)
         exit(0)
     }
     if args.flag("--fetch") {
         let u = args.value("--fetch") ?? ""
-        print(await Tools.fetch(u, limit: 1200, offset: 0))
+        print(await Tools.fetch(u, limit: 1200, offset: 0).text)
         exit(0)
     }
     if args.flag("--weather") {
         let loc = args.value("--weather") ?? ""
-        print(await Tools.weather(loc))
+        print(await Tools.weather(loc).text)
         exit(0)
     }
 }

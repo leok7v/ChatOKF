@@ -59,6 +59,23 @@ struct VisionBlockChunkTests {
                                        left: 70, chunked: false) == 1)
     }
 
+    @Test func aChunkOfTheOracleKeepsTheWindowOfEachOfItsRows() {
+        let window = 512, chunk = 128
+        for base in [0, 385, 512, 1000] {
+            let store = GemmaKV(keep: window)
+            for _ in 0 ..< base {
+                store.append([0], [0])
+                store.settle()
+            }
+            for _ in 0 ..< chunk { store.append([0], [0]) }
+            #expect(store.first <= max(0, base - window + 1),
+                    "row 0 of a chunk at \(base) lost a key of its window")
+            store.settle()
+            #expect(store.end == base + chunk
+                    && store.end - store.first == min(window, base + chunk))
+        }
+    }
+
     // The whole-turn invariant.
     @Test func theWalkTilesATurnAndNeverCutsABlock() {
         var runs: [(Int, Int)] = []

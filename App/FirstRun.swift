@@ -8,15 +8,17 @@ struct FirstRunView: View {
     @State private var chosen = Models.start
     @State private var helped = false
 
-    private var offered: [String] { Models.cards(model.offered(unlocked: false)) }
+    private var offered: [String] {
+        Models.cards(model.shelf.offered(unlocked: false))
+    }
 
     private var beyond: [String] {
-        Models.beyond(model.offered(unlocked: false))
+        Models.beyond(model.shelf.offered(unlocked: false))
     }
 
     var body: some View {
         Group {
-            if !helped && !model.sidecarsMissing.isEmpty && !model.downloading {
+            if !helped && !Sidecar.missing.isEmpty && !model.fetch.running {
                 helpers
             } else {
                 choice
@@ -26,7 +28,7 @@ struct FirstRunView: View {
         .padding(.horizontal, 20)
     }
 
-    private static func purpose(_ pack: ChatModel.Sidecar) -> String {
+    private static func purpose(_ pack: Sidecar) -> String {
         let out: String
         switch pack {
         case .encoder: out = "Memory, so it can recall earlier chats"
@@ -45,7 +47,7 @@ struct FirstRunView: View {
                     .foregroundStyle(.secondary)
             }
             VStack(spacing: 0) {
-                ForEach(model.sidecarsMissing, id: \.self) { pack in
+                ForEach(Sidecar.missing, id: \.self) { pack in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(FirstRunView.purpose(pack)).appFont(.callout)
                         Spacer(minLength: 8)
@@ -64,18 +66,23 @@ struct FirstRunView: View {
                 .appFont(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button("Download") {
-                model.fetchHelpers()
-                helped = true
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
+            Button("Download", action: help)
+                .modifier(Tappable(name: "Download helpers", act: help))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
         }
         .padding(.vertical, 32)
     }
 
-    private var waiting: Bool { model.downloading && model.downloadName == nil }
+    private func help() {
+        model.fetchHelpers()
+        helped = true
+    }
+
+    private var waiting: Bool {
+        model.fetch.running && model.fetch.asked == nil
+    }
 
     private var choice: some View {
         VStack(spacing: 14) {
@@ -100,7 +107,7 @@ struct FirstRunView: View {
                 }
                 .padding(.vertical, 4)
             }
-            if let note = model.packNote, !waiting {
+            if let note = model.packs.note, !waiting {
                 Text(note).appFont(.caption).foregroundStyle(.tertiary)
             }
             action
@@ -111,17 +118,18 @@ struct FirstRunView: View {
     private var live: String { model.modelName }
 
     private var progressNote: String {
-        var out = model.packNote ?? Words.say("Preparing the download\u{2026}")
-        if model.downloadTotal > 0 {
-            out = model.downloadETA.map { eta in
-                Words.say("%@, %@", model.downloadCounter, eta)
-            } ?? model.downloadCounter
+        var out = model.packs.note
+            ?? Words.say("Preparing the download\u{2026}")
+        if let bytes = model.fetch.bytes {
+            out = model.fetch.timeLeft.map { eta in
+                Words.say("%@, %@", bytes.counter, eta)
+            } ?? bytes.counter
         }
         return out
     }
 
     private var progress: Double {
-        model.downloadTotal > 0 ? model.downloadFraction : model.packFraction
+        model.fetch.bytes?.fraction ?? model.packs.fraction
     }
 
     @ViewBuilder
@@ -145,6 +153,8 @@ struct FirstRunView: View {
                 }
             }
             .buttonStyle(.plain)
+            .modifier(Tappable(name: "Choose " + name,
+                               act: { chosen = name }))
         }
     }
 
@@ -156,19 +166,22 @@ struct FirstRunView: View {
     private var action: some View {
         if waiting {
             Button("Cancel and choose again") { model.abortFirst() }
+                .modifier(Tappable(name: "Cancel", act: model.abortFirst))
                 .controlSize(.large)
                 .keyboardShortcut(.cancelAction)
         } else {
-            Button(model.downloading
+            Button(model.fetch.running
                    ? Words.say("Stopping\u{2026}")
                    : Words.say("Download %@",
                                Models.display(picked, among: offered))) {
                 model.beginFirst(picked)
             }
+            .modifier(Tappable(name: "Download",
+                               act: { model.beginFirst(picked) }))
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
-            .disabled(model.downloading)
+            .disabled(model.fetch.running)
         }
     }
 

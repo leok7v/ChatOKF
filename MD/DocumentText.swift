@@ -793,8 +793,8 @@ import Foundation
                                    size: TeX.displaySize(body: base.pointSize)) {
             m.append(NSAttributedString(attachment: mathAttachment(layout)))
         } else {
-            translateInline(TeX.render(tex, display: true), base: base,
-                            style: style, into: m)
+            translateInline(TeX.render(tex), base: base, style: style,
+                            into: m)
         }
         let content = NSRange(location: 0, length: m.length)
         m.addAttribute(atomicKindKey, value: AtomicKind.math.rawValue,
@@ -847,12 +847,19 @@ import Foundation
     static func translateInline(_ attr: AttributedString, base: PlatformFont,
                                 style: MarkdownStyle,
                                 into m: NSMutableAttributedString) {
+        appendRuns(of: attr, base: base, color: platformDefaultTextColor,
+                   into: m)
+    }
+
+    static func appendRuns(of attr: AttributedString, base: PlatformFont,
+                           color: PlatformColor,
+                           into m: NSMutableAttributedString) {
         for run in attr.runs {
             let segment = String(attr[run.range].characters)
             let intent = run.inlinePresentationIntent ?? []
             var runFont = styledRunFont(intent: intent, base: base)
             var attrs: [NSAttributedString.Key: Any] = [
-                .foregroundColor: platformDefaultTextColor,
+                .foregroundColor: color,
             ]
             if run[SmallAttribute.self] == true {
                 runFont = smallRunFont(base: runFont)
@@ -869,7 +876,9 @@ import Foundation
             if run.underlineStyle != nil {
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
-            if let url = run.link { attrs[.link] = url }
+            if let url = run.link, Markdown.safeLink(url) {
+                attrs[.link] = url
+            }
             m.append(NSAttributedString(string: segment, attributes: attrs))
         }
     }

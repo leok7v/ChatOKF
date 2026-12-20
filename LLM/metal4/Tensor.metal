@@ -136,3 +136,5 @@ GEMM_TENSOR_ID_KERNEL(q5_k_gemm_tensor_id, block_q5_K, 16, 256, dq_q5_k_h)
 GEMM_TENSOR_ID_KERNEL(q6_k_gemm_tensor_id, block_q6_K, 16, 256, dq_q6_k_h)
 GEMM_TENSOR_ID_KERNEL(iq4_xs_gemm_tensor_id, block_iq4_XS, 16, 256,
                       dq_iq4_xs_h)
+GEMM_TENSOR_ID_KERNEL(q4_0_gemm_tensor_id, block_q4_0, 2, 32, dq_q4_0_h)
+GEMM_TENSOR_ID_KERNEL(q8_0_gemm_tensor_id, block_q8_0, 2, 32, dq_q8_0_h)

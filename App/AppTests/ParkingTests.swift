@@ -63,6 +63,44 @@ final class ParkingTests: XCTestCase {
         try fm.removeItem(at: top)
     }
 
+    @MainActor func testNoResumeIsPlannedWithNoModelLoaded() async throws {
+        let session = Session(modelName: "park-test", systemPrompt: "")
+        let id = UUID()
+        let state = Session.parkURL(id, "park-test")
+        try FileManager.default.createDirectory(
+            at: state, withIntermediateDirectories: true)
+        let plan = await session.resumePlan(id, [])
+        if case .parked = plan {
+            XCTFail("a resume is planned and no model can take it")
+        }
+        let resumed = await session.resumeParked(
+            id, [], Session.SessionConfig(
+                thinking: false, reasoningEffortRaw: "medium",
+                reasoningEffortSlot: 1, thinkTokenCap: 200)) { _ in }
+        XCTAssertEqual(resumed, .unavailable)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: state.path),
+                      "a good state was deleted for want of a model")
+        try? FileManager.default.removeItem(at: state)
+    }
+
+    @MainActor func testAnErasedModelLeavesNoStateOfItsChats() throws {
+        let fm = FileManager.default
+        let name = "erase-test"
+        let live = Session.liveDir(name)
+        let parked = Session.parkURL(UUID(), name)
+        let other = Session.parkURL(UUID(), "erase-test-2")
+        for dir in [live, parked, other] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        Session.erase(name)
+        XCTAssertFalse(fm.fileExists(atPath: live.path),
+                       "the live state of an erased model stays on disk")
+        XCTAssertFalse(fm.fileExists(atPath: parked.path))
+        XCTAssertTrue(fm.fileExists(atPath: other.path),
+                      "the state of another model was erased")
+        try fm.removeItem(at: other)
+    }
+
     func testAParkKeepsTheConversationBeingOpened() {
         let base = URL(fileURLWithPath: "/tmp/parked", isDirectory: true)
         let leaving = base.appendingPathComponent("A.model.rev")

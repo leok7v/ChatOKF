@@ -22,6 +22,7 @@ struct Bits {
 enum BitsGate {
 
     static let path = TestWeights.repoRoot + "/scripts/gate-heads.txt"
+    static let graphs = TestWeights.repoRoot + "/scripts/gate-graphs.txt"
 
     static let recording = ProcessInfo.processInfo
         .environment["CHATOKF_RECORD_BITS"] == "1"
@@ -34,7 +35,7 @@ enum BitsGate {
         return String(decoding: name.prefix { c in c != 0 }, as: UTF8.self)
     }()
 
-    static func lines() -> [String: String] {
+    static func lines(in path: String) -> [String: String] {
         let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
         var out: [String: String] = [:]
         for line in text.split(separator: "\n") {
@@ -47,26 +48,28 @@ enum BitsGate {
         return out
     }
 
-    static func written(_ rows: [String: String]) throws {
+    static func written(_ rows: [String: String],
+                        in path: String) throws {
         let text = rows.keys.sorted().map { key in
             key + "|" + rows[key]! + "\n"
         }.joined()
         try text.write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    static func settle(_ part: String, file: String,
-                       _ hash: UInt64) throws {
+    static func settle(_ part: String, file: String, _ hash: UInt64,
+                       in path: String = BitsGate.path) throws {
         let name = URL(fileURLWithPath: file).lastPathComponent
         let key = [chip, name, part].joined(separator: "|")
         let got = String(format: "%016llx", hash)
-        var rows = lines()
+        let list = URL(fileURLWithPath: path).lastPathComponent
+        var rows = lines(in: path)
         if recording {
             rows[key] = got
-            try written(rows)
+            try written(rows, in: path)
         } else if let want = rows[key] {
             XCTAssertEqual(got, want, "the bytes of \(part) moved")
         } else {
-            throw XCTSkip("scripts/gate-heads.txt has no line \(key). "
+            throw XCTSkip("scripts/\(list) has no line \(key). "
                 + "Record on a tree that is known good, with "
                 + "TEST_RUNNER_CHATOKF_RECORD_BITS=1")
         }

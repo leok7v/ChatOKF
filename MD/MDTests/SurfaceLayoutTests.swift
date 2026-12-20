@@ -1,3 +1,4 @@
+import ImageIO
 import XCTest
 @testable import MD
 
@@ -131,6 +132,74 @@ final class SurfaceLayoutTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(
                 DocumentText.attributedWidth(cell.text), cell.minimum, text)
         }
+    }
+
+    private func links(_ text: NSAttributedString) -> [String] {
+        var found: [String] = []
+        text.enumerateAttribute(.link,
+                                in: NSRange(location: 0, length: text.length),
+                                options: []) { value, _, _ in
+            if let url = value as? URL { found.append(url.absoluteString) }
+            if let raw = value as? String { found.append(raw) }
+        }
+        return found
+    }
+
+    private static let unsafeTargets = [
+        "file:///etc/hosts", "shortcuts://run-shortcut?name=x",
+        "smb://host/share", "tel:+15551234", "javascript:alert(1)",
+        "x-apple.systempreferences:com.apple.preference", "../x.md", "#top",
+    ]
+
+    private func reasoning(_ md: String) -> NSAttributedString {
+        NativeText(attributed: Markdown.inline(md), ns: nil,
+                   font: DocumentText.bodyFont(.default), nowrap: false,
+                   selectable: true, bold: false, secondary: false,
+                   scrolls: false, find: nil, findId: nil, speaking: nil)
+            .resolved()
+    }
+
+    func testOnlyAWebOrMailLinkIsALinkWhereverItLeaves() throws {
+        for target in Self.unsafeTargets {
+            for md in ["See [label](\(target)) here.", "See <\(target)> here.",
+                       "| a |\n|---|\n| [label](\(target)) |"] {
+                XCTAssertEqual(links(text(md)), [], md)
+                XCTAssertFalse(Markdown.html(Markdown.parse(md), title: "t")
+                                   .contains("href="), md)
+            }
+            XCTAssertEqual(links(reasoning("See [label](\(target)).")), [],
+                           target)
+            XCTAssertTrue(text("See [label](\(target)) here.").string
+                              .contains("label"), target)
+            XCTAssertFalse(Markdown.safeLink(try XCTUnwrap(
+                URL(string: target))), target)
+        }
+        XCTAssertTrue(Markdown.safeLink(try XCTUnwrap(
+            URL(string: "HTTPS://A.B"))))
+        for target in ["https://a.b/c", "http://a.b", "mailto:a@b.c"] {
+            let md = "See [label](\(target)) here."
+            XCTAssertEqual(links(text(md)), [target], md)
+            XCTAssertEqual(links(reasoning(md)), [target], md)
+            XCTAssertTrue(Markdown.html(Markdown.parse(md), title: "t")
+                              .contains("href=\"\(target)\""), md)
+        }
+    }
+
+    func testTheBlockImageLoaderFetchesOnlyFromTheWeb() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("md-image-\(UUID().uuidString).png")
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: 2, height: 2, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let pixels = try XCTUnwrap(ctx.makeImage())
+        let sink = try XCTUnwrap(CGImageDestinationCreateWithURL(
+            file as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(sink, pixels, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(sink))
+        let loaded = await blockImage(file)
+        XCTAssertNil(loaded, "a file URL was read as a picture")
+        try? FileManager.default.removeItem(at: file)
     }
 
     func testADisplayAddsNoSpaceOfItsOwnBefore() {

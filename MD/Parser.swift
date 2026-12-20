@@ -161,7 +161,7 @@ extension Markdown {
                 grow(consumeList(lines, &i), at: start)
             } else if line.trimmedOuter().isEmpty {
                 i += 1
-            } else if isCommentStart(line) {
+            } else if opensComment(lines, i) {
                 skipComment(&lines, &i)
                 kept(tailOf: start, at: i)
             } else if let img = imageBlock(line) {
@@ -259,21 +259,20 @@ extension Markdown {
     static func inline(_ raw: String) -> AttributedString {
         var stitched = ""
         var maths: [AttributedString] = []
-        for segment in codeSpanSegments(raw) {
+        for segment in codeProtected(raw) {
             if segment.code {
                 stitched += segment.text
             } else {
-                let literal = escapedAngles(segment.text)
-                let withRefs = substituteRefs(htmlInline(literal))
+                let withRefs = substituteRefs(htmlInline(segment.text))
                 let pieces = mathEnabled ? mathsOutsideLinks(withRefs)
                                          : [.text(withRefs)]
                 for piece in pieces {
                     switch piece {
                         case .text(let s): stitched += s
-                        case .math(let s, let display):
+                        case .math(let s, _):
                             stitched += mathMark + String(maths.count)
                                 + mathMark
-                            maths.append(TeX.render(s, display: display))
+                            maths.append(TeX.render(s))
                     }
                 }
             }
@@ -300,6 +299,20 @@ extension Markdown {
                 sub[SmallAttribute.self] = true
             }
             restoreAngles(&out)
+        }
+        return out
+    }
+
+    private static func codeProtected(_ raw: String)
+        -> [(text: String, code: Bool)] {
+        var out: [(text: String, code: Bool)] = []
+        for segment in codeSpanSegments(raw) {
+            if segment.code {
+                out.append(segment)
+            } else {
+                let literal = escapedAngles(segment.text)
+                out += codeSpanSegments(applied(codeRule, to: literal))
+            }
         }
         return out
     }
@@ -404,6 +417,11 @@ extension Markdown {
         line.trimmedLeading().hasPrefix("<!--")
     }
 
+    static func opensComment(_ lines: [String], _ i: Int) -> Bool {
+        isCommentStart(lines[i]) &&
+            lines[i...].contains { line in line.contains("-->") }
+    }
+
     static func skipComment(_ lines: inout [String], _ i: inout Int) {
         var closed = false
         while i < lines.count, !closed {
@@ -475,9 +493,27 @@ extension Markdown {
                 closers: ["</i>", "</em>"]),
         tagRule(#"<(s|del|strike)>((?:(?!<\1>).)*?)</\1>"#, "~~$2~~",
                 closers: ["</s>", "</del>", "</strike>"]),
-        tagRule(#"<(code|kbd)>((?:(?!<\1>).)*?)</\1>"#, "`$2`",
-                closers: ["</code>", "</kbd>"]),
+        codeRule,
     ]
+
+    private static let codeRule =
+        tagRule(#"<(code|kbd)>((?:(?!<\1>).)*?)</\1>"#, "`$2`",
+                closers: ["</code>", "</kbd>"])
+
+    private static func applied(_ rule: TagRule,
+                                to text: String) -> String {
+        var result = text
+        let lower = rule.closers.isEmpty ? "" : text.lowercased()
+        let closed = rule.closers.isEmpty ||
+                     rule.closers.contains { c in lower.contains(c) }
+        if closed, let re = rule.re {
+            let ns = text as NSString
+            result = re.stringByReplacingMatches(
+                in: text, range: NSRange(location: 0, length: ns.length),
+                withTemplate: rule.template)
+        }
+        return result
+    }
 
     private static let imgAltRE = try? NSRegularExpression(
         pattern: #"<img\b[^>]*?\balt\s*=\s*"([^"]*)""#,
@@ -491,18 +527,7 @@ extension Markdown {
         var result = text
         if text.contains("<") {
             result = imagesWithAttributes(result)
-            for rule in tagRules {
-                let lower = rule.closers.isEmpty ? "" : result.lowercased()
-                let closed = rule.closers.isEmpty ||
-                             rule.closers.contains { c in lower.contains(c) }
-                if closed, let re = rule.re {
-                    let ns = result as NSString
-                    result = re.stringByReplacingMatches(
-                        in: result,
-                        range: NSRange(location: 0, length: ns.length),
-                        withTemplate: rule.template)
-                }
-            }
+            for rule in tagRules { result = applied(rule, to: result) }
         }
         return result
     }
@@ -578,11 +603,13 @@ extension Markdown {
 
     static func applyTag(_ a: inout AttributedString, _ tag: String,
                          style: (inout AttributedSubstring) -> Void) {
-        var pairing = true
-        while pairing {
-            pairing = tagPass(&a, tag, style: style)
+        var passes = 0
+        while passes < maxTagPasses, tagPass(&a, tag, style: style) {
+            passes += 1
         }
     }
+
+    static let maxTagPasses = 8
 
     private static func tagPass(_ a: inout AttributedString, _ tag: String,
                                 style: (inout AttributedSubstring) -> Void)
@@ -769,7 +796,13 @@ extension Markdown {
 
     // Only a line that OPENS with $$ starts a display.
     static func isMathFence(_ s: String) -> Bool {
-        mathEnabled && s.trimmedOuter().hasPrefix("$$")
+        var result = false
+        let t = s.trimmedOuter()
+        if mathEnabled, t.hasPrefix("$$") {
+            let body = t.dropFirst(2)
+            result = body.contains("$$") || !TeX.readsAsProse(String(body))
+        }
+        return result
     }
 
     // Accepts both spellings authors use: the whole thing on one line, and an
@@ -1285,6 +1318,8 @@ extension Markdown {
         return result
     }
 
+    static let maxImageSide: CGFloat = 16384
+
     static func parseDimensions(_ attrs: String) -> (CGFloat?, CGFloat?) {
         var width: CGFloat?
         var height: CGFloat?
@@ -1299,8 +1334,9 @@ extension Markdown {
                     let key = ns.substring(with: m.range(at: 1)).lowercased()
                     let val = ns.substring(with: m.range(at: 2))
                     if let n = Double(val) {
-                        if key == "width" { width = CGFloat(n) }
-                        else if key == "height" { height = CGFloat(n) }
+                        let side = min(CGFloat(n), maxImageSide)
+                        if key == "width" { width = side }
+                        else if key == "height" { height = side }
                     }
                 }
             }
@@ -1342,7 +1378,7 @@ extension Markdown {
                 isMathFence(line) ||
                 isTableStart(lines, i) || isQuoteStart(line) ||
                 listInterrupts(line) || imageBlock(line) != nil ||
-                isCommentStart(line) || isPageStart(line))
+                opensComment(lines, i) || isPageStart(line))
     }
 
     static func bracketDisplay(_ lines: [String], _ i: Int)

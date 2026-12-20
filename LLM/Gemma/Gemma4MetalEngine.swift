@@ -1,28 +1,26 @@
 import Foundation
 import Metal
 
-public final class Gemma4MetalEngine {
+package final class Gemma4MetalEngine {
     let model: Gemma4Model
-    public let cfg: Gemma4Config
-    public let ctx: MetalContext
+    package let cfg: Gemma4Config
+    package let ctx: MetalContext
     let pageP: Int
 
-    public private(set) var pos = 0
-    public var sampler: Sampler?
-    private let stopSignal = MetalStopSignal()
-    public func requestStop() { stopSignal.raise() }
-    public func shouldStop() -> Bool { stopSignal.raisedNow }
+    package private(set) var pos = 0
+    package var sampler: Sampler?
+    package let work: GPUWork
 
     // One pool per NON-shared layer; a shared layer reads its source's.
     private var kv: [Int: MetalKVPool] = [:]
     private(set) var assist: Gemma4MetalAssist?
     private var bLogitsN: MTLBuffer?
-    public var spool = Spool()
-    public var specTurn: SpecTurn { spool.headTurn }
-    public var recovery: Recovery { .marks }
+    package var spool = Spool()
+    package var specTurn: SpecTurn { spool.headTurn }
+    package var recovery: Recovery { .marks }
     private var cycle = (p0: 0, width: 0)
     private var verifyRows: UnsafeMutablePointer<Float>?
-    public let specN: Int
+    package let specN: Int
 
     private let bNormed: MTLBuffer
     private let bLogits: MTLBuffer
@@ -34,16 +32,17 @@ public final class Gemma4MetalEngine {
     // The vision block of each chunk ROW, two absolute uints per row, sized 8
     // rows past the batch: the matrix attention masks a partial tail tile.
     private let bBlocks: MTLBuffer
+    private let experts: GemmaExpertScratch?
     private var unblocked = true
 
     // 128 buys 98% of the win for a quarter of 512's scratch.
-    public static let defaultBatch = Flags.int("gemma-batch")
+    package static let defaultBatch = Flags.int("gemma-batch")
         ?? Gemma4MetalEngine.batchOf(gigabytes: Machine.gigabytes)
 
     static func batchOf(gigabytes gb: Int) -> Int { gb <= 4 ? 32 : 128 }
     private let capacity: Int
-    public var chunkCapacity: Int { capacity }
-    public var batch: Int {
+    package var chunkCapacity: Int { capacity }
+    package var batch: Int {
         get { batchStore }
         set {
             precondition(newValue >= 1 && newValue <= capacity,
@@ -56,9 +55,9 @@ public final class Gemma4MetalEngine {
     private var batchStore: Int
     // ONE because splitting is measured free; residency barely moves either
     // way.
-    public static let prefillLayers = max(1, Flags.int("prefill-layers") ?? 1)
-    public var probe: Set<Int> = []
-    public var onLayer: ((Int, Int, [Float]) -> Void)?
+    package static let prefillLayers = max(1, Flags.int("prefill-layers") ?? 1)
+    package var probe: Set<Int> = []
+    package var onLayer: ((Int, Int, [Float]) -> Void)?
 
     // GPU interval, not wall clock: wall-clock t/s swings far too much on a
     // shared GPU to A/B against.
@@ -66,23 +65,16 @@ public final class Gemma4MetalEngine {
 
     private var scales: [String: SRQ] = [:]
 
-    private struct LayerNorms {
-        let attn, postAttn, ffn, postFfn, qNorm: WeightRef
-        let kNorm: WeightRef?
-        let perLayerPost: WeightRef?
-    }
-    private var norms: [LayerNorms] = []
-    private let outputNormOff: WeightRef
-    private let perLayerProjNormOff: WeightRef?
-
-    public init(_ model: Gemma4Model, pageP: Int = 512,
+    package init(_ model: Gemma4Model, pageP: Int = 512,
                 drafts: Int? = nil) throws {
         self.model = model
         cfg = model.cfg
         self.pageP = pageP
         ctx = try MetalContext(model.gguf)
-        try ctx.prewarm(model.assist == nil ? KernelFamily.common
-                                            : KernelFamily.assist)
+        work = GPUWork(ctx, timing: Gemma4MetalEngine.timing)
+        try ctx.prewarm(
+            (model.assist == nil ? KernelFamily.common : KernelFamily.assist)
+                | (cfg.experts > 0 ? KernelFamily.moe : KernelFamily.common))
         GPUContender.shared.start(ctx)
         // token_embd is gather-only because the lm_head is untied here; a TIED
         // one is walked end to end every token, where no readahead is wrong.
@@ -131,6 +123,9 @@ public final class Gemma4MetalEngine {
         bPleGateN = ctx.makeF32(B * pleDim)
         bClampN = ctx.makeF32(B * max(maxFF, max(pleWidth, c.nEmbd)))
         bBlocks = ctx.makeU32(2 * (B + 8))
+        experts = model.layers[0].experts.map { [ctx, cfg] m in
+            GemmaExpertScratch(ctx, cfg, ff: m.gate.dims[1], rows: B)
+        }
         let pages = MetalKVPool.pagesFor(model.gguf, P: pageP)
         for il in 0..<c.nLayer where !c.isShared(il) {
             let source = (0..<c.nLayer).contains { j in
@@ -141,7 +136,7 @@ public final class Gemma4MetalEngine {
                 kvDim: c.headDim(il) * model.layers[il].nHeadKV,
                 window: c.isFull(il) || source ? nil : c.slidingWindow,
                 capacity: pages)
-            pool.starved = { [stopSignal] in stopSignal.raise() }
+            pool.starved = { [stop = work.stop] in stop.raise() }
             kv[il] = pool
         }
         let g = model.gguf
@@ -154,39 +149,31 @@ public final class Gemma4MetalEngine {
         scales[model.output.name] = SRQ(g, model.output.name)
         // The BF16 norm kernels read two bytes per weight, so a norm re-emitted
         // as f32 would fuse two weights into one garbage float. Fail here.
-        let context = ctx
-        func normOff(_ name: String) throws -> WeightRef {
-            let t = try g.tensor(name)
-            precondition(t.type == .bf16,
-                         "gemma norm \(name) is \(t.type), expected bf16")
-            return context.window(UInt64(t.base - g.map))
-        }
-        func normOffIfPresent(_ name: String) throws -> WeightRef? {
-            try g.maybe(name).map { _ in try normOff(name) }
-        }
-        outputNormOff = try normOff("output_norm.weight")
-        perLayerProjNormOff = try normOffIfPresent(
-            "per_layer_proj_norm.weight")
+        let each = ["attn_norm", "post_attn_norm", "ffn_norm",
+                    "post_ffn_norm", "attn_q_norm"]
+        let table = "per_layer_proj_norm.weight"
+        var norms = ["output_norm.weight"]
+        if g.maybe(table) != nil { norms.append(table) }
         for il in 0..<c.nLayer {
-            norms.append(try LayerNorms(
-                attn: normOff("blk.\(il).attn_norm.weight"),
-                postAttn: normOff("blk.\(il).post_attn_norm.weight"),
-                ffn: normOff("blk.\(il).ffn_norm.weight"),
-                postFfn: normOff("blk.\(il).post_ffn_norm.weight"),
-                qNorm: normOff("blk.\(il).attn_q_norm.weight"),
-                kNorm: c.isShared(il)
-                    ? nil : normOff("blk.\(il).attn_k_norm.weight"),
-                perLayerPost: normOffIfPresent(
-                    "blk.\(il).per_layer_post_norm.weight")))
+            let post = "blk.\(il).per_layer_post_norm.weight"
+            norms += each.map { tag in "blk.\(il).\(tag).weight" }
+            if !c.isShared(il) { norms.append("blk.\(il).attn_k_norm.weight") }
+            if g.maybe(post) != nil { norms.append(post) }
+            if c.experts > 0 {
+                norms += Gemma4Experts.norms.map { tag in
+                    "blk.\(il).\(tag).weight"
+                }
+            }
         }
+        for name in norms { _ = try g.typed(g.tensor(name), [.bf16]) }
         if let head = model.assist {
-            assist = Gemma4MetalAssist(model, head, ctx: ctx, pools: kv)
+            assist = try Gemma4MetalAssist(model, head, ctx: ctx, pools: kv)
         }
     }
 
-    public var hasAssist: Bool { assist != nil }
+    package var hasAssist: Bool { assist != nil }
 
-    public var softTokens: Bool { ctx.matrixUnits }
+    package var softTokens: Bool { ctx.matrixUnits }
 
     static let earnedWidth = 2
 
@@ -194,16 +181,13 @@ public final class Gemma4MetalEngine {
         apple10 && head ? earnedWidth : 1
     }
 
-    public func drainGPUSeconds() -> Double { ctx.clock.drain() }
-    public var gpuSeconds: Double { ctx.clock.elapsed }
-
     private func chunkLogits(_ ids: [Int32])
         -> UnsafeMutablePointer<Float> {
         let c = cfg
         let n = ids.count
         forwardChunk(ids, [:],
                      [(Int, Int)](repeating: (0, 0), count: n))
-        pos += n
+        if !gpuFault { pos += n }
         if bLogitsN == nil
             || bLogitsN!.length < n * c.nVocab * MemoryLayout<Float>.stride {
             bLogitsN = ctx.makeF32(n * c.nVocab)
@@ -221,7 +205,7 @@ public final class Gemma4MetalEngine {
         return bLogitsN!.contents().assumingMemoryBound(to: Float.self)
     }
 
-    public func chunkCost(_ ids: [Int32], from first: Int,
+    package func chunkCost(_ ids: [Int32], from first: Int,
                           want: (Int, Int32, UnsafePointer<Float>) -> Void) {
         let n = ids.count
         let lo = max(first - 1, 0)
@@ -249,14 +233,14 @@ public final class Gemma4MetalEngine {
         }
     }
 
-    public func selectRow(_ j: Int, of n: Int) {
+    package func selectRow(_ j: Int, of n: Int) {
         let c = cfg
         let rows = bNormedN.f32(n * c.nEmbd)
         let dst = bNormed.f32(c.nEmbd)
         for i in 0..<c.nEmbd { dst[i] = rows[j * c.nEmbd + i] }
     }
 
-    public func assistDraft(_ token: Int32, count: Int) -> [Int32] {
+    package func assistDraft(_ token: Int32, count: Int) -> [Int32] {
         var out: [Int32] = []
         if let head = assist {
             var last = token
@@ -278,27 +262,28 @@ public final class Gemma4MetalEngine {
     private var floor = 0
     private var held: [Int] = []
 
-    public func retain(from position: Int) { floor = position }
+    package func retain(from position: Int) { floor = position }
 
     private var slots = Slots<Bookmark>()
 
-    public func mark() -> Int { slots.put(bookmark()) }
+    package func mark() -> Int { slots.put(bookmark(), at: pos) }
 
-    public func back(_ slot: Int) {
-        if let b = slots.get(slot) { restore(b) }
+    package func back(_ slot: Int) {
+        if let b = slots.get(slot) {
+            restore(b)
+            slots.cut(to: pos)
+        }
     }
 
-    public func drop(_ slot: Int) { slots.drop(slot) }
+    package func drop(_ slot: Int) { slots.drop(slot) }
 
-    public func hold(_ kept: [Int]) {
+    package func hold(_ kept: [Int]) {
         slots.keep(kept)
         held = Array(Set(slots.values(kept).map { b in b.pos }))
     }
 
-    public func restorable(_ slot: Int) -> Bool {
-        slots.get(slot).map { b in
-            b.lens.allSatisfy { il, n in kv[il]?.live(below: n) ?? true }
-        } ?? false
+    package func restorable(_ slot: Int) -> Bool {
+        slots.get(slot).map { b in PagedStore.holds(kv, b.kv) } ?? false
     }
 
     private func evictAll() {
@@ -311,18 +296,19 @@ public final class Gemma4MetalEngine {
         evictAll()
     }
 
-    public func reset() {
+    package func reset() {
         pos = 0
         floor = 0
         cycle = (0, 0)
         held = []
-        stopSignal.clear()
+        work.stop.clear()
         spool.queue = []
         let pages = kv.values.reduce(0) { sum, pool in sum + pool.pageCount }
         let bytes = kv.values.reduce(0) { sum, pool in
             sum + pool.pageBytesTotal
         }
-        for (_, pool) in kv { pool.truncate(to: 0) }
+        PagedStore.cut(kv, to: 0)
+        slots.cut(to: 0)
         Diag.memory?("engine reset: dropped \(pages) kv pages, "
                      + "\(bytes / 1_048_576) MB")
     }
@@ -335,14 +321,11 @@ public final class Gemma4MetalEngine {
         return made!
     }
 
-    private var gpuFault = false
     private var blocks: [(Int, Int)] = []
 
-    public var span: Int { batch }
+    package var span: Int { batch }
 
-    public func resume() { stopSignal.clear() }
-
-    public func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
+    package func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
         gpuFault = false
         blocks = cfg.blockwiseVision
             ? cfg.visionBlocks(ids, from: pos)
@@ -350,7 +333,7 @@ public final class Gemma4MetalEngine {
         return true
     }
 
-    public func lay(_ ids: [Int32], at i: Int, most: Int,
+    package func lay(_ ids: [Int32], at i: Int, most: Int,
                     row: (Int, Int32) -> [Float]?) -> Int {
         gpuFault = false
         let n = Gemma4MetalEngine.rows(blocks, at: i,
@@ -371,7 +354,7 @@ public final class Gemma4MetalEngine {
         return gpuFault ? 0 : n
     }
 
-    public func read() -> [Float]? {
+    package func read() -> [Float]? {
         let out = logits()
         return gpuFault ? nil : out
     }
@@ -383,83 +366,86 @@ public final class Gemma4MetalEngine {
             : 1
     }
 
-    public func admit(_ rows: Int) -> Bool {
+    package func admit(_ rows: Int) -> Bool {
         gpuFault = false
         return true
     }
 
-    public func single(_ token: Int32) -> [Float]? {
+    private var seed: [Float] { assist == nil ? [] : hidden() }
+
+    private func reseed(_ row: [Float]) {
+        let dst = bNormed.f32(cfg.nEmbd)
+        for i in row.indices { dst[i] = row[i] }
+    }
+
+    private func trim(to position: Int) {
+        PagedStore.cut(kv, to: position)
+        pos = position
+    }
+
+    private func undo(to position: Int, _ before: [Float]) {
+        trim(to: position)
+        reseed(before)
+    }
+
+    package func single(_ token: Int32) -> [Float]? {
+        let p0 = pos, before = seed
         forward(token: Int(token), pos: pos)
         var out: [Float]? = nil
         if !gpuFault {
             pos += 1
-            let all = logits()
-            out = gpuFault ? nil : all
+            out = logits()
+        }
+        if gpuFault {
+            undo(to: p0, before)
+            out = nil
         }
         return out
     }
 
-    public func decodePlain(_ token: Int32) -> Int32 {
+    package func decodePlain(_ token: Int32) -> Int32 {
         gpuFault = false
         return single(token).map { all in pick(all) } ?? 0
     }
 
-    public func draft(_ token: Int32) -> [Int32] {
+    package func draft(_ token: Int32) -> [Int32] {
         assist != nil && specN > 1 && capacity >= specN
             ? assistDraft(token, count: specN - 1) : []
     }
 
-    public func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
-        let fed = [token] + drafts
+    package func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
+        let fed = [token] + drafts, before = seed
         cycle = (pos, fed.count)
         let lp = chunkLogits(fed)
         verifyRows = gpuFault ? nil : lp
+        if gpuFault { undo(to: cycle.p0, before) }
         return gpuFault ? nil : drafts
     }
 
-    public func picked(_ k: Int) -> Int32 {
+    package func picked(_ k: Int) -> Int32 {
         let n = cfg.nVocab
         return verifyRows.map { lp in
-            pickRow(lp + k * n, gpu: Int32(Vectors.argmax(lp + k * n, n)))
+            pickRow(lp + k * n, of: n,
+                    gpu: Int32(Vectors.argmax(lp + k * n, n)))
         } ?? 0
     }
 
-    public func keep(_ rows: Int) -> Bool {
-        let end = cycle.p0 + rows
-        if rows < cycle.width {
-            for (_, pool) in kv { pool.truncate(to: end) }
-        }
-        pos = end
-        selectRow(rows - 1, of: cycle.width)
+    package func keep(_ rows: Int) -> Bool {
+        cut(to: cycle.p0 + rows)
+    }
+
+    package func cut(to position: Int) -> Bool {
+        let row = position - cycle.p0 - 1
+        trim(to: position)
+        if row >= 0, row < cycle.width { selectRow(row, of: cycle.width) }
         return true
     }
 
-    public func retract(queued: Int, taken: Int) -> Dropped {
-        if queued > 0 {
-            for (_, pool) in kv { pool.truncate(to: pos - queued) }
-            pos -= queued
-            let row = pos - cycle.p0 - 1
-            if row >= 0, row < cycle.width {
-                selectRow(row, of: cycle.width)
-            }
-        }
-        return .cleared
-    }
-
-    private func pickRow(_ row: UnsafePointer<Float>, gpu: Int32) -> Int32 {
-        var out = gpu
-        if sampler != nil {
-            out = pick(Array(UnsafeBufferPointer(start: row,
-                                                 count: cfg.nVocab)))
-        }
-        return out
-    }
-
-    public func pick(_ values: [Float]) -> Int32 {
+    package func pick(_ values: [Float]) -> Int32 {
         gpuFault ? 0 : sampled(values)
     }
 
-    public func forward(token: Int, pos: Int) {
+    package func forward(token: Int, pos: Int) {
         forwardChunk([Int32(token)], [:], [(0, 0)])
     }
 
@@ -492,19 +478,19 @@ public final class Gemma4MetalEngine {
 
     // A soft row gathers the PAD row of the per-layer table (HF rewrites every
     // multimodal position to pad_token_id) and enters UNSCALED.
-    public func forward(embedding: [Float], pos: Int) {
+    package func forward(embedding: [Float], pos: Int) {
         forwardChunk([Int32(cfg.padTokenId)], [0: embedding], [(0, 0)])
     }
 
     // DEBUG ONLY: a command buffer per LAYER, far slower than the shipping
     // path.
 
-    public func forward(token: Int, pos: Int,
+    package func forward(token: Int, pos: Int,
                         tap: (String, Int, [Float]) -> Void) {
         tapped([Int32(token)], [:], tap: tap)
     }
 
-    public func forward(embedding: [Float], pos: Int,
+    package func forward(embedding: [Float], pos: Int,
                         tap: (String, Int, [Float]) -> Void) {
         tapped([Int32(cfg.padTokenId)], [0: embedding], tap: tap)
     }
@@ -613,24 +599,24 @@ public final class Gemma4MetalEngine {
     // commit order, and an error is read off every buffer, not just the last.
     private func encodeChunk(basePos: Int, n: Int) {
         let c = cfg
-        let per = n == 1
+        let quick = n == 1 || few(n) > 0
+        let per = quick
             ? c.nLayer : min(Gemma4MetalEngine.prefillLayers, c.nLayer)
         let parts = GemmaSlot.parts
         let tag = n == 1 ? "token" : "prefill chunk n=\(n) pos=\(basePos)"
-        GPUGate.shared.pace()
-        var queued: [MTLCommandBuffer] = []
+        let before = gpuSeconds
+        work.pace()
         var il = 0
         while il < c.nLayer {
             let end = min(il + per, c.nLayer)
             let cb = buffer(tag)
             let e = cb.makeComputeCommandEncoder(
-                dispatchType: n == 1 ? .concurrent : .serial)!
-            let f = MetalEnc(ctx: ctx, e: e, concurrent: n == 1)
+                dispatchType: quick ? .concurrent : .serial)!
+            let f = MetalEnc(ctx: ctx, e: e, concurrent: quick)
             graphLayers(f, basePos: basePos, n: n,
                         marks: (il == 0 ? -1 : parts * il) ..< parts * end)
             e.endEncoding()
-            cb.commit()
-            queued.append(cb)
+            work.send(cb)
             if let onLayer {
                 cb.waitUntilCompleted()
                 emit(onLayer, end - 1, bXN, basePos: basePos, n: n)
@@ -640,13 +626,9 @@ public final class Gemma4MetalEngine {
             }
             il = end
         }
-        if !GPUGate.shared.settled(queued, tag, ctx, touching: kv) {
-            gpuFault = true
-        }
+        work.settle(tag, touching: kv)
         if Gemma4MetalEngine.timing {
-            let gpu = queued.reduce(0.0) { total, cb in
-                total + (cb.gpuEndTime - cb.gpuStartTime) * 1000
-            }
+            let gpu = (gpuSeconds - before) * 1000
             FileHandle.standardError.write(Data(
                 "chunk n=\(n) pos=\(basePos) gpu=\(Int(gpu))ms\n".utf8))
         }
@@ -655,9 +637,27 @@ public final class Gemma4MetalEngine {
 
     var serial = false
     private lazy var area = ArgArea(ctx)
-    private var graphs: [Int: Graph] = [:]
-    private lazy var wires = Wires(ctx: ctx, scratch: GemmaSlot.count)
+    private(set) var graphs: [Int: Graph] = [:]
+    private(set) lazy var wires = Wires(ctx: ctx, scratch: slotEnd)
+
+    private var slotEnd: Int {
+        experts == nil ? GemmaTrunkSlot.end : GemmaExpertSlot.end
+    }
     private var frame: [MTLBuffer] = []
+
+    private func scratch() -> [MTLBuffer] {
+        var out = SlotTable(slotEnd)
+        out.put(GemmaSlot.self, [
+            .x: bXN, .normed: bNormedN, .contrib: bContribN, .q: bQN,
+            .k: bKN, .v: bVN, .attnOut: bAttnOutN, .gateNull: bGateNullN,
+            .ffnGate: bFfnGateN, .ffnUp: bFfnUpN, .ple: bPleN,
+            .pleProj: bPleProjN, .pleGate: bPleGateN, .clamp: bClampN,
+            .blocks: bBlocks,
+        ])
+        out.put(GemmaTrunkSlot.self, [.wide: bLogitsN ?? bLogits])
+        if let experts { out.put(GemmaExpertSlot.self, experts.buffers) }
+        return out.list
+    }
 
     private func framed(_ vars: [Int]) -> GraphFrame {
         GraphFrame(bufs: frame, tensors: wires.tensors, refs: wires.refs,
@@ -672,10 +672,7 @@ public final class Gemma4MetalEngine {
                            normed: bNormed, logits: bLogits, clamp: bClamp),
                 regime, &wires)
             graphs[regime.key] = made
-            frame = [bXN, bNormedN, bContribN, bQN, bKN, bVN, bAttnOutN,
-                     bGateNullN, bFfnGateN, bFfnUpN, bPleN, bPleProjN,
-                     bPleGateN, bClampN, bBlocks, bLogitsN ?? bLogits]
-                + wires.fixed
+            frame = scratch() + wires.fixed
             let found = Verify.faults(
                 made, framed([rows ?? (regime.one ? 1 : capacity), 0, 0, 0,
                               1]))
@@ -683,13 +680,19 @@ public final class Gemma4MetalEngine {
             precondition(found.isEmpty, "the graph of the gemma engine has "
                          + "\(found.count) faults")
         }
-        if let wide = bLogitsN { frame[GemmaSlot.wide] = wide }
+        if let wide = bLogitsN { frame[GemmaTrunkSlot.wide.rawValue] = wide }
         return graphs[regime.key]!
+    }
+
+    private func few(_ n: Int) -> Int {
+        cfg.experts > 0 && n > 1 && n <= GemmaExpertLayer.few ? n : 0
     }
 
     private func graphLayers(_ f: MetalEnc, basePos: Int, n: Int,
                              marks: Range<Int>) {
-        let g = graph(GemmaRegime(one: n == 1, blocked: !unblocked))
+        let few = few(n)
+        let g = graph(GemmaRegime(one: n == 1, blocked: !unblocked, few: few),
+                      rows: few > 0 ? n : nil)
         let from = marks.lowerBound < 0 ? 0 : g.marks[marks.lowerBound]
         Runner.run(g, from ..< g.marks[marks.upperBound], f,
                    framed([n, basePos, basePos, 0, 1]), serial: serial)
@@ -719,7 +722,7 @@ public final class Gemma4MetalEngine {
     }
 
     // The final softcap is why nothing in the reference dump exceeds +/-30.
-    public func logits() -> [Float] {
+    package func logits() -> [Float] {
         let c = cfg
         let g = graph(GemmaRegime(one: true, blocked: false))
         let at = GemmaSlot.parts * c.nLayer
@@ -735,35 +738,26 @@ public final class Gemma4MetalEngine {
 
     // Rollback is INDEX-based: pools are pos-major and append-only, so a mark
     // is the position plus each pool's length and a rewind truncates to it.
-    public struct Bookmark: Sendable {
+    package struct Bookmark: Sendable {
         let pos: Int
-        let lens: [Int: Int]
+        let kv: PagedStore.Held
         let seed: [Float]
     }
 
-    public func bookmark() -> Bookmark {
-        var lens: [Int: Int] = [:]
-        for (il, pool) in kv { lens[il] = pool.len }
-        return Bookmark(pos: pos, lens: lens,
-                        seed: assist == nil ? [] : hidden())
+    package func bookmark() -> Bookmark {
+        Bookmark(pos: pos, kv: PagedStore.snapshot(kv, tails: false),
+                 seed: seed)
     }
 
-    public func restore(_ b: Bookmark) {
+    package func restore(_ b: Bookmark) {
         spool.queue = []
-        var reached = b.pos
-        for (il, n) in b.lens {
-            let pool = kv[il]!
-            pool.truncate(to: min(n, pool.addressableLength))
-            reached = min(reached, pool.len)
-        }
-        pos = kv.isEmpty ? b.pos : reached
-        let dst = bNormed.f32(cfg.nEmbd)
-        for i in b.seed.indices { dst[i] = b.seed[i] }
+        pos = PagedStore.restore(kv, b.kv, at: b.pos)
+        reseed(b.seed)
     }
 
     var stores: [Int: MetalKVPool] { kv }
 
-    public func attach(_ dir: URL) throws { try Park.attach(self, dir) }
+    package func attach(_ dir: URL) throws { try Park.attach(self, dir) }
 
     func parkLoad(_ r: inout StateBytes.Reader) -> ParkRows? {
         ParkRows.spans(&r)
@@ -772,18 +766,19 @@ public final class Gemma4MetalEngine {
     func adopt(_ parked: ParkRows?) {
         let at = parked?.pos ?? 0
         spool.queue = []
-        stopSignal.clear()
+        work.stop.clear()
         pos = at
         floor = at
         cycle = (0, 0)
         held = []
+        slots.keep([])
         if let (il, pool) = kv.min(by: { a, b in a.key < b.key }) {
             Diag.memory?("attach pos \(at) pool.\(il) len \(pool.len) "
                          + pool.probe)
         }
     }
 
-    public func export(_ dir: URL) throws { try Park.export(self, dir) }
+    package func export(_ dir: URL) throws { try Park.export(self, dir) }
 
     func parkHeader() -> Data {
         settle()
@@ -799,7 +794,7 @@ public final class Gemma4MetalEngine {
         return out
     }
 
-    public func flush(_ dir: URL) throws {
+    package func flush(_ dir: URL) throws {
         try Park.flush(self, dir)
         if let (il, pool) = kv.min(by: { a, b in a.key < b.key }) {
             Diag.memory?("flush pos \(pos) pool.\(il) len \(pool.len) "
@@ -807,29 +802,38 @@ public final class Gemma4MetalEngine {
         }
     }
 
-    public func detach() { Park.detach(self) }
+    package func detach() { Park.detach(self) }
 
     func detached() {
         pos = 0
         floor = 0
         cycle = (0, 0)
         held = []
+        slots.keep([])
     }
 
-    public var stateBytes: Int { PagedStore.bytes(kv) }
+    package var stateBytes: Int { PagedStore.bytes(kv) }
 
-    public func hidden() -> [Float] { Array(bNormed.f32(cfg.nEmbd)) }
+    package func hidden() -> [Float] { Array(bNormed.f32(cfg.nEmbd)) }
 
     // NO memory report here: one call per token, and the hook writes to stderr
     // and the log synchronously. The prefill path carries the reports.
     private func commit(_ cb: MTLCommandBuffer, _ tag: String) {
-        if !GPUGate.shared.submit(cb, tag, ctx, touching: kv,
-                                  timing: Gemma4MetalEngine.timing) {
-            gpuFault = true
-        }
+        work.commit(cb, tag, touching: kv)
     }
 }
 
-extension Gemma4MetalEngine: Steps {}
+extension Gemma4MetalEngine: MetalSteps {}
+
+extension Gemma4MetalEngine: Costed {
+
+    var costParts: CostParts {
+        CostParts(
+            keys: PagedStore.cost(kv),
+            later: MemoryCost(row: 0, fixed: 2 * PagedStore.page(kv)
+                                  + specN * cfg.nVocab * 4),
+            mark: cfg.nEmbd * 4)
+    }
+}
 
 extension Gemma4MetalEngine: Parked {}

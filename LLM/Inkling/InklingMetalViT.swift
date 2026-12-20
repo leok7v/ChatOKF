@@ -1,8 +1,8 @@
 import Foundation
 import Metal
 
-public final class InklingMetalViT {
-    public let cfg: InklingViTConfig
+package final class InklingMetalViT {
+    package let cfg: InklingViTConfig
     private let gguf: GGUF
     private let ctx: MetalContext
 
@@ -29,7 +29,7 @@ public final class InklingMetalViT {
     private var bufs: TowerBufs
     private var tower: Tower?
 
-    public convenience init(path: String) throws {
+    package convenience init(path: String) throws {
         let g = try GGUF(path: path)
         try self.init(g, ctx: try MetalContext(g))
     }
@@ -40,8 +40,11 @@ public final class InklingMetalViT {
                      "the Inkling tower runs simdgroup-matrix GEMMs; this "
                      + "GPU has none, so InklingChat.media should be nil")
         try context.prewarm(KernelFamily.vit)
+        func floats(_ name: String) throws -> [Float] {
+            try g.floats(g.tensor(name))
+        }
         func f32(_ name: String) throws -> MTLBuffer {
-            context.makeF32(Dense.floats(try g.tensor(name)))
+            context.makeF32(try floats(name))
         }
         func layer(_ il: Int) throws -> Layer {
             func t(_ s: String) throws -> GGUFTensor {
@@ -64,7 +67,7 @@ public final class InklingMetalViT {
                     scale1: b("ls1.weight"), scale2: b("ls2.weight")))
         }
         let k = (c.patchDim + 31) / 32 * 32
-        let raw = Dense.floats(try g.tensor("v.patch_embd.weight"))
+        let raw = try floats("v.patch_embd.weight")
         var padded = [Float](repeating: 0, count: c.embd * k)
         for o in 0..<c.embd {
             for i in 0..<c.patchDim {
@@ -72,8 +75,8 @@ public final class InklingMetalViT {
             }
         }
         let w = context.makeF32(padded)
-        var first = Dense.floats(try g.tensor("v.class_embd"))
-        let at = Dense.floats(try g.tensor("v.class_position_embd.weight"))
+        var first = try floats("v.class_embd")
+        let at = try floats("v.class_position_embd.weight")
         for i in 0..<first.count { first[i] += at[i] }
         cfg = c
         gguf = g
@@ -84,7 +87,7 @@ public final class InklingMetalViT {
         patchT = GGUFTensor(name: "v.patch_embd.weight", dims: [k, c.embd],
                             type: .f32, base: w.contents(),
                             byteCount: w.length)
-        posEmbd = Dense.floats(try g.tensor("v.position_embd.weight"))
+        posEmbd = try floats("v.position_embd.weight")
         cls = first
         preW = try f32("v.pre_ln.weight")
         preB = try f32("v.pre_ln.bias")
@@ -92,10 +95,11 @@ public final class InklingMetalViT {
         mm2 = try g.tensor("mm.2.weight")
         bufs = TowerBufs(context, capacity: 0, embd: c.embd, row: k,
                          ff: c.ff, out: 0, more: 3)
-        precondition(mm1.dims[0] == c.embd * c.merge * c.merge
-                     && mm2.dims[0] == mm1.dims[1],
-                     "the merge feeds mm.1 \(c.embd * c.merge * c.merge) "
-                     + "values, and mm.1 is \(mm1.dims), mm.2 \(mm2.dims)")
+        let fed = c.embd * c.merge * c.merge
+        if mm1.dims[0] != fed || mm2.dims[0] != mm1.dims[1] {
+            throw GGUFErr.parse("the merge feeds mm.1 of \(g.file) \(fed) "
+                + "values, and mm.1 is \(mm1.dims), mm.2 \(mm2.dims)")
+        }
     }
 
     private func ensure(_ n: Int) {
@@ -113,7 +117,7 @@ public final class InklingMetalViT {
             let c = cfg
             let e = c.embd
             let pairs = c.headDim / 2
-            let order = QwenViT.mergeOrderTable(h: h, w: w, merge: c.merge)
+            let order = TowerGrid.mergeOrderTable(h: h, w: w, merge: c.merge)
             let pos = InklingViT.positions(posEmbd, embd: e, side: c.side,
                                            gridW: w, gridH: h)
             let r = InklingViT.rope(gridW: w, gridH: h, headDim: c.headDim,
@@ -141,7 +145,7 @@ public final class InklingMetalViT {
         return tower!
     }
 
-    public func forward(_ p: InklingPixels,
+    package func forward(_ p: InklingPixels,
                         stop: () -> Bool = { Task.isCancelled })
         throws -> [Float] {
         let t = prepare(p)
@@ -151,7 +155,7 @@ public final class InklingMetalViT {
         return Array(bufs.out.f32(tokens * cfg.projDim))
     }
 
-    public func state(_ p: InklingPixels, layers k: Int) throws -> [Float] {
+    package func state(_ p: InklingPixels, layers k: Int) throws -> [Float] {
         let t = graph(prepare(p).tables, layers: k)
         try run(p, t, stop: { false })
         let e = cfg.embd

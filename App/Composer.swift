@@ -14,7 +14,7 @@ struct FocusRequest: Equatable {
 
 struct Composer: View {
 
-    @Bindable var model: ChatModel
+    let model: ChatModel
     @Binding var focus: FocusRequest
     @Binding var editing: Bool
     @ScaledMetric(relativeTo: .body) private var baseControl: CGFloat = 15
@@ -25,7 +25,7 @@ struct Composer: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var touch: CGFloat { sizeClass == .compact ? 1.35 : 1.0 }
 
-    private var scale: CGFloat { touch * model.textScale }
+    private var scale: CGFloat { touch * model.zoom.scale }
 
     private var controlSize: CGFloat { baseControl * scale }
     private var labelSize: CGFloat { baseLabel * scale }
@@ -33,7 +33,7 @@ struct Composer: View {
     private var sendSize: CGFloat { baseSend * scale }
 
     @ScaledMetric(relativeTo: .body) private var editorType: CGFloat = 1
-    private var editorScale: CGFloat { editorType * model.textScale }
+    private var editorScale: CGFloat { editorType * model.zoom.scale }
 
     private var editorFont: Font {
         .system(size: PromptEditor.points(editorScale))
@@ -54,17 +54,18 @@ struct Composer: View {
     }
 
     private var card: some View {
-        VStack(spacing: 8) {
-            ForEach(model.attachedImages) { img in imageChip(img) }
-            ForEach(model.attachedClips) { clip in clipChip(clip) }
-            ForEach(model.attachedDocs) { doc in docChip(doc) }
-            ForEach(model.convertingNames, id: \.self) { name in
+        @Bindable var draft = model.draft
+        return VStack(spacing: 8) {
+            ForEach(draft.images) { img in imageChip(img) }
+            ForEach(draft.clips) { clip in clipChip(clip) }
+            ForEach(draft.docs) { doc in docChip(doc) }
+            ForEach(draft.convertingNames, id: \.self) { name in
                 convertingChip(name)
             }
             if !model.remembered.isEmpty { rememberedNotes }
             if let warning = model.attachmentWarning { warningBanner(warning) }
-            PromptEditor(text: $model.input, editing: $editing,
-                         caret: $model.caret, focus: focus,
+            PromptEditor(text: $draft.input, editing: $editing,
+                         caret: $draft.caret, focus: focus,
                          disabled: isOS && model.listening,
                          minLines: 2, maxLines: Composer.maxLines,
                          scale: editorScale, hasHint: hinting,
@@ -74,11 +75,11 @@ struct Composer: View {
                          onPasteLarge: { text, at in
                              model.attachPastedText(text, at: at)
                          },
-                         onDropFiles: { model.handleDrop($0, at: model.caret) })
+                         onDropFiles: { urls in
+                             model.handleDrop(urls, at: draft.caret)
+                         })
                 .overlay(alignment: .topLeading) { ghost }
-                .onChange(of: model.input) { _, _ in
-                    model.reconcileAttachments()
-                }
+                .onChange(of: draft.input) { _, _ in draft.reconcile() }
             controls
         }
         .padding(10)
@@ -96,7 +97,8 @@ struct Composer: View {
     }
 
     private var hinting: Bool {
-        model.input.isEmpty && !model.followupHint.isEmpty && !model.busy
+        model.draft.input.isEmpty && !model.followupHint.isEmpty
+            && !model.busy
     }
 
     @ViewBuilder
@@ -108,7 +110,7 @@ struct Composer: View {
                 .lineLimit(2)
                 .padding(.top, 2)
                 .allowsHitTesting(false)
-        } else if model.input.isEmpty, !model.prefilling {
+        } else if model.draft.input.isEmpty, !model.prefilling {
             Text("Write a message…")
                 .font(editorFont)
                 .foregroundStyle(.secondary)
@@ -123,7 +125,7 @@ struct Composer: View {
     }
 
     private var composing: Bool {
-        isOS ? editing : !model.input.isEmpty
+        isOS ? editing : !model.draft.input.isEmpty
     }
 
     private func submitReturn() {
@@ -207,8 +209,8 @@ struct Composer: View {
                 .background {
                     if listening {
                         HeardRing(size: transportSize,
-                                  level: model.speechLevel,
-                                  hearing: model.hearingSpeech)
+                                  level: model.micReading.level,
+                                  hearing: model.micReading.speech)
                     }
                 }
         }
@@ -330,20 +332,8 @@ struct Composer: View {
         .help(tip)
     }
 
-    private func reserved(_ symbol: String,
-                          _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: slotSize, height: slotSize)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.tertiary)
-        .disabled(true)
-        .help("Coming soon")
-    }
-
     private func imageChip(_ img: ImageAttachment) -> some View {
-        removableChip(remove: { model.clearImage(img.id) }) {
+        removableChip(img.name, remove: { model.draft.remove(img.id) }) {
             thumb(img.thumbnail, or: "photo")
             Text(img.name)
             chipFile(img.file)
@@ -351,15 +341,19 @@ struct Composer: View {
     }
 
     private func removableChip<Lead: View>(
-        remove: @escaping () -> Void,
+        _ name: String, remove: @escaping () -> Void,
         @ViewBuilder _ lead: () -> Lead) -> some View {
         HStack(spacing: 6) {
             lead()
             Spacer()
             Button(action: remove) {
                 Image(systemName: "xmark.circle.fill")
+                    .frame(width: isOS ? 44 : nil, height: isOS ? 32 : nil,
+                           alignment: .trailing)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .modifier(Tappable(name: "Remove " + name, act: remove))
         }
         .appFont(.caption)
         .foregroundStyle(.secondary)
@@ -398,7 +392,7 @@ struct Composer: View {
     }
 
     private func clipChip(_ clip: ClipAttachment) -> some View {
-        removableChip(remove: { model.clearClip(clip.id) }) {
+        removableChip(clip.name, remove: { model.draft.remove(clip.id) }) {
             thumb(clip.thumbnail, or: clip.isVideo ? "film" : "waveform")
             Text(clip.name)
             chipFile(clip.file)
@@ -430,7 +424,7 @@ struct Composer: View {
     }
 
     private func docChip(_ doc: Doc) -> some View {
-        removableChip(remove: { model.clearDoc(doc.id) }) {
+        removableChip(doc.name, remove: { model.draft.remove(doc.id) }) {
             Image(systemName: "doc.text").frame(width: 24, height: 24)
             Text(doc.name).lineLimit(1).truncationMode(.middle)
             Text(ChatModel.readCost(model.readSeconds(doc)))
@@ -482,7 +476,7 @@ struct Composer: View {
 
     private var footnote: some View {
         Text(noteText)
-            .font(appTextFont(.footnote, max(model.textScale, 1)))
+            .font(appTextFont(.footnote, max(model.zoom.scale, 1)))
             .foregroundStyle(.primary)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
@@ -521,7 +515,7 @@ struct Composer: View {
         } else if model.speech.pack == .fetching {
             text = Words.say("Downloading the voice, %lld%%",
                              Int(model.speech.fetchFraction * 100))
-        } else if let note = model.packNote {
+        } else if let note = model.packs.note {
             text = note
         } else {
             text = plainFootnote
@@ -541,14 +535,14 @@ struct Composer: View {
     }
 
     private var listeningNote: String {
-        model.heardSeconds > 0.05
+        model.micReading.seconds > 0.05
             ? Words.say("%@  heard %.1fs", model.footStatus,
-                        model.heardSeconds)
+                        model.micReading.seconds)
             : model.footStatus
     }
 
     private var plainFootnote: String {
-        var text = model.typing || isOS
+        var text = !model.draft.input.isEmpty || isOS
             ? Words.say(Composer.caveat)
             : Words.say("Shift+Return for a new line.  %@",
                         Words.say(Composer.caveat))

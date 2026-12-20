@@ -227,6 +227,105 @@ private func spokenByCharacter(_ text: String) -> [String] {
         #expect(out == ["This one just trails off"])
     }
 
+    private static let apples = "\u{0423} \u{043C}\u{0435}\u{043D}\u{044F} "
+        + "25 \u{044F}\u{0431}\u{043B}\u{043E}\u{043A}."
+
+    @Test func aNumberBesideLettersThatAreNotLatinStaysAsDigits() {
+        #expect(spoken(SpeakableTextTests.apples + "\n")
+                == [SpeakableTextTests.apples])
+    }
+
+    @Test func aNumberIsExpandedInAnEnglishSentenceOnly() {
+        var german = SpeakableText(language: "de")
+        #expect(german.push("Ich habe 25 Bananen.\n").map { p in p.spoken }
+                == ["Ich habe 25 Bananen."])
+        var russian = SpeakableText(language: "ru")
+        #expect(russian.push("It cost 2,925.26 in 1999.\n")
+            .map { p in p.spoken } == ["It cost 2,925.26 in 1999."])
+        var british = SpeakableText(language: "en-GB")
+        #expect(british.push("I have 25.\n").map { p in p.spoken }
+                == ["I have twenty-five."])
+        #expect(SpokenNumbers.expand("50% of \u{03C0}") == "50% of \u{03C0}")
+        #expect(SpokenNumbers.expand("caf\u{00E9} 5") == "caf\u{00E9} five")
+    }
+
+    @Test func displayMathInBackslashBracketsIsDescribedNotRead() {
+        let block = "Look:\n\n\\[\n\\frac{a}{b}\n\\]\n\nDone.\n"
+        #expect(spoken(block) == ["Look:", "An equation.", "Done."])
+        #expect(spokenByCharacter(block) == spoken(block))
+        #expect(spoken("Before.\n\n\\[ x = 1 \\]\n\nAfter.\n")
+                == ["Before.", "An equation.", "After."])
+        #expect(spoken("Look:\n\n\\[\n\\frac{a}{b}\n")
+                == ["Look:", "An equation."])
+    }
+
+    @Test func inlineMathInBackslashMarksIsNotRead() {
+        #expect(spoken("The area \\(x^2\\) grows and \\[ y \\] too.\n")
+                == ["The area grows and too."])
+        #expect(spoken("An open \\( mark stays.\n")
+                == ["An open \\( mark stays."])
+    }
+
+    @Test func aBlockIsNotCutAtAStopBeforeItsLineEnds() {
+        let math = "Given:\n\n$$ a = 12. $$\n\nDone.\n"
+        #expect(spokenByCharacter(math) == ["Given:", "An equation.", "Done."])
+        let table = "| Step one. Do this | Cost |\n|---|---|\n| a | b |\n\n"
+            + "Done.\n"
+        #expect(spokenByCharacter(table) == ["A table.", "Done."])
+        #expect(spokenByCharacter(table) == spoken(table))
+    }
+
+    private static func early(_ text: String) -> [String] {
+        var s = SpeakableText()
+        var out: [Segment] = []
+        for ch in text { out.append(contentsOf: s.push(String(ch))) }
+        return out.map { p in p.spoken }
+    }
+
+    @Test func aSentenceWithNoSpaceAfterItsStopIsSpokenBeforeTheEnd() {
+        let first = "\u{4ECA}\u{65E5}\u{306F}\u{6674}\u{308C}\u{3067}\u{3059}"
+            + "\u{3002}"
+        let second = "\u{660E}\u{65E5}\u{306F}\u{96E8}\u{3067}\u{3059}\u{FF01}"
+        #expect(SpeakableTextTests.early(first + second + "\u{672C}")
+                == [first, second])
+        #expect(spoken(first + second) == [first, second])
+        let quoted = "\u{300C}\u{306F}\u{3044}\u{3002}\u{300D}\u{3068}"
+            + "\u{8A00}\u{3063}\u{305F}\u{3002}"
+        #expect(spoken(quoted) == [quoted])
+    }
+
+    @Test func aDandaAndAnArabicQuestionMarkEndASentence() {
+        let one = "\u{092F}\u{0939} \u{090F}\u{0915} \u{0939}\u{0948}\u{0964}"
+        let two = "\u{092F}\u{0939} \u{0926}\u{094B} \u{0939}\u{0948}\u{0964}"
+        #expect(SpeakableTextTests.early(one + " " + two + " ")
+                == [one, two])
+        let asked = "\u{0643}\u{064A}\u{0641} \u{062D}\u{0627}\u{0644}"
+            + "\u{0643}\u{061F}"
+        let told = "\u{0628}\u{062E}\u{064A}\u{0631}."
+        #expect(spoken(asked + " " + told + "\n") == [asked, told])
+    }
+
+    private static func pieces(_ parts: [String]) -> [String] {
+        var s = SpeakableText()
+        var out: [Segment] = []
+        for part in parts { out.append(contentsOf: s.push(part)) }
+        out.append(contentsOf: s.finish())
+        return out.map { p in p.spoken }
+    }
+
+    @Test func aDotInsideANameDoesNotEndASentence() {
+        #expect(SpeakableTextTests.pieces(
+            ["Open", " main", ".", "swift", " and", " example", ".", "com",
+             " now", "."]) == ["Open main.swift and example.com now."])
+        #expect(SpeakableTextTests.pieces(["Use", " Node", ".", "js", "."])
+                == ["Use Node.js."])
+        #expect(SpeakableTextTests.pieces(
+            ["Fruit,", " e", ".", "g", ".", " apples", ".", " Done", "."])
+                == ["Fruit, e.g. apples.", "Done."])
+        #expect(SpeakableTextTests.pieces(["It", " ends", ".", " Next", "."])
+                == ["It ends.", "Next."])
+    }
+
     @Test func emptyInputSaysNothing() {
         #expect(spoken("").isEmpty)
         #expect(spoken("\n\n   \n").isEmpty)

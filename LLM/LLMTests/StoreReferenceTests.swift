@@ -18,34 +18,140 @@ private final class ZeroEmbedder: Embedder {
     func tokens(_ text: String) -> [Int32] { [0, 1] }
 }
 
+private final class WordEmbedder: Embedder {
+    let dim = 10
+    let name = "words"
+    let queryPrefix = ""
+    let passagePrefix = ""
+    let relevanceFloor: Float = 0
+    let reranks = false
+    let duplicateAt: Float = 2
+    let mergeAt: Float = 2
+    let relateAt: Float = 2
+    let clusterAt: Float = 2
+
+    func tokens(_ text: String) -> [Int32] {
+        let words = text.lowercased().split(whereSeparator: { c in
+            !c.isLetter && !c.isNumber
+        })
+        return [0] + words.map { word in
+            Int32(fnv1a(Data(word.utf8)) % 1000) + 2
+        } + [1]
+    }
+
+    func states(_ text: String) -> [Float] {
+        tokens(text).flatMap { id in
+            (0..<dim).map { bit in
+                Float((Int(id) >> bit) & 1) + (bit == 0 ? 0.5 : 0)
+            }
+        }
+    }
+
+    func pooled(_ states: [Float]) -> [Float] {
+        var out = [Float](repeating: 0, count: dim)
+        for (at, value) in states.enumerated() { out[at % dim] += value }
+        let length = out.reduce(Float(0)) { sum, value in
+            sum + value * value
+        }.squareRoot()
+        return out.map { value in length > 0 ? value / length : 0 }
+    }
+
+    func embed(_ text: String) -> [Float] { pooled(states(text)) }
+}
+
 final class StoreReferenceTests: XCTestCase {
 
-    func testGrepRefusesHostilePatterns() throws {
-        for pattern in ["(a+)+$", "(.*)*", "((ab)*)+", "(a|aa)+", "(x*)?",
-                        "(?:a+)*"] {
-            XCTAssertTrue(Store.hostile(pattern), pattern)
+    private func ranked(_ store: Store) -> [String] {
+        store.tokenSearch("the cat number 150 eats fish", filter: Filter(),
+                          limit: 5).hits.map { hit in
+            hit.concept.id + String(format: " %.4f", hit.relevance)
         }
-        for pattern in ["Deco", "dec\\w+", "(foo|bar)", "\\d{3}-\\d{4}",
-                        "(https?://\\S+)", "(ab)*c", "[+*]+", "\\(a+\\)+",
-                        "(?:ab)+", "(cat)?s"] {
-            XCTAssertFalse(Store.hostile(pattern), pattern)
-        }
+    }
+
+    func testTheStatesOfTwoHundredNotesStayUnderTheBound() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(
-            "okf-grep-" + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        try ("---\ntype: Note\ntitle: Mesh\n---\n\nThree Deco X55 units.\n"
-             + String(repeating: "a", count: 40) + "\n")
-            .write(to: root.appendingPathComponent("mesh.md"),
-                   atomically: true, encoding: .utf8)
-        let store = Store(root: root, embedder: ZeroEmbedder())
-        store.load()
-        XCTAssertEqual(store.grep("Deco", limit: 3).map { hit in hit.text },
-                       ["Three Deco X55 units."])
-        XCTAssertEqual(store.grep("(a+)+$", limit: 3).count, 0)
+            "okf-held-" + UUID().uuidString, isDirectory: true)
+        let free = Store(root: root, embedder: WordEmbedder())
+        for n in 0..<200 {
+            _ = try free.write(
+                id: "chat/n\(n)", type: n % 4 == 0 ? "Page" : "Episode",
+                title: "Note \(n)", description: "about subject \(n)",
+                tags: [], body: "facts: the cat number \(n) eats fish"
+                    + String(repeating: " and sleeps", count: n % 7))
+        }
+        free.load()
+        let wanted = ranked(free)
+        let one = free.noteTokens(free.concepts[0]).count
+            * MemoryLayout<Float>.stride
+        XCTAssertGreaterThan(free.heldBytes, 100 * one,
+                             "with no bound the states of each note stay")
+        let bound = Store(root: root, embedder: WordEmbedder())
+        bound.stateBudget = 10 * one
+        bound.load()
+        XCTAssertEqual(ranked(bound), wanted)
+        XCTAssertEqual(ranked(bound), wanted)
+        XCTAssertGreaterThan(bound.heldBytes, 0)
+        XCTAssertLessThanOrEqual(bound.heldBytes, bound.stateBudget)
+        let passing = Store(root: root, embedder: WordEmbedder())
+        passing.unheld = ["Page", "Episode"]
+        passing.load()
+        XCTAssertEqual(ranked(passing), wanted)
+        XCTAssertEqual(passing.heldBytes, 0,
+                       "the states of a page outlive the recall")
         try? fm.removeItem(at: root)
     }
 
+    func testFrontmatterValuesReadBackEqual() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(
+            "okf-front-" + UUID().uuidString, isDirectory: true)
+        let store = Store(root: root, embedder: ZeroEmbedder())
+        let values = [
+            "Re: the plan: part 2", "\"Quoted\" at both \"ends\"",
+            "one line\nand a second line", "above\n---\nbelow", "---",
+            String(repeating: "word ", count: 13) + "- a dash after the wrap",
+            "[not a list]", "'single'", "two  spaces", " a space at each end ",
+            "a back\\slash and a \"quote\" inside", "status: deprecated",
+            "\"a back\\slash\tin quotes\"\r\nand a second line",
+        ]
+        for (n, value) in values.enumerated() {
+            _ = try store.write(id: "a/n\(n)", type: "Note", title: value,
+                                description: value, tags: ["t"],
+                                body: "Body.")
+        }
+        store.load()
+        XCTAssertEqual(store.concepts.count, values.count)
+        for (n, value) in values.enumerated() {
+            let got = store.concept("a/n\(n)")
+            XCTAssertEqual(got?.title, value)
+            XCTAssertEqual(got?.description, value)
+            XCTAssertEqual(got?.body, "Body.", value)
+            XCTAssertEqual(got?.tags, ["t"], value)
+            XCTAssertEqual(got?.isDeprecated, false, value)
+        }
+        try? fm.removeItem(at: root)
+    }
+
+    func testAKeptNoteHasOneFetchedLineAfterASecondWrite() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(
+            "okf-stamp-" + UUID().uuidString, isDirectory: true)
+        let store = Store(root: root, embedder: ZeroEmbedder())
+        for day in ["2026-12-01", "2026-12-08"] {
+            _ = try store.write(
+                id: "docs/lease", type: "Document", title: "Lease",
+                description: "", tags: [], body: "Body.",
+                adding: ["fetched: " + day + "T00:00:00Z", "sources:",
+                         "  - resource: document:Lease"],
+                dropping: MemoryStore.stamps)
+        }
+        store.load()
+        XCTAssertEqual(store.concept("docs/lease")?.extraFrontmatter, [
+            "fetched: 2026-12-08T00:00:00Z", "sources:",
+            "  - resource: document:Lease"])
+        try? fm.removeItem(at: root)
+    }
 
     static let fixture = URL(fileURLWithPath: TestWeights.repoRoot)
         .appendingPathComponent("LLM/LLMTests/okf-data", isDirectory: true)
@@ -96,14 +202,9 @@ final class StoreReferenceTests: XCTestCase {
         XCTAssertEqual(store.concepts.count, 157)
         XCTAssertEqual(store.embeddedCount, 0,
                        "the fixture's sidecar must load")
-        let verbs = [StoreText.map(store, ids: false),
-                     StoreText.search(store, queries: ["Deco X55"],
-                                      filter: Filter(), limit: 3),
-                     StoreText.grep(store.grep("Deco", limit: 3)),
-                     StoreText.dream(store, store.dream(limit: 4)),
-                     StoreText.stats(store, e)]
-        XCTAssertTrue(verbs.allSatisfy { text in !text.isEmpty })
-        XCTAssertTrue(verbs[1].contains("tech/wifi-mesh"), verbs[1])
+        let found = store.search(["Deco X55"], filter: Filter(), limit: 3)
+            .hits.map { hit in hit.concept.id }
+        XCTAssertTrue(found.contains("tech/wifi-mesh"), "\(found)")
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -142,6 +243,12 @@ final class StoreReferenceTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    private func found(_ store: Store, _ query: String) -> [String] {
+        store.search([query], filter: Filter(), limit: 8).hits.map { hit in
+            StoreText.line(store, hit)
+        }
+    }
+
     private func assertSameState(_ live: Store, _ full: Store,
                                  _ queries: [String], line: UInt = #line) {
         XCTAssertEqual(live.concepts.map { c in c.id },
@@ -162,11 +269,8 @@ final class StoreReferenceTests: XCTestCase {
                 "\(e.index) \(e.weight) \(e.terms)"
             }
             XCTAssertEqual(mine, theirs, query, line: line)
-            XCTAssertEqual(
-                StoreText.search(live, queries: [query], filter: Filter(),
-                                 limit: 8),
-                StoreText.search(full, queries: [query], filter: Filter(),
-                                 limit: 8), query, line: line)
+            XCTAssertEqual(found(live, query), found(full, query), query,
+                           line: line)
         }
     }
 
@@ -206,7 +310,8 @@ final class StoreReferenceTests: XCTestCase {
         live.reload(id: probe)
         XCTAssertEqual(live.embeddedCount, 1)
         assertSameState(live, fullyLoaded(root, e).store, queries)
-        _ = try live.purge(id: probe)
+        try FileManager.default.removeItem(
+            at: root.appendingPathComponent(probe + ".md"))
         live.reload(id: probe)
         XCTAssertEqual(live.embeddedCount, 0)
         XCTAssertNil(live.concept(probe))

@@ -172,6 +172,33 @@ final class ParserTruthTests: XCTestCase {
         }
     }
 
+    func testACommentWithNoCloseIsText() {
+        let got = blocks("Intro.\n\n<!-- opens a comment in HTML\n\n"
+                         + "More text.\n\n# Heading")
+        XCTAssertEqual(got.count, 4)
+        XCTAssertTrue(text(got.dropFirst().first)
+                          .contains("opens a comment in HTML"))
+        XCTAssertEqual(text(got.last), "Heading")
+        XCTAssertEqual(blocks("a\n<!-- open\nb").count, 1)
+    }
+
+    func testACommentClosedPastASealedBlockIsDroppedAtFinish() {
+        let md = "<!-- a\n\nmore\n\n-->\n\nend"
+        let stream = MarkdownStream()
+        for ch in md { stream.append(String(ch)) }
+        XCTAssertEqual(stream.finish().items.map { item in item.block },
+                       blocks(md))
+        XCTAssertEqual(blocks(md).count, 1)
+    }
+
+    func testTagPairsPastTheBoundStayLiteral() {
+        let deep = String(repeating: "<sub>", count: 20) + "x"
+            + String(repeating: "</sub>", count: 20)
+        XCTAssertTrue(text(blocks(deep).first).contains("<sub>"))
+        XCTAssertTrue(TeX.scriptsToUnicode(deep).contains("<sub>"))
+        XCTAssertEqual(text(blocks("a<sub>b<sub>c</sub></sub>").first), "abc")
+    }
+
     func testCarriageReturnsEndLines() {
         XCTAssertEqual(blocks("# A\rtext").count, 2)
     }

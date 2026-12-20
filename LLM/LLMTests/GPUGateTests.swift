@@ -34,6 +34,21 @@ final class GPUGateTests: XCTestCase {
         XCTAssertLessThan(took, 2 * paused + 0.2)
     }
 
+    func testAStopEndsTheWaitOfACriticalDevice() {
+        let gate = GPUGate.shared
+        gate.simulate(thermal: .critical, faultRate: 0)
+        let late = MetalStopSignal()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
+            late.raise()
+        }
+        let began = Date()
+        gate.pace(late)
+        let took = Date().timeIntervalSince(began)
+        XCTAssertGreaterThan(took, 0.3, "the critical state did not wait")
+        XCTAssertLessThan(took, 2 + Thermal.hotPause,
+                          "a Stop waited out the critical state")
+    }
+
     func testTheStagedRateFailsThatFractionAndReplaysFromTheSeed() {
         let gate = GPUGate.shared
         gate.simulate(thermal: nil, faultRate: 1)

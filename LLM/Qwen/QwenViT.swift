@@ -4,24 +4,24 @@ import Foundation
 // Mirrors llama.cpp clip_graph_qwen3vl; gated byte for byte against the
 // numpy reference by `chatokf-cli --vit`. No deepstack layers here.
 
-public struct QwenViTConfig {
-    public let imageSize: Int
-    public let patchSize: Int
-    public let merge: Int
-    public let embd: Int
-    public let ff: Int
-    public let layers: Int
-    public let heads: Int
-    public let eps: Float
-    public let mean: [Float]
-    public let std: [Float]
-    public let projDim: Int
+package struct QwenViTConfig {
+    package let imageSize: Int
+    package let patchSize: Int
+    package let merge: Int
+    package let embd: Int
+    package let ff: Int
+    package let layers: Int
+    package let heads: Int
+    package let eps: Float
+    package let mean: [Float]
+    package let std: [Float]
+    package let projDim: Int
 
-    public var side: Int { imageSize / patchSize }
-    public var patches: Int { side * side }
-    public var mergedTokens: Int { patches / (merge * merge) }
-    public var headDim: Int { embd / heads }
-    public var patchDim: Int { patchSize * patchSize * 3 }
+    package var side: Int { imageSize / patchSize }
+    package var patches: Int { side * side }
+    package var mergedTokens: Int { patches / (merge * merge) }
+    package var headDim: Int { embd / heads }
+    package var patchDim: Int { patchSize * patchSize * 3 }
 
     init(_ g: GGUF) throws {
         let v = "clip.vision."
@@ -42,7 +42,7 @@ public struct QwenViTConfig {
     }
 
     // Header-only probe: no weight materialization, so grid sizing is cheap.
-    public init(mmprojPath: String) throws {
+    package init(mmprojPath: String) throws {
         try self.init(try GGUF(path: mmprojPath))
     }
 }
@@ -59,23 +59,23 @@ private struct ViTLayer {
 
     init(_ g: GGUF, _ il: Int, _ e: Int, _ ff: Int) throws {
         func t(_ s: String) throws -> [Float] {
-            Dense.floats(try g.tensor("v.blk.\(il).\(s)"))
+            try g.floats(g.tensor("v.blk.\(il).\(s)"))
         }
         ln1w = try t("ln1.weight"); ln1b = try t("ln1.bias")
-        qkvW = QwenViT.transposed(try t("attn_qkv.weight"), 3 * e, e)
+        qkvW = TowerGrid.transposed(try t("attn_qkv.weight"), 3 * e, e)
         qkvB = try t("attn_qkv.bias")
-        outW = QwenViT.transposed(try t("attn_out.weight"), e, e)
+        outW = TowerGrid.transposed(try t("attn_out.weight"), e, e)
         outB = try t("attn_out.bias")
         ln2w = try t("ln2.weight"); ln2b = try t("ln2.bias")
-        upW = QwenViT.transposed(try t("ffn_up.weight"), ff, e)
+        upW = TowerGrid.transposed(try t("ffn_up.weight"), ff, e)
         upB = try t("ffn_up.bias")
-        downW = QwenViT.transposed(try t("ffn_down.weight"), e, ff)
+        downW = TowerGrid.transposed(try t("ffn_down.weight"), e, ff)
         downB = try t("ffn_down.bias")
     }
 }
 
-public final class QwenViT {
-    public let cfg: QwenViTConfig
+package final class QwenViT {
+    package let cfg: QwenViTConfig
     private let patchW: [Float]
     private let patchWPair: [Float]
     private let patchB: [Float]
@@ -95,30 +95,32 @@ public final class QwenViT {
         let pos: [Float]
     }
 
-    public init(path: String) throws {
+    package init(path: String) throws {
         let g = try GGUF(path: path)
         let c = try QwenViTConfig(g)
         cfg = c
-        let w0 = Dense.floats(try g.tensor("v.patch_embd.weight"))
-        let w1 = Dense.floats(try g.tensor("v.patch_embd.weight.1"))
+        func floats(_ name: String) throws -> [Float] {
+            try g.floats(g.tensor(name))
+        }
+        let w0 = try floats("v.patch_embd.weight")
+        let w1 = try floats("v.patch_embd.weight.1")
         var sum = w0
         vDSP_vadd(w0, 1, w1, 1, &sum, 1, vDSP_Length(w0.count))
         let pd = c.patchSize * c.patchSize * 3
-        patchW = QwenViT.transposed(sum, c.embd, pd)
-        patchWPair = QwenViT.transposed(QwenViT.pairKernel(w0, w1, embd: c.embd, pd: pd),
-                                    c.embd, 2 * pd)
-        patchB = Dense.floats(try g.tensor("v.patch_embd.bias"))
-        let pe = Dense.floats(try g.tensor("v.position_embd.weight"))
+        patchW = TowerGrid.transposed(sum, c.embd, pd)
+        patchWPair = TowerGrid.transposed(
+            QwenViT.pairKernel(w0, w1, embd: c.embd, pd: pd), c.embd, 2 * pd)
+        patchB = try floats("v.patch_embd.bias")
+        let pe = try floats("v.position_embd.weight")
         posEmbd = pe
-        postW = Dense.floats(try g.tensor("v.post_ln.weight"))
-        postB = Dense.floats(try g.tensor("v.post_ln.bias"))
+        postW = try floats("v.post_ln.weight")
+        postB = try floats("v.post_ln.bias")
         let mmIn = c.embd * c.merge * c.merge
-        mm0W = QwenViT.transposed(Dense.floats(try g.tensor("mm.0.weight")),
-                              mmIn, mmIn)
-        mm0B = Dense.floats(try g.tensor("mm.0.bias"))
-        mm2W = QwenViT.transposed(Dense.floats(try g.tensor("mm.2.weight")),
-                              c.projDim, mmIn)
-        mm2B = Dense.floats(try g.tensor("mm.2.bias"))
+        mm0W = TowerGrid.transposed(try floats("mm.0.weight"), mmIn, mmIn)
+        mm0B = try floats("mm.0.bias")
+        mm2W = TowerGrid.transposed(try floats("mm.2.weight"), c.projDim,
+                                    mmIn)
+        mm2B = try floats("mm.2.bias")
         let e = c.embd, f = c.ff
         blocks = try (0..<c.layers).map { il in try ViTLayer(g, il, e, f) }
         tables = QwenViT.tables(c, pe, h: c.side, w: c.side)
@@ -126,23 +128,8 @@ public final class QwenViT {
 
 
     static func mergeOrderTable(_ cfg: QwenViTConfig) -> [Int] {
-        mergeOrderTable(h: cfg.side, w: cfg.side, merge: cfg.merge)
-    }
-
-    // result[s] is the raster patch index at sequence slot s.
-    static func mergeOrderTable(h: Int, w: Int, merge m: Int) -> [Int] {
-        var order: [Int] = []
-        order.reserveCapacity(h * w)
-        for wi in 0..<(h / m) {
-            for wj in 0..<(w / m) {
-                for dy in 0..<m {
-                    for dx in 0..<m {
-                        order.append((m * wi + dy) * w + (m * wj + dx))
-                    }
-                }
-            }
-        }
-        return order
+        TowerGrid.mergeOrderTable(h: cfg.side, w: cfg.side,
+                                  merge: cfg.merge)
     }
 
     static func ropeTables(_ cfg: QwenViTConfig, _ order: [Int])
@@ -254,7 +241,7 @@ public final class QwenViT {
 
     private static func tables(_ cfg: QwenViTConfig, _ posEmbd: [Float],
                                h: Int, w: Int) -> Tables {
-        let order = mergeOrderTable(h: h, w: w, merge: cfg.merge)
+        let order = TowerGrid.mergeOrderTable(h: h, w: w, merge: cfg.merge)
         let rope = ropeTables(cfg, order, w: w)
         return Tables(h: h, w: w, order: order, cos: rope.cos, sin: rope.sin,
                       pos: positionTable(posEmbd, embd: cfg.embd, h: h, w: w))
@@ -268,17 +255,17 @@ public final class QwenViT {
     }
 
     // pixels are HWC, already (v - mean) / std.
-    public func forward(pixels: [Float]) -> [Float] {
+    package func forward(pixels: [Float]) -> [Float] {
         forward(pixels: pixels, gridH: cfg.side, gridW: cfg.side)
     }
 
-    public func forward(pixels: [Float], gridH: Int, gridW: Int) -> [Float] {
+    package func forward(pixels: [Float], gridH: Int, gridW: Int) -> [Float] {
         let t = prepare(h: gridH, w: gridW)
         return run(QwenViT.patchRows(pixels, cfg, t.order, w: t.w),
                    cfg.patchDim, patchW, t)
     }
 
-    public func forward(pair a: [Float], _ b: [Float], gridH: Int,
+    package func forward(pair a: [Float], _ b: [Float], gridH: Int,
                         gridW: Int) -> [Float] {
         let t = prepare(h: gridH, w: gridW)
         return run(QwenViT.pairRows(a, b, cfg, t.order, w: t.w),
@@ -390,13 +377,6 @@ public final class QwenViT {
         var out = [Float](repeating: 0, count: n * cfg.projDim)
         matmul(h, mm2W, n, cfg.projDim, inDim, &out)
         addBias(&out, mm2B, n)
-        return out
-    }
-
-    // ggml [out][in] row-major -> [in][out], so products are plain mmul.
-    static func transposed(_ a: [Float], _ rows: Int, _ cols: Int) -> [Float] {
-        var out = [Float](repeating: 0, count: a.count)
-        vDSP_mtrans(a, 1, &out, 1, vDSP_Length(cols), vDSP_Length(rows))
         return out
     }
 

@@ -368,6 +368,25 @@ struct VoiceEarTests {
         #expect(talk.barged == 1, "speech after the clicks was not heard")
     }
 
+    @Test func aFalseTriggerDoesNotLoseTheNextWords() {
+        let ear = VoiceEar(rate: VoiceEarTests.rate, maxSeconds: 30,
+                           settleSeconds: 1)
+        _ = VoiceEarTests.feed(ear, VoiceEarTests.noise(1.1, level: 0.0002))
+        ear.reads(true)
+        ear.voiceStarted()
+        let clatter = VoiceEarTests.feed(
+            ear, VoiceEarTests.noise(3, level: 0.0002, seed: 2)
+                + VoiceEarTests.noise(0.4, level: 0.0028, seed: 3))
+        #expect(clatter.barged == 0, "a clatter at -56 dBFS stopped the voice")
+        let talk = VoiceEarTests.feed(
+            ear, VoiceEarTests.voice(2, level: 0.03)
+                + VoiceEarTests.noise(1.5, level: 0.0002, seed: 4))
+        #expect(talk.barged == 1, "the talk stopped the voice \(talk.barged)x")
+        #expect(talk.said.count == 1,
+                "the words after a false trigger gave \(talk.said.count)")
+        #expect((talk.said.first?.seconds ?? 0) > 1.9)
+    }
+
     @Test func aDeclinedBargeInKeepsTheWatch() {
         let ear = VoiceEar(rate: VoiceEarTests.rate, maxSeconds: 30,
                            settleSeconds: 1)

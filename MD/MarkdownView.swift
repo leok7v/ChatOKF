@@ -208,14 +208,14 @@ private struct ImageBlock: View {
     }
 
     private func load() async {
-        var req = URLRequest(url: url)
-        req.setValue(ImagePrefetch.userAgent, forHTTPHeaderField: "User-Agent")
-        let decoded = try? await URLSession.shared.data(for: req).0
-        if let decoded, let img = platformDecodeImage(decoded) {
-            image = img
-        } else {
-            failed = true
-        }
+        image = await blockImage(url)
+        failed = image == nil
+    }
+}
+
+func blockImage(_ url: URL) async -> Image? {
+    await ImagePrefetch.fetch([url])[url].flatMap { bytes in
+        platformDecodeImage(bytes)
     }
 }
 
@@ -239,7 +239,7 @@ private struct MathBlock: View {
             typeset(layout)
         } else {
             // The engine refused it; the Unicode spelling beats a gap.
-            SelectableText(TeX.render(tex, display: true),
+            SelectableText(TeX.render(tex),
                            font: FontRole.body(style.bodySize).platformFont,
                            selectable: style.selectable)
                 .frame(maxWidth: .infinity, alignment: .center)

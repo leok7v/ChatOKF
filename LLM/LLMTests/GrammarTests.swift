@@ -21,29 +21,6 @@ final class GrammarTests: XCTestCase {
         XCTAssertFalse(g.accepts(bytes("<toolcall><function=x>")))
     }
 
-    func testToolCallNamedPinsName() {
-        let g = Grammar.toolCallNamed(["get_time", "search"])
-        let good = "<tool_call><function=get_time>"
-            + "</function></tool_call>"
-        XCTAssertTrue(g.accepts(bytes(good)))
-        let bad = "<tool_call><function=delete>"
-            + "</function></tool_call>"
-        XCTAssertFalse(g.accepts(bytes(bad)))
-    }
-
-    func testTypedToolCallEnforcesScalar() {
-        let params = [GrammarParam(name: "enabled", type: .boolean)]
-        let g = Grammar.toolCallTyped(params)
-        let good = "<tool_call><function=set>"
-            + "<parameter=enabled>true</parameter>"
-            + "</function></tool_call>"
-        XCTAssertTrue(g.accepts(bytes(good)))
-        let bad = "<tool_call><function=set>"
-            + "<parameter=enabled>maybe</parameter>"
-            + "</function></tool_call>"
-        XCTAssertFalse(g.accepts(bytes(bad)))
-    }
-
     func testCanStopDeadPermissive() {
         let g = Grammar.toolCall()
         XCTAssertFalse(g.dead)
@@ -85,15 +62,5 @@ final class GrammarTests: XCTestCase {
         var logits = [Float](repeating: 0, count: 5)
         g.maskLogits(maskVocab(), &logits)
         XCTAssertEqual(logits, [Float](repeating: 0, count: 5))
-    }
-
-    func testUtf8RangeAcceptsInsideRejectsOutside() {
-        let b = GrammarBuilder()
-        b.utf8Range(0x00A1, 0x00FF)
-        b.match()
-        let g = Grammar(b.program)
-        XCTAssertTrue(g.accepts(bytes("\u{00E9}")))   // e-acute, in range
-        XCTAssertFalse(g.accepts(bytes("A")))          // ASCII, below range
-        XCTAssertFalse(g.accepts(bytes("\u{0100}")))   // above range
     }
 }

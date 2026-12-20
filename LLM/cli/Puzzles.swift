@@ -101,8 +101,8 @@ private func puzzleRuns(_ model: String, _ cap: Int,
         backend: chat.backend(), template: chat.chatTemplate,
         system: "You are a helpful assistant.",
         vocabSize: chat.tokenizer.vocabCount,
-        presets: SamplingPresets.greedy, enableThinking: true,
-        reasoningEffort: "on", maxTokens: cap)
+        presets: SamplingPresets.greedy,
+        settings: ChatSettings(thinking: true, effort: "on", maxTokens: cap))
     err("ready (Metal/GPU; vocab \(chat.tokenizer.vocabCount)).\n")
     var runs: [PuzzleRun] = []
     for puzzle in PuzzleGate.puzzles {
@@ -338,7 +338,8 @@ private func spaced(_ thing: String) -> String {
     let session = ChatSession(
         backend: loaded.backend, template: loaded.template,
         system: RecallBench.system, vocabSize: loaded.vocabCount,
-        presets: SamplingPresets.greedy, maxTokens: 64, seed: seed,
+        presets: SamplingPresets.greedy,
+        settings: ChatSettings(maxTokens: 64), seed: seed,
         context: contextVal)
     let explain = Int(args.value("--explain") ?? "") ?? 0
     let names = Set(RecallBench.names)
@@ -379,8 +380,13 @@ private func spaced(_ thing: String) -> String {
                 + "explain why \(turn.asked.key)'s thing is the \(pick)."
             for await piece in session.reply(why) { said += piece }
             let end = session.lastMetrics.endReason
-            try await session.resume(saved)
             print("explain \(i + 1) [\(end)] \(said)")
+            do {
+                try await session.resume(saved)
+            } catch {
+                print("explain \(i + 1): the saved state was refused "
+                      + "(\(error)), the chat keeps this exchange")
+            }
         }
         _ = try await session.replay([ChatSession.ReplayTurn(
             prompt: turn.question,

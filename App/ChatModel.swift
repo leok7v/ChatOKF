@@ -36,52 +36,45 @@ import UniformTypeIdentifiers
     }() {
         didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme") }
     }
-    var textZoom: Int = ChatModel.clampZoom(
-        UserDefaults.standard.integer(forKey: "textZoom")) {
-        didSet { UserDefaults.standard.set(textZoom, forKey: "textZoom") }
-    }
-    static let zoomLimit = 2
-
-    static func clampZoom(_ notches: Int) -> Int {
-        min(max(notches, -zoomLimit), zoomLimit)
+    var zoom = Zoom(UserDefaults.standard.integer(forKey: "textZoom")) {
+        didSet { UserDefaults.standard.set(zoom.notch, forKey: "textZoom") }
     }
 
-    var textScale: CGFloat { ChatModel.zoomScale(textZoom) }
-
-    static func zoomScale(_ notch: Int) -> CGFloat {
-        1 + CGFloat(notch) / 10
+    private func flashZoom(_ zoom: Zoom) {
+        flashHUD(shown: Words.say("Zoom %lld%%", Int(zoom.scale * 100)))
     }
 
-    static func zoomNotch(nearest scale: CGFloat) -> Int {
-        clampZoom(Int(((min(max(scale, 0.5), 2) - 1) * 10).rounded()))
+    @ObservationIgnored private var pinchFrom: Zoom?
+    @ObservationIgnored private var pinchShown: Zoom?
+
+    func pinch(by magnification: CGFloat) {
+        let from = pinchFrom ?? zoom
+        pinchFrom = from
+        let want = Zoom(nearest: from.scale * magnification)
+        if want != pinchShown {
+            pinchShown = want
+            flashZoom(want)
+        }
     }
 
-    func flashZoom(_ notch: Int) {
-        flashHUD(shown: Words.say("Zoom %lld%%",
-                                  Int(ChatModel.zoomScale(notch) * 100)))
+    func pinchEnded(by magnification: CGFloat) {
+        zoom = Zoom(nearest: (pinchFrom ?? zoom).scale * magnification)
+        pinchFrom = nil
+        pinchShown = nil
     }
 
-    var canZoomIn: Bool { textZoom < ChatModel.zoomLimit }
-    var canZoomOut: Bool { textZoom > -ChatModel.zoomLimit }
-    var atDefaultZoom: Bool { textZoom == 0 }
-
-    func zoomIn() { if canZoomIn { textZoom += 1 } }
-    func zoomOut() { if canZoomOut { textZoom -= 1 } }
-    func resetZoom() { textZoom = 0 }
-
-    var input = ""
-    var caret = 0
-    var attachedImages: [ImageAttachment] = []
-    var attachedDocs: [Doc] = []
-    private(set) var converting = 0
-    var attachedClips: [ClipAttachment] = []
+    let draft = Draft()
     var status = "loading model..."
     var ready: Bool { session.hasSession && !compiling }
     var busy: Bool { engineBusy || sendTask != nil }
     var replaying = false
     var locked: Bool { busy && !replaying }
     @ObservationIgnored var resumeAfterLoad: UUID?
-    var resumeAsk: String?
+    var resumeAsk: String? {
+        didSet {
+            if oldValue != nil, resumeAsk == nil { resumeAfterLoad = nil }
+        }
+    }
 
     private var engineBusy: Bool {
         genTask != nil || session.metaTaskRunning
@@ -93,7 +86,7 @@ import UniformTypeIdentifiers
 
     var voiceReady: Bool {
         lastTurnSpoken && canHear && !busy && !listening
-            && !speech.engaged && input.isEmpty
+            && !speech.engaged && draft.input.isEmpty
     }
 
     private(set) var lastTurnSpoken = false
@@ -155,16 +148,26 @@ import UniformTypeIdentifiers
                                 Double(bytes) / 1_048_576)
     }
     let speech = VoiceSession()
-    var listening = false
-    var heardSeconds = 0.0
-    var hearingSpeech = false
-    var speechLevel = 0.0
+    private(set) var talk = VoiceTalk.closed
+    private var dictating = false
+    var conversing: Bool { talk.conversing }
+    var listening: Bool {
+        get { talk.listening || dictating }
+        set { dictating = newValue }
+    }
+
+    struct MicReading {
+        var seconds = 0.0
+        var speech = false
+        var level = 0.0
+    }
+
+    private(set) var micReading = MicReading()
     var prefilling = false
     var consulting = false
     var thinkLabel = Words.say("Thinking")
     var footStatus = Words.say("Thinking")
-    var eulaAccepted = UserDefaults.standard.bool(forKey: ChatModel.eulaKey)
-    var accepted = UserDefaults.standard.bool(forKey: "disclaimerAccepted")
+    private(set) var agreed = Agreement.stored
     private static func startModel() -> String {
         let asked = Flags.value("model") ?? ""
         let saved = asked.isEmpty
@@ -174,142 +177,28 @@ import UniformTypeIdentifiers
         return known.contains(saved) ? saved : Models.start
     }
     var modelName: String = ChatModel.startModel()
-    var downloadName: String? = nil
-    var downloading = false {
-        didSet { holdAwake() }
-    }
-    var downloadDone: Int64 = 0
-    var downloadTotal: Int64 = 0
-    @ObservationIgnored private var downloadBase: Int64 = -1
-    var downloadFailure: String? = nil
-    @ObservationIgnored private var downloadFallback: String? = nil
+    let fetch = ModelFetch()
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
-    @ObservationIgnored private var downloadBegan = Date()
-    @ObservationIgnored private var parkedAt: Date?
-    @ObservationIgnored private var parkedSeconds = 0.0
 
-    func sceneActive(_ active: Bool) {
-        if !active && isOS { endConversation() }
+    enum Scene { case active, inactive, background }
+
+    nonisolated static func sceneEndsConversation(_ scene: Scene,
+                                                  phone: Bool) -> Bool {
+        phone && scene == .background
+    }
+
+    func sceneChanged(_ scene: Scene, phone: Bool = isOS) {
+        let active = scene == .active
+        if ChatModel.sceneEndsConversation(scene, phone: phone) {
+            endConversation()
+            endDictation()
+        }
         if active { downloads.restartClock() }
-        if downloading, !active, parkedAt == nil {
-            parkedAt = Date()
-        } else if downloading, active, let since = parkedAt {
-            parkedSeconds += Date().timeIntervalSince(since)
-            parkedAt = nil
-            phaseStart = Date()
-            downloadBase = downloadDone
-        }
+        fetch.sceneChanged(active: active)
     }
 
-    var downloadFailed: Bool {
-        get { downloadFailure != nil }
-        set {
-            if !newValue {
-                downloadFailure = nil
-                restorePrior()
-            }
-        }
-    }
-
-    enum Sidecar: CaseIterable {
-        case encoder, voice, hearing
-
-        var label: String { Words.say(english) }
-
-        var english: String {
-            let out: String
-            switch self {
-            case .encoder: out = "memory encoder"
-            case .voice: out = "text to speech"
-            case .hearing: out = "speech to text"
-            }
-            return out
-        }
-
-        var bytes: Int64 {
-            let out: Int64
-            switch self {
-            case .encoder: out = EncoderPack.bytes
-            case .voice: out = VoicePack.chosen.bytes
-            case .hearing: out = HearingPack.bytes
-            }
-            return out
-        }
-
-        var onDisk: Bool {
-            let out: Bool
-            switch self {
-            case .encoder: out = EncoderPack.onDisk
-            case .voice: out = VoicePack.onDisk
-            case .hearing: out = HearingPack.onDisk
-            }
-            return out
-        }
-
-        var page: URL {
-            let out: URL
-            switch self {
-            case .encoder: out = EncoderPack.page
-            case .voice: out = VoicePack.page
-            case .hearing: out = HearingPack.page
-            }
-            return out
-        }
-
-        var sizeText: String {
-            ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        }
-
-        func fetch(_ onProgress: @escaping @Sendable (HubFetch.Status) -> Void)
-            async -> String? {
-            let out: String?
-            switch self {
-            case .encoder:
-                out = await EncoderPack.fetch(background: isOS,
-                                              onProgress: onProgress)
-            case .voice:
-                out = await VoicePack.fetch(onProgress: onProgress)
-            case .hearing:
-                out = await HearingPack.fetch(onProgress: onProgress)
-            }
-            return out
-        }
-    }
-
-    var sidecarsMissing: [Sidecar] {
-        Sidecar.allCases.filter { pack in !pack.onDisk }
-    }
-
-    private(set) var packFetch: Sidecar?
-    private(set) var packFraction = 0.0
-    @ObservationIgnored private var plannedBytes: Int64 = 0
+    private(set) var packs = PackFetch.none
     @ObservationIgnored private var sidecarTask: Task<Void, Never>?
-
-    var packNote: String? {
-        packFetch.map { pack in
-            Words.say("Downloading %@, %lld%%", pack.label,
-                      Int(packFraction * 100))
-        }
-    }
-
-    static func barProgress(done: Int64, total: Int64, planned: Int64)
-        -> (done: Int64, total: Int64) {
-        (done, max(planned, total))
-    }
-
-    static func plannedBytes(_ name: String) -> Int64 {
-        ModelCatalog.source(name)?.bytes ?? 0
-    }
-
-    func observeDownload(_ s: HubFetch.Status) {
-        if downloadBase < 0 {
-            downloadBase = s.done
-        }
-        let bar = ChatModel.barProgress(done: s.done, total: s.total,
-                                        planned: plannedBytes)
-        downloadDone = bar.done
-        downloadTotal = bar.total
-    }
 
     private func fetchable(_ pack: Sidecar) -> Bool {
         !pack.onDisk && !(pack == .voice && speech.pack == .fetching)
@@ -326,15 +215,14 @@ import UniformTypeIdentifiers
     }
 
     private func fetchSidecars() async {
-        for pack in sidecarsMissing
+        for pack in Sidecar.missing
         where !Task.isCancelled && fetchable(pack) {
             await fetchPack(pack)
         }
     }
 
     private func fetchPack(_ pack: Sidecar) async {
-        packFetch = pack
-        packFraction = 0
+        packs = .running(pack, 0)
         let pace = Paced(milliseconds: 100)
         let failure = await pack.fetch { s in
             if pace.due(final: s.done >= s.total), s.total > 0 {
@@ -342,7 +230,7 @@ import UniformTypeIdentifiers
                 Task { @MainActor in self.carry(pack, fraction) }
             }
         }
-        packFetch = nil
+        packs = .ended(packs.fraction)
         Diag.shared.report(.net, "[sidecar] \(pack.english): "
             + (failure ?? "landed"))
         adoptSidecars()
@@ -360,22 +248,20 @@ import UniformTypeIdentifiers
     }
 
     private func fetchModel(_ name: String) async -> String? {
-        phaseStart = Date()
-        downloadBegan = phaseStart
-        downloadBase = -1
-        parkedSeconds = 0
-        parkedAt = parkedAt.map { _ in phaseStart }
+        fetch.restart()
         let pace = Paced(milliseconds: 100)
         return await session.fetch(name: name) { s in
             if pace.due(final: s.done >= s.total) {
-                Task { @MainActor in self.observeDownload(s) }
+                Task { @MainActor in
+                    self.fetch.observe(done: s.done, total: s.total)
+                }
             }
         }
     }
 
     private func carry(_ pack: Sidecar, _ fraction: Double) {
-        if packFetch == pack {
-            packFraction = fraction
+        if packs.pack == pack {
+            packs = .running(pack, fraction)
             if pack == .voice { speech.carrying(fraction) }
         }
     }
@@ -387,7 +273,7 @@ import UniformTypeIdentifiers
     }
 
     private func ensureSidecars() {
-        if sidecarTask == nil, !downloading, !sidecarsMissing.isEmpty {
+        if sidecarTask == nil, !fetch.running, !Sidecar.missing.isEmpty {
             sidecarTask = Task { @MainActor in
                 await fetchSidecars()
                 sidecarTask = nil
@@ -395,32 +281,15 @@ import UniformTypeIdentifiers
         }
     }
 
-    var downloadFraction: Double {
-        downloadTotal > 0 ? Double(downloadDone) / Double(downloadTotal) : 0
-    }
-
-    var downloadCounter: String {
-        Words.say("%@ of %@ GB",
-                  String(format: "%.1f", Double(downloadDone) / 1_000_000_000),
-                  String(format: "%.1f",
-                         Double(downloadTotal) / 1_000_000_000))
-    }
-
     var canSend: Bool {
-        let text = input.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        let has = !text.isEmpty || !attachedImages.isEmpty
-            || !attachedDocs.isEmpty || !attachedClips.isEmpty
-        return ready && (!turnLive || stopPressed) && pendingSend == nil
-            && has
+        ready && (!turnLive || stopPressed) && pendingSend == nil
+            && draft.asks
     }
 
     var turnLive: Bool { genTask != nil || sendTask != nil }
     private(set) var stopPressed = false
     var showsStop: Bool { turnLive && !stopPressed && !priming }
     private(set) var pendingSend: Task<Void, Never>?
-
-    var typing: Bool { !input.isEmpty }
 
     static let bytesPerToken = 3.5
 
@@ -462,10 +331,10 @@ import UniformTypeIdentifiers
     }
 
     var attachmentWarning: String? {
-        let docTokens = attachedDocs.reduce(0) { sum, doc in
+        let docTokens = draft.docs.reduce(0) { sum, doc in
             sum + Int(Double(doc.content.utf8.count) / Self.bytesPerToken)
         }
-        let total = attachedImages.count * session.perImageTokens + docTokens
+        let total = draft.images.count * session.perImageTokens + docTokens
         var result: String? = nil
         if total >= Self.warnTokens {
             let secs = Double(total) / prefillRate
@@ -489,8 +358,7 @@ import UniformTypeIdentifiers
         return Transcriber.languages.contains(code) ? code : nil
     }()
     var canAttachVideo: Bool {
-        session.modalities.video
-            && !attachedClips.contains { c in c.isVideo }
+        session.modalities.video && !draft.hasVideo
     }
 
     private static let documentTypes: [UTType] = [.plainText, .pdf]
@@ -503,24 +371,6 @@ import UniformTypeIdentifiers
         if canAttachImages { out.append(.image) }
         if canAttachAudio { out.append(.audio) }
         if canAttachVideo { out.append(.movie) }
-        return out
-    }
-
-    var hasAttachments: Bool {
-        !attachedImages.isEmpty || !attachedClips.isEmpty
-            || !attachedDocs.isEmpty
-    }
-
-    var attachGlyph: String {
-        var out = "plus"
-        if !attachedClips.isEmpty {
-            out = attachedClips.contains(where: { c in c.isVideo })
-                ? "film.fill" : "waveform"
-        } else if !attachedImages.isEmpty {
-            out = "photo.fill"
-        } else if !attachedDocs.isEmpty {
-            out = "doc.text.fill"
-        }
         return out
     }
 
@@ -544,26 +394,28 @@ import UniformTypeIdentifiers
 
     var micInUse: Bool { listening || conversing || micOpening.pending }
 
+    let siteQuestion = SiteQuestion()
+
     init() {
+        session.siteAsker = siteQuestion
+        siteQuestion.handsFree = { [weak self] in self?.conversing ?? false }
+        siteQuestion.chat = { [weak self] in self?.messages ?? [] }
+        fetch.onPhase = { [weak self] in self?.holdAwake() }
         speech.onEnabledChanged = { [weak self] in self?.voiceChanged() }
         speech.onMuted = { [weak self] in
             self?.flashNote(ChatModel.mutedNote, seconds: 6)
         }
-        speech.onDuplexLost = { [weak self] in
-            if self?.conversing == true {
-                self?.endConversation()
-                self?.flashNote("Microphone off")
-            }
+        speech.onCancelCarried = { [weak self] in
+            self?.sidecarTask?.cancel()
         }
+        speech.onDuplexLost = { [weak self] in self?.step(.lost) }
     }
 
     private func voiceChanged() {
         if !speech.enabled { endConversation() }
         if ready, speech.enabled != session.voiceRules {
-            if messages.isEmpty, !busy {
-                newChat()
-            } else {
-                session.pushThinking(thinkingActive, resetIfFresh: false)
+            applySettings()
+            if !messages.isEmpty || busy {
                 flashNote(speech.enabled
                           ? "Voice rules from the next new chat"
                           : "Voice rules off from the next new chat")
@@ -575,21 +427,6 @@ import UniformTypeIdentifiers
         Self.benchPrompt.isEmpty ? thinking : Self.benchThinking
     }
 
-    var downloadSizeText: String {
-        let bytes = downloadName.flatMap { name in
-            ModelCatalog.source(name)?.bytes
-        } ?? 0
-        return ByteCountFormatter.string(fromByteCount: bytes,
-                                         countStyle: .file)
-    }
-
-    var downloadPage: URL? {
-        downloadName.flatMap { name in ModelCatalog.source(name) }
-            .flatMap { src in
-                URL(string: "https://huggingface.co/" + src.repo)
-            }
-    }
-
     var compiling = false
 
     var loadError: String? = nil
@@ -598,53 +435,23 @@ import UniformTypeIdentifiers
         didSet { session.webAccess = webAccess }
     }
 
-    var totalRecall: Bool {
-        get { session.memories.enabled }
-        set { session.memories.enabled = newValue }
-    }
-
-    var backupMemories: Bool {
-        get { session.memories.backup }
-        set { session.memories.backup = newValue }
-    }
-
-    var memoriesSupported: Bool { Memories.supported }
+    var memories: Memories { session.memories }
 
     func forgetAllMemories() {
-        session.memories.forgetAll()
+        session.forgetMemories(begun: !messages.isEmpty,
+                               current: currentConversationId)
         flashNote("Memories forgotten")
     }
 
-    var memoriesOn: Bool { session.memories.active }
-
-    var memoryList: [MemoryRow] { session.memories.list }
-
-    var memoryTrash: [MemoryRow] { session.memories.trashed }
-
-    var memoryRevision: Int { session.memories.revision }
-
-    func memoryNote(_ id: String) -> MemoryNote? {
-        session.memories.note(detail: id)
-    }
-
-    func memories(from conversation: UUID) -> [MemoryRow] {
-        session.memories.notes(from: conversation)
-    }
-
-    func forgetMemory(_ id: String) {
-        Task { await session.memories.trash(id) }
-    }
-
-    func restoreMemory(_ id: String) {
-        Task { await session.memories.restore(id) }
-    }
-
-    func deleteMemoryForever(_ id: String) {
-        Task { await session.memories.deleteForever(id) }
-    }
-
-    func emptyMemoriesTrash() {
-        Task { await session.memories.emptyTrash() }
+    func edit(memories edit: TrashEdit<String>) {
+        Task {
+            switch edit {
+            case .trash(let id): await memories.trash(id)
+            case .restore(let id): await memories.restore(id)
+            case .deleteForever(let id): await memories.deleteForever(id)
+            case .emptyTrash: await memories.emptyTrash()
+            }
+        }
     }
 
     enum Access { case offline, full }
@@ -709,7 +516,7 @@ import UniformTypeIdentifiers
 
     private(set) var reasoningLive = false
 
-    var working: Bool { waiting || replaying || converting > 0 }
+    var working: Bool { waiting || replaying || draft.converting > 0 }
 
     private(set) var recalling = false
     var priming: Bool { session.priming }
@@ -738,6 +545,7 @@ import UniformTypeIdentifiers
                          docs: [DocRef]) {
         var shown = Message(fromUser: true, text: display, prompt: prompt)
         shown.docs = docs
+        shown.web = webAccess
         messages.append(shown)
         pendingAsk = shown.id
     }
@@ -751,23 +559,28 @@ import UniformTypeIdentifiers
 
     func downloadForResume() {
         if let name = resumeAsk {
+            let id = resumeAfterLoad
             resumeAsk = nil
-            if !downloading, !downloads.running(name),
+            if !fetch.running, !downloads.running(name),
                ModelCatalog.source(name) != nil {
-                downloadName = name
+                resumeAfterLoad = id
+                fetch.ask(name)
             }
         }
     }
 
     func setSearchProvider(_ provider: SearchProvider, _ on: Bool) {
         provider.set(on)
-        session.pushTools()
+        applySettings()
     }
 
     func setAccess(web: Bool) {
         webAccess = web
-        session.pushTools()
+        applySettings()
     }
+
+    private func applySettings() { session.apply(sessionConfig()) }
+
     var thinking: Bool = UserDefaults.standard
         .object(forKey: "thinking") as? Bool ?? false {
         didSet { UserDefaults.standard.set(thinking, forKey: "thinking") }
@@ -831,6 +644,12 @@ import UniformTypeIdentifiers
     var statusLine: Bool = UserDefaults.standard.bool(forKey: "statusLine") {
         didSet { UserDefaults.standard.set(statusLine, forKey: "statusLine") }
     }
+    var experimental: Bool = Models.trials {
+        didSet {
+            Models.trials = experimental
+            shelf.changed()
+        }
+    }
     var resumable: Bool = Flags.on("resumable") {
         didSet { Flags.store("resumable", resumable) }
     }
@@ -843,25 +662,19 @@ import UniformTypeIdentifiers
         }
     }
     var storage: StorageReport { session.storage }
-    var showsStorage: Bool { session.storage.anything || downloadedModels > 1 }
+    var showsStorage: Bool { session.storage.anything || shelf.count > 1 }
 
-    @ObservationIgnored private var downloadedCache:
-        (revision: Int, count: Int)?
-
-    var downloadedModels: Int {
-        var count: Int
-        if let cached = downloadedCache, cached.revision == diskRevision {
-            count = cached.count
-        } else {
-            count = Models.downloaded.count
-            downloadedCache = (diskRevision, count)
-        }
-        return count
-    }
+    let shelf = ModelShelf()
 
     func refreshStorage() { session.refreshStorage() }
-    var showSettings = false
-    var showDebug = false
+
+    enum Screen: Equatable {
+        case chat
+        case settings(direct: Bool)
+        case debug
+    }
+
+    var screen = Screen.chat
     var settingsCategory: SettingsView.Category = .system
     var optionDown = false
     var unlocked: Bool { statusLine && optionDown }
@@ -928,8 +741,7 @@ import UniformTypeIdentifiers
             reasoningEffort = level
             UserDefaults.standard.set(level.rawValue,
                                       forKey: Self.effortKey(modelName))
-            Session.wipePrecook()
-            session.pushReasoningEffort(level.wire(session.effortLevels))
+            applySettings()
             flashHUD(shown: messages.isEmpty
                      ? Words.say("Reasoning: %@", level.label)
                      : Words.say("Reasoning: %@, from the next chat",
@@ -950,10 +762,26 @@ import UniformTypeIdentifiers
         didSet {
             stopPressed = stopPressed && turnLive
             holdAwake()
+            writeOwedNote()
         }
     }
     var sendTask: Task<Void, Never>? {
-        didSet { stopPressed = stopPressed && turnLive }
+        didSet {
+            stopPressed = stopPressed && turnLive
+            writeOwedNote()
+        }
+    }
+
+    private func writeOwedNote() {
+        if !turnLive, benchTask == nil {
+            session.writeOwedNote { [weak self] in self?.noted() }
+        }
+    }
+
+    private func noted() {
+        extractedAt = Date()
+        transcriptDirty = true
+        commitCurrent()
     }
     private static let benchPrompt = Flags.value("bench-prompt") ?? ""
     private static let benchTokens = Flags.int("bench-tokens") ?? 128
@@ -1031,7 +859,7 @@ import UniformTypeIdentifiers
     static let captureConsent = 600.0
     static let viewSteps: Set<String> = [
         "sidebar", "chats", "memories", "trash", "back", "note", "closenote",
-        "delete", "confirm",
+        "delete", "confirm", "restore",
     ]
 
     private func stage(_ step: String) {
@@ -1051,19 +879,105 @@ import UniformTypeIdentifiers
             } ?? .system
             stage("close")
             openSettings()
+        } else if head == "picker" {
+            showModels()
         } else if head == "close" {
             closeSettings()
             stage("close")
         } else if head == "wait" {
             let seconds = Double(parts.count > 1 ? parts[1] : "") ?? 1
             try? await Task.sleep(for: .seconds(seconds))
+        } else if head == "tap" {
+            _ = await Taps.shared.tap(parts.count > 1 ? parts[1] : "",
+                                      hold: ChatModel.stageHold)
+        } else if head == "option" {
+            optionDown = true
+            _ = await Taps.shared.tap(parts.count > 1 ? parts[1] : "",
+                                      hold: ChatModel.stageHold)
+            optionDown = false
         } else if ChatModel.viewSteps.contains(head) {
             stage(head)
         } else {
+            let rest = parts.count > 1 ? parts[1] : ""
+            let spoken = await voiced(head, rest)
+            handled = spoken || drafted(head, rest) || networked(head)
+        }
+        if handled, head != "wait", !ChatModel.liveSteps.contains(head) {
+            try? await Task.sleep(for: .seconds(ChatModel.stageHold))
+        }
+        return handled
+    }
+
+    static let liveSteps: Set<String> = ["say", "when", "mic", "send"]
+    static let whenLimit = 90.0
+
+    var talkName: String {
+        String("\(talk)".prefix { c in c != "(" })
+    }
+
+    private func voiced(_ head: String, _ rest: String) async -> Bool {
+        var handled = true
+        if head == "room" {
+            SoundTape.shared.open()
+        } else if head == "say" {
+            SoundTape.shared.say(
+                ChatModel.audio(ChatModel.cachedFile(rest)))
+        } else if head == "when" {
+            await reach(rest)
+        } else if head == "mic" {
+            toggleMic()
+        } else if head == "send" {
+            send()
+        } else if head == "home" {
+            sceneChanged(.background, phone: true)
+        } else if head == "unplug" {
+            step(.lost)
+        } else {
             handled = false
         }
-        if handled, head != "wait" {
-            try? await Task.sleep(for: .seconds(ChatModel.stageHold))
+        return handled
+    }
+
+    private func reach(_ name: String) async {
+        let began = Date()
+        var waited = 0.0
+        while talkName != name, waited < ChatModel.whenLimit {
+            try? await Task.sleep(for: .milliseconds(50))
+            waited = Date().timeIntervalSince(began)
+        }
+        Diag.shared.report(.turn, String(
+            format: "[when] %@ %@ after %.2fs",
+            talkName == name ? "ok" : "FAULT", name, waited))
+    }
+
+    private func drafted(_ head: String, _ rest: String) -> Bool {
+        var handled = true
+        if head == "pinch", let size = Double(rest) {
+            pinch(by: size)
+            pinchEnded(by: size)
+        } else if head == "attach",
+                  let sample = PictureSample.all.first(where: { s in
+                      s.id == rest
+                  }), let data = sample.data {
+            attachImage(data, name: sample.file + ".jpg", at: draft.caret)
+        } else if head == "type" {
+            draft.write(draft.input + rest)
+        } else {
+            handled = false
+        }
+        return handled
+    }
+
+    private func networked(_ head: String) -> Bool {
+        var handled = true
+        if head == "offline" {
+            WebTape.cut()
+        } else if head == "online" {
+            WebTape.stop()
+        } else if head == "dismiss" {
+            dismissFailure()
+        } else {
+            handled = false
         }
         return handled
     }
@@ -1098,41 +1012,30 @@ import UniformTypeIdentifiers
     // where tg is still 0, so the raw metric blinks 0.0 at the reader.
     private var lastPP = 0.0
     private var lastTG = 0.0
-    @ObservationIgnored private var phaseStart = Date()
 
-    static let eulaKey = "eulaAccepted.2026-09-12"
-
-    func acceptEULA() {
-        eulaAccepted = true
-        UserDefaults.standard.set(true, forKey: ChatModel.eulaKey)
-        load(name: modelName)
+    func agree(to agreement: Agreement) {
+        agreed.insert(agreement)
+        agreement.store()
+        if agreement == .eula { load(name: modelName) }
     }
 
-    func accept() {
-        accepted = true
-        UserDefaults.standard.set(true, forKey: "disclaimerAccepted")
-    }
-
-    var gemmaTermsAccepted = GemmaTerms.accepted
-
-    func acceptGemmaTerms() {
-        GemmaTerms.accept()
-        gemmaTermsAccepted = true
+    func mayFetch(_ name: String) -> Bool {
+        !GemmaTerms.applies(to: name) || agreed.contains(.gemma)
     }
 
     func load(name: String) {
         if !compiling {
             loadError = nil
             Task.detached {
-                _ = ChatModel.pictureThumbs
-                _ = ChatModel.sampleClipThumb
+                _ = PictureSample.thumbs
+                _ = Sample.clipThumb
             }
-            Session.pruneUnavailable(
-                keeping: Set(downloads.items.keys).union([name]))
+            Session.pruneUnavailable(keeping: keptOnLoad(name))
             let setDir = ModelCatalog.localSet(name, in: Bundle.modelStore())
             if previewFirst, ModelCatalog.source(name) != nil {
-                downloadName = name
+                fetch.ask(name)
                 status = "download required"
+                startScript()
             } else if let setDir, ModelCatalog.isComplete(setDir) {
                 if let path = ModelCatalog.ggufPath(name,
                                                     in: Bundle.modelStore()) {
@@ -1144,13 +1047,17 @@ import UniformTypeIdentifiers
                     loadError = Words.say(Session.prepFailed)
                 }
             } else if ModelCatalog.source(name) != nil {
-                downloadName = name
+                fetch.ask(name)
                 status = "download required"
                 if Flags.on("download") { beginFirst(name) }
             } else {
                 loadError = Words.say("Model %@ is not available.", name)
             }
         }
+    }
+
+    func keptOnLoad(_ name: String) -> Set<String> {
+        Set(downloads.items.keys).union(downloads.stored).union([name])
     }
 
     func sessionConfig() -> Session.SessionConfig {
@@ -1164,7 +1071,6 @@ import UniformTypeIdentifiers
 
     private func loadReady(name: String, path: String) async {
         compiling = true
-        phaseStart = Date()
         loadError = nil
         let error = await session.buildGguf(name: name, path: path)
         if let error {
@@ -1178,7 +1084,7 @@ import UniformTypeIdentifiers
                 speech.demoVoice = demo.answer
             }
             if !Self.benchPrompt.isEmpty {
-                session.toolRunnerOverride = BenchRunner()
+                session.toolRunnerOverride = ToolSet([])
             }
             Instrument.timed("makeSession") {
                 session.makeSession(sessionConfig()) { [weak self] e in
@@ -1214,10 +1120,16 @@ import UniformTypeIdentifiers
                 Self.arm(demo)
                 flashNote("Demo armed: quit, start recording, tap the icon",
                           seconds: 30)
-            } else if demo != nil, scriptTask == nil, !scripted {
-                scripted = true
-                scriptTask = Task { @MainActor in await self.runScript() }
+            } else {
+                startScript()
             }
+        }
+    }
+
+    private func startScript() {
+        if demo != nil, scriptTask == nil, !scripted {
+            scripted = true
+            scriptTask = Task { @MainActor in await self.runScript() }
         }
     }
 
@@ -1241,6 +1153,9 @@ import UniformTypeIdentifiers
                                 capture: false)
         await readTask?.value
         await session.awaitPrimed()
+        if let tape = Flags.value("web-tape"), !tape.isEmpty {
+            WebTape.play(ChatModel.cachedFile(tape))
+        }
         scriptedVoice = demo.spoken
         if demo.spoken {
             speech.warm()
@@ -1273,12 +1188,18 @@ import UniformTypeIdentifiers
                 newChat()
             } else if line == "think" {
                 toggleThinking()
+            } else if line == "web" {
+                cycleAccess()
+            } else if line.hasPrefix("site:") {
+                siteQuestion.script(step: String(line.dropFirst(5)))
             } else if line == "video" {
-                runVideoSample()
+                run(.video)
             } else if line == "picture" {
-                runPictureSample()
+                if let sample = pictureSample ?? PictureSample.all.first {
+                    run(.picture(sample))
+                }
             } else if line == "document" {
-                await runDocumentSample()?.value
+                await run(.document)?.value
             } else if line == "listen" {
                 voice()
             } else if line == "reopen" {
@@ -1287,8 +1208,7 @@ import UniformTypeIdentifiers
                     try? await Task.sleep(for: .seconds(2))
                 }
             } else {
-                input = line
-                caret = input.utf16.count
+                draft.write(line)
                 if !demo.ask.isEmpty {
                     Diag.shared.report(.turn, "[demo] ask \(step)")
                     await speech.read(line, voice: demo.ask)
@@ -1296,7 +1216,10 @@ import UniformTypeIdentifiers
                 }
                 send()
             }
-            await settled()
+            if !ChatModel.liveSteps.contains(
+                line.split(separator: ":").first.map(String.init) ?? "") {
+                await settled()
+            }
             if let cut {
                 await interrupt(after: cut)
             } else if demo.spoken || demo.gap > 0 {
@@ -1308,6 +1231,8 @@ import UniformTypeIdentifiers
                 step, String(line.prefix(40)).debugDescription,
                 Date().timeIntervalSince(began),
                 statsLabel.isEmpty ? "-" : statsLabel, messages.count))
+            Diag.shared.report(.turn, "[facts] \(step) "
+                               + ScreenFacts(self).line)
         }
         if demo.spoken { speech.endRecording() }
         if demo.capture {
@@ -1348,9 +1273,8 @@ import UniformTypeIdentifiers
             if let text {
                 Diag.shared.report("[read-file] \(name): \(text.utf8.count) bytes")
                 attachDoc(name, text, at: 0, from: ChatModel.keep(url, name))
-                input += Self.readPrompt.isEmpty ? "Summarize this document."
-                                                 : Self.readPrompt
-                caret = input.utf16.count
+                draft.write(draft.input + (Self.readPrompt.isEmpty
+                    ? "Summarize this document." : Self.readPrompt))
                 send()
                 await settled()
             } else {
@@ -1447,14 +1371,15 @@ import UniformTypeIdentifiers
                 await sendTask?.value
                 await genTask?.value
                 await session.awaitPrimed()
-                await session.pushSpeculation(false)
+                var plain = sessionConfig()
+                plain.drafts = false
+                await session.apply(plain).value
                 Diag.shared.report("[bench] cooling \(Self.benchCool)s")
                 try? await Task.sleep(for: .seconds(Self.benchCool))
             }
             benchPieces = 0
             benchMetrics = nil
-            input = text
-            caret = input.utf16.count
+            draft.write(text)
             let faulted = ChatModel.majorFaults()
             send()
             await sendTask?.value
@@ -1512,49 +1437,45 @@ import UniformTypeIdentifiers
     }
 
     func confirmDownload() {
-        if let name = downloadName, ModelCatalog.source(name) != nil,
+        if let name = fetch.asked, ModelCatalog.source(name) != nil,
            !downloads.running(name) {
-            downloadFallback = Session.isOnDisk(modelName)
+            let back = Session.isOnDisk(modelName)
                 ? modelName : downloadedFallback()
-            speech.cancelFetch()
+            let voice = speech.yieldFetch()
             let quiet = sidecarTask
             quiet?.cancel()
             commitSwitch(name)
-            downloadName = nil
-            downloading = true
-            downloadDone = 0
-            downloadTotal = 0
-            downloadBase = -1
-            plannedBytes = ChatModel.plannedBytes(name)
-            phaseStart = Date()
-            downloadBegan = phaseStart
-            parkedAt = nil
-            parkedSeconds = 0
+            fetch.begin(planned: ModelFetch.planned(name), back: back)
             status = "downloading \(name)…"
             fetchTask = Task { @MainActor in
+                await voice?.value
                 await quiet?.value
                 let failure = await fetchSteps(ChatModel.downloadSteps(
-                    name, packs: sidecarsMissing.filter { pack in
+                    name, packs: Sidecar.missing.filter { pack in
                         fetchable(pack)
                     }))
-                downloading = false
-                if failure == nil { diskRevision += 1 }
-                if failure == nil, !Task.isCancelled {
-                    Self.saveSeconds("download", name,
-                        Date().timeIntervalSince(self.downloadBegan)
-                            - self.parkedSeconds)
-                    if let path = ModelCatalog.ggufPath(
-                        name, in: Bundle.modelStore()) {
-                        await self.loadReady(name: name, path: path)
-                    } else {
-                        self.downloadFailure = Words.say(
-                            "%@: download failed, check your connection",
-                            Models.display(name))
-                    }
-                } else if let failure, !Task.isCancelled {
-                    self.downloadFailure = Words.say(
-                        "%@: %@", Models.display(name), Words.say(failure))
-                }
+                await fetchEnded(name, failure, back: back)
+            }
+        }
+    }
+
+    private func fetchEnded(_ name: String, _ failure: String?,
+                            back: String?) async {
+        fetch.end()
+        if failure == nil { shelf.changed() }
+        if !Task.isCancelled {
+            if let failure {
+                fetch.end(ModelFetch.Failure(
+                    text: Words.say("%@: %@", Models.display(name),
+                                    Words.say(failure)), back: back))
+            } else if let path = ModelCatalog.ggufPath(
+                name, in: Bundle.modelStore()) {
+                await loadReady(name: name, path: path)
+            } else {
+                fetch.end(ModelFetch.Failure(
+                    text: Words.say(
+                        "%@: download failed, check your connection",
+                        Models.display(name)), back: back))
             }
         }
     }
@@ -1566,14 +1487,15 @@ import UniformTypeIdentifiers
                 status = "loading model…"
                 load(name: name)
             } else {
-                downloadName = name
+                fetch.ask(name)
             }
         }
     }
 
     func cancelDownload() {
         let fallback = ready ? nil : downloadedFallback()
-        downloadName = nil
+        fetch.withdraw()
+        resumeAfterLoad = nil
         if let fallback {
             commitSwitch(fallback)
             status = "loading model…"
@@ -1581,16 +1503,20 @@ import UniformTypeIdentifiers
         }
     }
 
-    var canAbortDownload: Bool { downloadFallback != nil }
-
     func abortDownload() {
         fetchTask?.cancel()
-        restorePrior()
+        restorePrior(fetch.back)
     }
 
-    private func restorePrior() {
-        if let back = downloadFallback, Session.isOnDisk(back) {
-            downloadName = nil
+    func dismissFailure() {
+        let back = fetch.failure?.back
+        fetch.forgive()
+        restorePrior(back)
+    }
+
+    private func restorePrior(_ back: String?) {
+        if let back, Session.isOnDisk(back) {
+            fetch.withdraw()
             commitSwitch(back)
             status = "loading model…"
             load(name: back)
@@ -1614,14 +1540,8 @@ import UniformTypeIdentifiers
         genTask?.cancel()
         endConversation()
         session.releaseSession(parking: liveConversation)
-        for img in attachedImages {
-            input = AttachmentRefs.scrub(img.name, from: input)
-        }
-        attachedImages = []
-        attachedClips = []
-        attachmentSerials = [:]
-        clampCaret()
-        downloading = false
+        draft.dropMedia()
+        fetch.end()
         compiling = false
         loadError = nil
         // The identity goes with the messages, or the next conversation
@@ -1640,34 +1560,14 @@ import UniformTypeIdentifiers
         lastPP = 0
         lastTG = Session.storedTG(name)
         modelName = name
-        installedCache = nil
         session.modelName = name
         UserDefaults.standard.set(name, forKey: "modelName")
         usedSamples = ChatModel.usedSamples(for: name)
         reasoningEffort = ChatModel.effort(for: name)
     }
 
-    private(set) var diskRevision = 0
-
-    @ObservationIgnored private var offeredCache:
-        (revision: Int, unlocked: Bool, names: [String])?
-
-    func offered(unlocked: Bool) -> [String] {
-        var names: [String]
-        if let cached = offeredCache, cached.revision == diskRevision,
-           cached.unlocked == unlocked {
-            names = cached.names
-        } else {
-            names = Models.offered(unlocked: unlocked)
-            offeredCache = (diskRevision, unlocked, names)
-        }
-        return names
-    }
-
-    func isDownloaded(_ name: String) -> Bool { Session.isOnDisk(name) }
-
     func deleteModel(_ name: String) {
-        let free = !busy && !downloading && !downloads.running(name)
+        let free = !busy && !fetch.running && !downloads.running(name)
         if free, name == modelName, let next = chosenModel {
             chosenModel = nil
             switchModel(next)
@@ -1675,7 +1575,7 @@ import UniformTypeIdentifiers
         if free, name != modelName {
             if chosenModel == name { chosenModel = nil }
             Session.erase(name)
-            diskRevision += 1
+            shelf.changed()
         }
     }
 
@@ -1685,55 +1585,39 @@ import UniformTypeIdentifiers
 
     private var previewFirst = Flags.on("first-run")
 
-    var fetching: Bool { downloading || downloads.active }
+    var fetching: Bool { fetch.running || downloads.active }
 
-    var firstRun: Bool { previewFirst || downloadedModels == 0 }
+    var firstRun: Bool { previewFirst || shelf.count == 0 }
 
     func fetchHelpers() { ensureSidecars() }
 
     func beginFirst(_ name: String) {
-        downloadName = name
-        if GemmaTerms.applies(to: name), !gemmaTermsAccepted {
-            firstTerms = true
-        } else {
+        fetch.ask(name)
+        if mayFetch(name) {
             confirmDownload()
+        } else {
+            firstTerms = true
         }
     }
 
     func agreeFirstTerms() {
-        acceptGemmaTerms()
+        agree(to: .gemma)
         firstTerms = false
         confirmDownload()
     }
 
     func abortFirst() {
         fetchTask?.cancel()
-        downloadName = modelName
+        fetch.ask(modelName)
         status = "download required"
     }
 
-    @ObservationIgnored private var installedCache:
-        (revision: Int, names: [String])?
-
-    var installedModels: [String] {
-        var names: [String]
-        if let cached = installedCache, cached.revision == diskRevision {
-            names = cached.names
-        } else {
-            names = Models.cards(Models.all, using: modelName)
-                .filter { name in Session.isOnDisk(name) }
-            installedCache = (diskRevision, names)
-        }
-        return names
-    }
-
     private(set) var chosenModel: String?
-    private(set) var settingsDirect = false
 
     var selectedModel: String { chosenModel ?? modelName }
 
     func choose(_ name: String) {
-        if !compiling, !downloading, Session.isOnDisk(name),
+        if !compiling, !fetch.running, Session.isOnDisk(name),
            !downloads.running(name) {
             chosenModel = name == modelName ? nil : name
         }
@@ -1752,21 +1636,20 @@ import UniformTypeIdentifiers
 
     func showModels() {
         settingsCategory = .models
-        openSettings()
-        settingsDirect = true
+        screen = .settings(direct: true)
     }
 
     func download(_ name: String) {
         if !Session.isOnDisk(name), ModelCatalog.source(name) != nil,
            !downloads.running(name) {
-            if GemmaTerms.applies(to: name), !gemmaTermsAccepted {
-                termsFor = name
-            } else {
+            if mayFetch(name) {
                 downloads.start(name, with: session) {
                     [weak self] name, failure, cancelled in
                     self?.fetched(name, failure, cancelled)
                 }
                 holdAwake()
+            } else {
+                termsFor = name
             }
         }
     }
@@ -1787,7 +1670,7 @@ import UniformTypeIdentifiers
     }
 
     func agreeTerms() {
-        acceptGemmaTerms()
+        agree(to: .gemma)
         if let name = termsFor {
             termsFor = nil
             download(name)
@@ -1796,7 +1679,7 @@ import UniformTypeIdentifiers
 
     func fetched(_ name: String, _ failure: String?, _ cancelled: Bool) {
         if failure == nil, !cancelled {
-            diskRevision += 1
+            shelf.changed()
             flashNote(shown: Words.say("%@ is ready", Models.display(name)),
                       seconds: 6)
         } else if let failure, !cancelled {
@@ -1804,7 +1687,7 @@ import UniformTypeIdentifiers
                                        Words.say(failure)),
                       seconds: 8)
         } else if cancelled {
-            diskRevision += 1
+            shelf.changed()
         }
         holdAwake()
     }
@@ -1818,7 +1701,10 @@ import UniformTypeIdentifiers
         }
     }
 
-    var liveConversation: UUID? { readOnly ? nil : currentConversationId }
+    var liveConversation: UUID? {
+        readOnly || !Session.worthAFile(messages)
+            ? nil : currentConversationId
+    }
 
     func newChat() {
         Footprint.report(.load, "newChat begin")
@@ -1837,7 +1723,7 @@ import UniformTypeIdentifiers
         messages = []
         traceEvents = []
         statsLabel = ""
-        attachmentSerials = [:]
+        draft.restartNames()
         transcriptSerial += 1
         let running = genTask
         if let running {
@@ -1858,66 +1744,55 @@ import UniformTypeIdentifiers
     }
 
     private func runMetaTurns() {
-        let chars = messages.reduce(0) { sum, m in sum + m.text.count }
-        let titled = !readOnly && generatedTitle == nil
-            && messages.count >= 2 && chars > 200
         let remembers = session.memories.active && messages.count >= 2
             && (!scriptedVoice || Memories.folder != ChatModel.ownNotes)
-        let conversation = remembers ? conversationNote : nil
-        let pictures = remembers && !lastTurnImages.isEmpty
-            ? Session.PictureNote(
+        var asks: [Session.MetaAsk] = []
+        if generatedTitle == nil, Session.worthAFile(messages) {
+            asks.append(.title)
+        }
+        if offersFollowupHint, !scriptedVoice { asks.append(.followup) }
+        if remembers, !lastTurnImages.isEmpty {
+            asks.append(.picture(Session.PictureNote(
                 names: lastTurnImages.map { img in img.file },
                 stamp: NoteFind.stamp(lastTurnImages.first?.data ?? Data()),
-                answer: messages.last?.text ?? "")
-            : nil
+                answer: messages.last?.text ?? "")))
+        }
+        if remembers, let note = conversationNote { asks.append(.note(note)) }
         lastTurnImages = []
-        let hinted = offersFollowupHint && !scriptedVoice
-        if !readOnly, titled || hinted || conversation != nil
-            || pictures != nil {
-            session.runMetaTurns(
-                titled: titled, wantsFollowup: hinted,
-                conversation: conversation, pictures: pictures,
-                onTitle: { [weak self] t in
-                    self?.generatedTitle = t
-                    self?.transcriptDirty = true
-                    self?.commitCurrent()
-                },
-                onFollowup: { [weak self] hint in
-                    self?.followupHint = hint
-                    if !hint.isEmpty {
-                        self?.transcriptDirty = true
-                        self?.commitCurrent()
-                    }
-                },
-                onNoted: { [weak self] in
-                    self?.extractedAt = Date()
-                    self?.transcriptDirty = true
-                    self?.commitCurrent()
-                })
+        if !readOnly, !asks.isEmpty {
+            session.runMetaTurns(asks) { [weak self] answer in
+                self?.take(answer)
+            }
+        }
+    }
+
+    private func take(_ answer: Session.MetaAnswer) {
+        switch answer {
+        case .title(let title):
+            generatedTitle = title
+            transcriptDirty = true
+            commitCurrent()
+        case .followup(let hint):
+            followupHint = hint
+            if !hint.isEmpty {
+                transcriptDirty = true
+                commitCurrent()
+            }
+        case .noted:
+            noted()
         }
     }
 
     static let ownNotes = "memories.noindex"
 
-    static let sampleTexts: Set<String> = Set(
-        ([sampleResearch, sampleClip, sampleEuler, sampleInterest,
-          sampleCookies, sampleReport]
-            + pictureSamples.map { sample in sample.prompt }).map { text in
-            text.split(whereSeparator: { c in c.isWhitespace })
-                .joined(separator: " ")
-        })
-
     private var conversationNote: ConversationNote? {
-        let asked = ConversationNote.asked(
-            messages.filter { m in m.fromUser && !m.placeholder }
-                .map { m in m.text },
-            samples: ChatModel.sampleTexts)
-        return currentConversationId.flatMap { id in
-            asked.isEmpty ? nil : ConversationNote(
-                conversation: id, title: conversationTitle(), asked: asked,
-                concludes: !Models.isSimple(modelName)
-                    && ConversationNote.asked([lastSaid], samples: [])
-                        == asked.suffix(1))
+        currentConversationId.flatMap { id in
+            ConversationNote.made(
+                id, title: conversationTitle(),
+                said: messages.filter { m in m.fromUser && !m.placeholder }
+                    .map { m in m.text },
+                last: lastSaid, samples: Sample.prompts,
+                writes: !Models.isSimple(modelName))
         }
     }
 
@@ -1943,37 +1818,27 @@ import UniformTypeIdentifiers
     var followupHint = ""
 
     func acceptFollowupHint() {
-        if !followupHint.isEmpty {
-            input = followupHint
-            caret = input.utf16.count
-        }
+        if !followupHint.isEmpty { draft.write(followupHint) }
     }
 
-    func toggleSettings() {
-        if showSettings {
-            closeSettings()
-        } else {
-            openSettings()
-        }
-    }
+    func openSettings() { screen = .settings(direct: false) }
 
-    func openSettings() {
-        showDebug = false
-        settingsDirect = false
-        showSettings = true
-    }
-
-    func revealHidden() {
-        if statusLine {
-            optionDown = true
+    func toggleExperimental() {
+        experimental.toggle()
+        flashHUD(experimental ? "Experimental Features On"
+                              : "Experimental Features Off")
+        if experimental {
+            if statusLine { optionDown = true }
             settingsCategory = .misc
             openSettings()
         }
     }
 
     func closeSettings() {
-        showSettings = false
-        settingsDirect = false
+        switch screen {
+        case .settings: screen = .chat
+        case .chat, .debug: break
+        }
         applyChoice()
         if isOS {
             optionDown = false
@@ -1981,15 +1846,10 @@ import UniformTypeIdentifiers
         }
     }
 
-    func toggleDebug() {
-        showDebug.toggle()
-        if showDebug { showSettings = false }
-    }
-
     func toggleThinking() {
         if modelSupportsThinking, !micInUse {
             thinking.toggle()
-            session.pushThinking(thinking, resetIfFresh: messages.isEmpty)
+            applySettings()
             flashHUD(thinking ? "Thinking: On" : "Thinking: Off")
         }
     }
@@ -2002,20 +1862,20 @@ import UniformTypeIdentifiers
     }
 
     func attachImage(_ data: Data, name: String, at offset: Int) {
-        let dup = attachedImages.contains { img in img.data == data }
-        if canAttachImages, attachedImages.count < Self.maxImages, !dup {
-            let unique = uniqueName(serialName("Image"))
+        let dup = draft.images.contains { img in img.data == data }
+        if canAttachImages, draft.images.count < Self.maxImages, !dup {
+            let unique = draft.uniqueName(draft.serialName("Image"))
             let attachment = ImageAttachment(name: unique, file: name,
                                              data: data)
-            attachedImages.append(attachment)
-            insertRef(unique, at: offset)
+            draft.images.append(attachment)
+            draft.refer(to: unique, at: offset)
             decoding[attachment.id] = Task { @MainActor in
                 let decoded = await ChatModel.decoded(data)
-                if let at = attachedImages.firstIndex(where: { img in
+                if let at = draft.images.firstIndex(where: { img in
                     img.id == attachment.id
                 }) {
-                    attachedImages[at].preview = decoded.preview
-                    attachedImages[at].thumbnail = decoded.thumbnail
+                    draft.images[at].preview = decoded.preview
+                    draft.images[at].thumbnail = decoded.thumbnail
                 }
                 decoding[attachment.id] = nil
                 return decoded
@@ -2052,16 +1912,16 @@ import UniformTypeIdentifiers
     func attachClip(_ url: URL, isVideo: Bool, at offset: Int,
                     file: String? = nil) {
         let allowed = isVideo ? canAttachVideo : canAttachAudio
-        let dup = attachedClips.contains { c in c.url == url }
-        let seenVideo = isVideo
-            && attachedClips.contains { c in c.isVideo }
-        if allowed, attachedClips.count < Self.maxClips, !dup, !seenVideo {
-            let unique = uniqueName(serialName(isVideo ? "Video" : "Audio"))
+        let dup = draft.clips.contains { c in c.url == url }
+        let seenVideo = isVideo && draft.hasVideo
+        if allowed, draft.clips.count < Self.maxClips, !dup, !seenVideo {
+            let unique = draft.uniqueName(
+                draft.serialName(isVideo ? "Video" : "Audio"))
             let clip = ClipAttachment(
                 name: unique, file: file ?? url.lastPathComponent, url: url,
                 isVideo: isVideo, thumbnail: nil)
-            attachedClips.append(clip)
-            insertRef(unique, at: offset)
+            draft.clips.append(clip)
+            draft.refer(to: unique, at: offset)
             if isVideo { loadPoster(clip.id, url) }
         }
     }
@@ -2076,8 +1936,8 @@ import UniformTypeIdentifiers
     }
 
     private func adoptPoster(_ cg: CGImage, id: UUID, url: URL) {
-        if let at = attachedClips.firstIndex(where: { c in c.id == id }) {
-            attachedClips[at].thumbnail = cg
+        if let at = draft.clips.firstIndex(where: { c in c.id == id }) {
+            draft.clips[at].thumbnail = cg
         }
         for i in messages.indices
         where messages[i].posters.isEmpty && messages[i].clips.contains(url) {
@@ -2086,33 +1946,25 @@ import UniformTypeIdentifiers
         }
     }
 
-    @ObservationIgnored private var attachmentSerials: [String: Int] = [:]
-
-    private func serialName(_ kind: String) -> String {
-        let n = (attachmentSerials[kind] ?? 0) + 1
-        attachmentSerials[kind] = n
-        return "\(kind)\(n)"
-    }
-
     func attachDoc(_ name: String, _ content: String, at offset: Int,
                    from url: URL? = nil) {
         let capped = Self.capDoc(content, docBudgetBytes)
-        if !attachedDocs.contains(where: { d in d.content == capped }) {
-            let unique = uniqueName(name)
-            attachedDocs.append(
+        if !draft.docs.contains(where: { d in d.content == capped }) {
+            let unique = draft.uniqueName(name)
+            draft.docs.append(
                 Doc(name: unique, content: capped, url: url,
                     short: content.utf8.count > docBudgetBytes,
                     total: content.utf8.count))
-            insertRef(unique, at: offset)
+            draft.refer(to: unique, at: offset)
         }
     }
 
     static let pasteAttachBytes = 2048
 
     func attachPastedText(_ text: String, at offset: Int) -> Bool {
-        let room = attachedDocs.count < Self.maxDocs
+        let room = draft.docs.count < Self.maxDocs
         if room {
-            let name = uniqueName(serialName("Text"))
+            let name = draft.uniqueName(draft.serialName("Text"))
             let kept = ChatModel.keepText(text, name + ".txt")
             if kept == nil {
                 flashNote(shown: Words.say("Could not keep %@", name))
@@ -2138,20 +1990,18 @@ import UniformTypeIdentifiers
         return kept
     }
 
-    private(set) var convertingNames: [String] = []
-
     private func convertDoc(_ kept: URL, _ name: String) {
-        converting += 1
-        convertingNames.append(name)
+        draft.converting += 1
+        draft.convertingNames.append(name)
         let t0 = Date()
         Task { @MainActor in
             let text = await ChatModel.markdown(of: kept)
-            converting -= 1
-            convertingNames.removeAll { seen in seen == name }
+            draft.converting -= 1
+            draft.convertingNames.removeAll { seen in seen == name }
             ChatModel.read(name, text, t0,
                            docBudgetBytes)
             if let text {
-                attachDoc(name, text, at: caret, from: kept)
+                attachDoc(name, text, at: draft.caret, from: kept)
             } else {
                 try? FileManager.default.removeItem(at: kept)
                 flashNote(shown: Words.say("Cannot read %@", name))
@@ -2207,69 +2057,6 @@ import UniformTypeIdentifiers
                 + "\(content.utf8.count >> 10) KB]"
         }
         return out
-    }
-
-    func clearImage(_ id: UUID) {
-        if let img = attachedImages.first(where: { i in i.id == id }) {
-            input = AttachmentRefs.scrub(img.name, from: input)
-        }
-        attachedImages.removeAll { i in i.id == id }
-        clampCaret()
-    }
-
-    func clearClip(_ id: UUID) {
-        if let clip = attachedClips.first(where: { c in c.id == id }) {
-            input = AttachmentRefs.scrub(clip.name, from: input)
-        }
-        attachedClips.removeAll { c in c.id == id }
-        clampCaret()
-    }
-
-    func clearDoc(_ id: UUID) {
-        if let doc = attachedDocs.first(where: { d in d.id == id }) {
-            input = AttachmentRefs.scrub(doc.name, from: input)
-        }
-        attachedDocs.removeAll { d in d.id == id }
-        clampCaret()
-    }
-
-    func reconcileAttachments() {
-        let live = Set(AttachmentRefs.names(in: input))
-        for doc in attachedDocs where !live.contains(doc.name) {
-            input = AttachmentRefs.scrub(doc.name, from: input)
-        }
-        attachedDocs.removeAll { d in !live.contains(d.name) }
-        for img in attachedImages where !live.contains(img.name) {
-            input = AttachmentRefs.scrub(img.name, from: input)
-        }
-        attachedImages.removeAll { i in !live.contains(i.name) }
-        for clip in attachedClips where !live.contains(clip.name) {
-            input = AttachmentRefs.scrub(clip.name, from: input)
-        }
-        attachedClips.removeAll { c in !live.contains(c.name) }
-        clampCaret()
-    }
-
-    private func insertRef(_ name: String, at offset: Int) {
-        let r = AttachmentRefs.insert(name, into: input, at: offset)
-        input = r.text
-        caret = r.caret
-    }
-
-    private func clampCaret() {
-        caret = max(0, min(caret, input.utf16.count))
-    }
-
-    private func uniqueName(_ name: String) -> String {
-        var candidate = name
-        var n = 2
-        while attachedDocs.contains(where: { d in d.name == candidate })
-            || attachedImages.contains(where: { i in i.name == candidate })
-            || attachedClips.contains(where: { c in c.name == candidate }) {
-            candidate = "\(name) (\(n))"
-            n += 1
-        }
-        return candidate
     }
 
     nonisolated static let imageExts: Set<String> =
@@ -2339,16 +2126,17 @@ import UniformTypeIdentifiers
     static let warnTokens = 4000
 
     func handleDrop(_ urls: [URL], at offset: Int) {
-        caret = max(0, min(offset, input.utf16.count))
+        draft.place(offset)
         var refused: [String] = []
         var reading: [URL] = []
-        var images = attachedImages.count
-        var docs = attachedDocs.count + converting
+        var images = draft.images.count
+        var docs = draft.docs.count + draft.converting
         for url in urls where ready {
             let ext = url.pathExtension.lowercased()
-            let clips = attachedClips.count
+            let clips = draft.clips.count
             let queued = reading.count
-            if Self.imageExts.contains(ext), images < Self.maxImages {
+            if Self.imageExts.contains(ext), canAttachImages,
+               images < Self.maxImages {
                 images += 1
                 reading.append(url)
             } else if Self.docExts.contains(ext) || Self.convertExts
@@ -2356,13 +2144,13 @@ import UniformTypeIdentifiers
                 docs += 1
                 reading.append(url)
             } else if let isVideo = Self.clipKind(url) {
-                attachClip(url, isVideo: isVideo, at: caret)
+                attachClip(url, isVideo: isVideo, at: draft.caret)
             }
-            if reading.count == queued, attachedClips.count == clips {
+            if reading.count == queued, draft.clips.count == clips {
                 refused.append(ext.isEmpty ? Words.say("file") : ext)
             }
         }
-        converting += reading.count
+        draft.converting += reading.count
         if !reading.isEmpty {
             Task { @MainActor in await attachDropped(reading) }
         }
@@ -2376,16 +2164,16 @@ import UniformTypeIdentifiers
             let name = url.lastPathComponent
             let read = await ChatModel.dropped(url, converting:
                 Self.convertExts.contains(ext))
-            converting -= 1
+            draft.converting -= 1
             if Self.imageExts.contains(ext), let data = read.data {
-                attachImage(data, name: name, at: caret)
+                attachImage(data, name: name, at: draft.caret)
             } else if let kept = read.kept, Self.convertExts.contains(ext) {
                 convertDoc(kept, name)
             } else if let text = read.text {
                 if read.kept == nil {
                     flashNote(shown: Words.say("Could not keep %@", name))
                 }
-                attachDoc(name, text, at: caret, from: read.kept)
+                attachDoc(name, text, at: draft.caret, from: read.kept)
             } else {
                 flashNote(shown: Words.say("Cannot read %@", name))
             }
@@ -2439,15 +2227,15 @@ import UniformTypeIdentifiers
     private func built(_ raw: String) -> Built {
         AttachmentRefs.substituted(raw) { name in
             var out = "@\(name)"
-            if let doc = self.attachedDocs.first(
+            if let doc = self.draft.docs.first(
                 where: { d in d.name == name }) {
                 let md = doc.name.hasSuffix(".md")
                     || doc.name.hasSuffix(".markdown")
                 out = "\n\n\(doc.name):\n```\(md ? "markdown" : "")\n"
                     + "\(doc.content)\n```\n\n"
-            } else if self.attachedImages.contains(
+            } else if self.draft.images.contains(
                             where: { img in img.name == name })
-                || self.attachedClips.contains(
+                || self.draft.clips.contains(
                             where: { c in c.name == name }) {
                 out = ""
             }
@@ -2458,32 +2246,79 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var mic: Microphone?
     @ObservationIgnored private var gate: SpeechGate?
     @ObservationIgnored private var ear: VoiceEar?
-    @ObservationIgnored private let heard = HeardSpeech()
-    @ObservationIgnored private var rateInUse: Double = 1
+    @ObservationIgnored let heard = HeardSpeech()
+    @ObservationIgnored private var formatInUse: ListenFormat = (1, 0)
+    private var rateInUse: Double { formatInUse.rate }
     @ObservationIgnored private var endOfTurn: Task<Void, Never>?
     @ObservationIgnored private var micPhrases: Task<Void, Never>?
-    @ObservationIgnored private var listenSince = Date()
-    @ObservationIgnored private var voiceSounding = false
-    @ObservationIgnored private var soundEndedAt = Date.distantPast
     @ObservationIgnored private let micOpening = MicOpening()
-    @ObservationIgnored private var misses = 0
-    @ObservationIgnored private var apologizing = false
-    private(set) var conversing = false
-    private static let endOfTurnSilence = 1.5
-    static let conversationIdle = 60.0
-    static let soundGap = 1.0
-    static let missesAllowed = 3
-    static let voiceCeiling = 20.0
-    @ObservationIgnored private var quietSince = Date()
+    @ObservationIgnored var micAllowed: @MainActor () async -> Bool = {
+        await Microphone.permission()
+    }
+
+    var microphoneOpen: Bool { mic != nil }
 
     func voice() {
         if conversing {
-            if listening { sendConversationTurn() }
-        } else if listening {
+            step(.sendTapped)
+        } else if dictating {
             endListening()
         } else {
             beginListening()
         }
+    }
+
+    func step(_ event: VoiceTalk.Event) {
+        let next = VoiceTalk.next(talk, event)
+        if next.state != talk { talk = next.state }
+        for effect in next.effects { run(effect) }
+    }
+
+    private func run(_ effect: VoiceTalk.Effect) {
+        switch effect {
+        case .open: beginConversation(formatInUse)
+        case .withdraw: micOpening.withdraw()
+        case .close: closeConversation()
+        case .finishWords: finishWords()
+        case .deafen: deafen()
+        case .send: sendConversationTurn()
+        case .watch:
+            ear?.voiceStarted()
+            Diag.shared.report(.voice, "[mic] the voice starts, the watch "
+                + (ear?.watching == true ? "is on" : "is off"))
+        case .unwatch:
+            ear?.voiceStopped()
+            Diag.shared.report(.voice, "[mic] the voice is silent, the "
+                + "watch is off")
+        case .decline: ear?.declined()
+        case .interrupt: interruptAnswer()
+        case .hush:
+            Diag.shared.report("[mic] the voice never ended, back to the "
+                + "user")
+            speech.stopSpeaking()
+        case .hear:
+            ear?.reads(false)
+            resetHeard()
+        case .phrases: cyclePhrases()
+        case .apologize: speech.announce(Words.say(ChatModel.notCaught))
+        case .typedNext: lastTurnSpoken = false
+        case .note(let note): flashNote(ChatModel.text(note))
+        }
+    }
+
+    private static func text(_ note: VoiceTalk.Note) -> String {
+        let out: String
+        switch note {
+        case .micOff: out = "Microphone off"
+        case .nothingSaid: out = "Nothing was said"
+        case .oneMoment: out = "One moment"
+        }
+        return out
+    }
+
+    private func cyclePhrases() {
+        micPhrases?.cancel()
+        micPhrases = phraseCycler()
     }
 
     private func beginListening() {
@@ -2491,95 +2326,98 @@ import UniformTypeIdentifiers
         if ready, !busy, !micOpening.pending,
            let format = listenFormat {
             if !canAttachAudio { warmTranscriber() }
-            rateInUse = format.rate
+            formatInUse = format
             resetHeard()
-            heardSeconds = 0
+            micReading.seconds = 0
             if speech.enabled && speech.available {
-                beginConversation(format)
+                step(.wished)
             } else {
                 beginDictation(format)
             }
         }
     }
 
-    private func beginDictation(_ format: (rate: Double, seconds: Double)) {
+    private func beginDictation(_ format: ListenFormat) {
         let rate = format.rate
         let gate = SpeechGate(rate: rate, maxSeconds: format.seconds)
         let mic = Microphone(rate: rate)
-        Task { @MainActor in
-            if await Microphone.permission() {
-                AudioSession.beginRecording()
-                do {
-                    try mic.start { [heard] block in
-                        heard.captured(block.count)
-                        heard.observe(block)
-                        heard.add(gate.push(block))
-                    }
-                    self.mic = mic
-                    self.gate = gate
-                    listening = true
-                    micPhrases?.cancel()
-                    micPhrases = phraseCycler()
-                    watchForEndOfTurn()
-                    Diag.shared.report(.voice,
-                        "[mic] listening at \(Int(rate)) Hz "
-                        + AudioSession.describe())
-                } catch {
-                    AudioSession.endRecording()
-                    Diag.shared.report("[mic] FAILED to start: \(error)")
-                    flashNote("\(error)")
-                }
-            } else {
-                flashNote("Microphone access is off")
-            }
+        mic.onLost = { [weak self] why in
+            Task { @MainActor in self?.micLost(why) }
         }
+        let heard = self.heard
+        micOpening.begin(allowed: micAllowed, open: {
+            AudioSession.beginRecording()
+            var failure: String? = nil
+            do {
+                try mic.start { block in
+                    heard.captured(block.count)
+                    heard.observe(block)
+                    heard.add(gate.push(block))
+                }
+            } catch {
+                AudioSession.endRecording()
+                failure = "\(error)"
+            }
+            return failure
+        }, close: {
+            mic.stop()
+            AudioSession.endRecording()
+        }, then: { outcome in
+            self.micOpened(outcome, "listening", rate: rate) {
+                self.mic = mic
+                self.gate = gate
+                self.dictating = true
+                self.cyclePhrases()
+                self.watchForEndOfTurn()
+            }
+        })
     }
 
-    private func beginConversation(_ format: (rate: Double,
-                                              seconds: Double)) {
+    private func beginConversation(_ format: ListenFormat) {
         let ear = VoiceEar(rate: format.rate, maxSeconds: format.seconds,
                            settleSeconds: AudioSession.settleSeconds,
                            laterSeconds: AudioSession.resettleSeconds)
         let heard = self.heard
-        micOpening.begin(allowed: {
-            await Microphone.permission()
-        }, open: {
+        micOpening.begin(allowed: micAllowed, open: {
             await self.speech.beginDuplex(rate: format.rate) { block in
                 heard.captured(block.count)
                 heard.observe(block)
                 let got = ear.push(block)
                 heard.add(got.said)
                 if got.barged {
-                    Task { @MainActor in self.barged() }
+                    Task { @MainActor in
+                        self.step(.barged(at: ChatModel.now,
+                                          sending: self.sendTask != nil))
+                    }
                 }
             }
         }, close: {
             self.speech.endDuplex()
         }, then: { outcome in
-            self.micOpened(outcome, ear, rate: format.rate)
+            self.micOpened(outcome, "conversation", rate: format.rate) {
+                self.ear = ear
+                self.step(.opened(at: ChatModel.now, idle: self.noTurn))
+                self.converse()
+            }
+            if outcome != .opened { self.step(.refused) }
         })
     }
 
-    private func micOpened(_ outcome: MicOpening.Outcome, _ ear: VoiceEar,
-                           rate: Double) {
+    private static var now: Double { Date().timeIntervalSinceReferenceDate }
+
+    private func micOpened(_ outcome: MicOpening.Outcome, _ what: String,
+                           rate: Double, _ adopt: () -> Void) {
         switch outcome {
         case .denied:
             flashNote("Microphone access is off")
         case .failed(let failure):
-            Diag.shared.report("[mic] duplex FAILED: " + failure)
+            Diag.shared.report("[mic] \(what) FAILED: " + failure)
             flashNote(failure)
         case .withdrawn:
             Diag.shared.report(.voice, "[mic] the open was withdrawn")
         case .opened:
-            self.ear = ear
-            conversing = true
-            listening = true
-            listenSince = Date()
-            misses = 0
-            micPhrases?.cancel()
-            micPhrases = phraseCycler()
-            converse()
-            Diag.shared.report(.voice, "[mic] conversation at "
+            adopt()
+            Diag.shared.report(.voice, "[mic] \(what) at "
                 + "\(Int(rate)) Hz " + AudioSession.describe())
         }
     }
@@ -2602,126 +2440,81 @@ import UniformTypeIdentifiers
                                                 .dropFirst(6)))
                     }
                 }
-                if conversing && listening {
-                    awaitTheUser()
-                } else if conversing {
-                    awaitTheVoice()
+                if conversing {
+                    if listening { sampleTheUser() }
+                    step(.tick(look()))
                 }
             }
         }
     }
 
-    private func awaitTheUser() {
-        heardSeconds = heard.seconds
-        hearingSpeech = ear?.hearing ?? false
-        speechLevel = Double(ear?.level ?? 0)
+    private func sampleTheUser() {
+        micReading = MicReading(seconds: heard.seconds,
+                                speech: ear?.hearing ?? false,
+                                level: Double(ear?.level ?? 0))
         transcribeFresh()
-        let now = Date()
-        let free = canAttachAudio ? canRunTurn : (!turnLive || stopPressed)
-        if heard.hasSpeech && !hearingSpeech && free
-            && now.timeIntervalSince(heard.lastAt)
-                >= ChatModel.endOfTurnSilence {
-            sendConversationTurn()
-        } else if !heard.hasSpeech && !hearingSpeech
-            && now.timeIntervalSince(listenSince)
-                >= ChatModel.conversationIdle {
-            endConversation()
-            flashNote("Microphone off")
-        }
     }
 
-    private func awaitTheVoice() {
-        let sounds = speech.sounding
-        if sounds && !voiceSounding && !apologizing
-            && Date().timeIntervalSince(soundEndedAt) >= ChatModel.soundGap {
-            ear?.voiceStarted()
-            Diag.shared.report(.voice, "[mic] the voice starts, the watch "
-                + (ear?.watching == true ? "is on" : "is off"))
-        }
-        if !sounds && voiceSounding { soundEndedAt = Date() }
-        if !sounds && ear?.watching == true
-            && Date().timeIntervalSince(soundEndedAt) >= ChatModel.soundGap {
-            ear?.voiceStopped()
-            Diag.shared.report(.voice, "[mic] the voice is silent, the "
-                + "watch is off")
-        }
-        voiceSounding = sounds
-        let idle = genTask == nil && sendTask == nil && pendingSend == nil
-        if sounds || !idle { quietSince = Date() }
-        if idle && speech.engaged && Date().timeIntervalSince(quietSince)
-            >= ChatModel.voiceCeiling {
-            Diag.shared.report("[mic] the voice never ended, back to the "
-                + "user")
-            speech.stopSpeaking()
-        }
-        if genTask == nil && sendTask == nil && pendingSend == nil
-            && !speech.engaged {
-            apologizing = false
-            ear?.reads(false)
-            resetHeard()
-            awaitUser()
-        }
+    private func silenceReading() {
+        micReading = MicReading(seconds: micReading.seconds)
     }
 
-    private func awaitUser() {
-        listening = true
-        listenSince = Date()
-        micPhrases?.cancel()
-        micPhrases = phraseCycler()
+    private func look() -> VoiceTalk.Look {
+        VoiceTalk.Look(
+            at: ChatModel.now,
+            heardAt: heard.hasSpeech
+                ? heard.lastAt.timeIntervalSinceReferenceDate : nil,
+            hearing: micReading.speech,
+            free: canAttachAudio ? canRunTurn : (!turnLive || stopPressed),
+            sounding: speech.sounding, engaged: speech.engaged,
+            idle: noTurn)
     }
 
-    private func leaveTheUser() {
+    private var noTurn: Bool { !turnLive && pendingSend == nil }
+
+    private func deafen() {
         heard.add(ear?.finish() ?? [])
         ear?.reads(true)
-        voiceSounding = false
-        soundEndedAt = Date.distantPast
-        quietSince = Date()
-        listening = false
-        hearingSpeech = false
-        speechLevel = 0
+        silenceReading()
+    }
+
+    private func finishWords() {
+        heard.add(ear?.finish() ?? [])
+        if heard.hasSpeech { session.hurryMeta() }
+        step(.finished(spoke: heard.hasSpeech, free: spokenTurnMayRun))
     }
 
     private func sendConversationTurn() {
-        heard.add(ear?.finish() ?? [])
-        if heard.hasSpeech { session.hurryMeta() }
-        if !heard.hasSpeech {
-            flashNote("Nothing was said")
-        } else if canAttachAudio && !(canRunTurn && sendTask == nil) {
-            flashNote("One moment")
+        if DiagGate.voice.on {
+            let kept = ChatModel.cachedFile(ChatModel.heardName())
+            Microphone.keep(heard.peek(from: 0).map { u in u.samples },
+                            rate: rateInUse, to: kept)
+        }
+        Diag.shared.report(.voice, String(
+            format: "[mic] turn: %d utterance(s), %.1fs of speech",
+            heard.utteranceCount, heard.seconds))
+        sendWords()
+    }
+
+    private func sendWords() {
+        flashHUD(shown: Whimsical.current(.heard, hold: 0),
+                 prominent: true, seconds: 2)
+        if canAttachAudio {
+            step(.understood)
+            sendSpoken(heard.take())
         } else {
-            leaveTheUser()
-            if DiagGate.voice.on {
-                let kept = ChatModel.cachedFile(ChatModel.heardName())
-                Microphone.keep(heard.peek(from: 0).map { u in u.samples },
-                                rate: rateInUse, to: kept)
-            }
-            Diag.shared.report(.voice, String(
-                format: "[mic] turn: %d utterance(s), %.1fs of speech",
-                heard.utteranceCount, heard.seconds))
-            flashHUD(shown: Whimsical.current(.heard, hold: 0),
-                     prominent: true, seconds: 2)
-            if canAttachAudio {
-                misses = 0
-                sendSpoken(heard.take())
-            } else {
-                sendHeard()
-            }
+            sendHeard()
         }
     }
 
-    private func barged() {
-        if conversing && !listening && sendTask == nil {
-            Diag.shared.report(.voice, "[mic] barge-in, the voice stops")
-            let unanswered = turnLive ? ChatModel.unanswered(messages) : ""
-            speech.stopSpeaking()
-            if turnLive { stop() }
-            if !unanswered.isEmpty {
-                input = input.isEmpty ? unanswered : input + " " + unanswered
-                caret = input.utf16.count
-            }
-            awaitUser()
-        } else if conversing && !listening {
-            ear?.declined()
+    private func interruptAnswer() {
+        Diag.shared.report(.voice, "[mic] barge-in, the voice stops")
+        let unanswered = turnLive ? ChatModel.unanswered(messages) : ""
+        speech.stopSpeaking()
+        if turnLive { stop() }
+        if !unanswered.isEmpty {
+            draft.write(draft.input.isEmpty
+                        ? unanswered : draft.input + " " + unanswered)
         }
     }
 
@@ -2737,33 +2530,31 @@ import UniformTypeIdentifiers
     }
 
     func endConversation() {
-        micOpening.withdraw()
-        apologizing = false
-        if conversing {
-            endOfTurn?.cancel()
-            endOfTurn = nil
-            micPhrases?.cancel()
-            micPhrases = nil
-            conversing = false
-            listening = false
-            hearingSpeech = false
-            speechLevel = 0
-            ear = nil
-            speech.endDuplex()
-            Diag.shared.report(.voice, "[mic] conversation ended")
-        }
+        if talk == .closed { micOpening.withdraw() }
+        step(.ended)
+    }
+
+    private func closeConversation() {
+        endOfTurn?.cancel()
+        endOfTurn = nil
+        micPhrases?.cancel()
+        micPhrases = nil
+        silenceReading()
+        ear = nil
+        speech.endDuplex()
+        Diag.shared.report(.voice, "[mic] conversation ended")
     }
 
     private func watchForEndOfTurn() {
         endOfTurn?.cancel()
         var ticks = 0
         endOfTurn = Task { @MainActor in
-            while listening && !Task.isCancelled {
+            while dictating && !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(60))
-                heardSeconds = heard.seconds
-                hearingSpeech = gate?.hearing ?? false
-                speechLevel = Double(gate?.level ?? 0)
-                if listening { transcribeFresh() }
+                micReading = MicReading(seconds: heard.seconds,
+                                        speech: gate?.hearing ?? false,
+                                        level: Double(gate?.level ?? 0))
+                if dictating { transcribeFresh() }
                 ticks += 1
                 if ticks % 16 == 0, let gate, DiagGate.voice.on {
                     Diag.shared.report(.voice, String(
@@ -2780,26 +2571,45 @@ import UniformTypeIdentifiers
                         heard.utteranceCount))
                 }
                 let quiet = Date().timeIntervalSince(heard.lastAt)
-                if listening && heard.hasSpeech && !(gate?.hearing ?? false)
-                    && quiet >= ChatModel.endOfTurnSilence {
+                if dictating && heard.hasSpeech && !(gate?.hearing ?? false)
+                    && quiet >= VoiceTalk.endOfTurnSilence
+                    && spokenTurnMayRun {
                     endListening()
                 }
             }
         }
     }
 
+    private var spokenTurnMayRun: Bool {
+        !canAttachAudio || (canRunTurn && sendTask == nil)
+    }
+
     private func endListening() {
-        stopListening(send: true)
+        if spokenTurnMayRun {
+            stopListening(send: true)
+        } else {
+            flashNote("One moment")
+        }
+    }
+
+    private func micLost(_ why: String) {
+        Diag.shared.report("[mic] lost: " + why)
+        endDictation()
+    }
+
+    private func endDictation() {
+        if dictating { stopListening(send: false) }
     }
 
     func toggleMic() {
-        if conversing {
-            endConversation()
-            lastTurnSpoken = false
-            flashNote("Microphone off")
-        } else if listening {
+        if talk != .closed {
+            step(.tapped)
+        } else if dictating {
             stopListening(send: false)
             lastTurnSpoken = false
+        } else if micOpening.pending {
+            endConversation()
+            flashNote("Microphone off")
         } else if voiceReady || speech.engaged {
             speech.stopSpeaking()
             lastTurnSpoken = false
@@ -2819,9 +2629,8 @@ import UniformTypeIdentifiers
         let bar = gate?.speechThreshold ?? 0
         mic = nil
         gate = nil
-        listening = false
-        hearingSpeech = false
-        speechLevel = 0
+        dictating = false
+        silenceReading()
         let said = heard.peek(from: 0)
         if DiagGate.voice.on, !said.isEmpty {
             Microphone.keep(said.map { u in u.samples }, rate: rateInUse,
@@ -2841,18 +2650,14 @@ import UniformTypeIdentifiers
             flashNote(secs < 0.5 ? "No audio from the microphone"
                                  : "Nothing was said")
         } else {
-            flashHUD(shown: Whimsical.current(.heard, hold: 0),
-                     prominent: true, seconds: 2)
-            if canAttachAudio {
-                sendSpoken(heard.take())
-            } else {
-                sendHeard()
-            }
+            sendWords()
         }
     }
 
-    private var listenFormat: (rate: Double, seconds: Double)? {
-        var out: (rate: Double, seconds: Double)? = nil
+    typealias ListenFormat = (rate: Double, seconds: Double)
+
+    private var listenFormat: ListenFormat? {
+        var out: ListenFormat? = nil
         if canAttachAudio, let rate = session.audioSampleRate,
            let seconds = session.maxAudioSeconds {
             out = (rate, seconds)
@@ -2864,7 +2669,6 @@ import UniformTypeIdentifiers
 
     @ObservationIgnored private var transcriber: Task<Transcriber?, Never>?
     @ObservationIgnored private let hearing = Warmed<Transcriber>()
-    @ObservationIgnored private var heardTurn = false
     @ObservationIgnored private var transcribing: Task<Void, Never>?
     @ObservationIgnored private var transcribedTo = 0
     @ObservationIgnored private var heardTexts: [String] = []
@@ -2908,10 +2712,9 @@ import UniformTypeIdentifiers
                     got.texts.reduce(0) { sum, t in sum + t.count },
                     got.doubted, Date().timeIntervalSince(began))
                     + got.notes.joined(separator: " | "))
-                input = ([input] + got.texts)
+                draft.write(([draft.input] + got.texts)
                     .filter { text in !text.isEmpty }
-                    .joined(separator: " ")
-                caret = input.utf16.count
+                    .joined(separator: " "))
                 transcribing = nil
             }
         }
@@ -2938,25 +2741,17 @@ import UniformTypeIdentifiers
                 } else if !understood {
                     self.missed(doubtful)
                 } else if !Task.isCancelled {
-                    self.misses = 0
-                    self.heardTurn = true
-                    self.send()
+                    self.step(.understood)
+                    self.send(heard: true)
                 }
             }
         }
     }
 
     private func missed(_ doubtful: Bool) {
-        misses += 1
         flashNote(doubtful ? "I did not catch that"
                            : "Nothing was understood")
-        if conversing && misses >= ChatModel.missesAllowed {
-            endConversation()
-            flashNote("Microphone off")
-        } else if conversing {
-            apologizing = true
-            speech.announce(Words.say(ChatModel.notCaught))
-        }
+        step(.missed)
     }
 
     typealias Heard = (texts: [String], doubted: Int, noise: Int,
@@ -3040,11 +2835,14 @@ import UniformTypeIdentifiers
     @ObservationIgnored var genSerial = 0
     @ObservationIgnored var transcriptDirty = false
 
-    func send() {
-        if conversing && listening { leaveTheUser() }
-        let attached = !attachedImages.isEmpty || !attachedClips.isEmpty
-        let asks = attached || !attachedDocs.isEmpty
-            || !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    func send(heard: Bool = false) {
+        if talk.listening { self.heard.add(ear?.finish() ?? []) }
+        step(.typed(words: canAttachAudio && spokenTurnMayRun
+                        && self.heard.hasSpeech))
+        if dictating, canAttachAudio, spokenTurnMayRun {
+            stopListening(send: true)
+        }
+        let asks = draft.asks
         if asks, !turnLive { session.hurryMeta() }
         let winding = turnLive ? stopPressed : session.metaTaskRunning
         if winding {
@@ -3055,40 +2853,35 @@ import UniformTypeIdentifiers
                     self.session.hurryMeta()
                     await self.session.awaitMeta()
                     self.pendingSend = nil
-                    self.send()
+                    self.send(heard: heard)
                 }
             }
-        } else if attached, canRunTurn {
-            sendSoft()
+        } else if draft.hasMedia, canRunTurn {
+            sendSoft(heard: heard)
         } else {
-            sendText()
+            sendText(heard: heard)
         }
     }
 
-    private func sendSoft() {
-        let raw = input
+    private func sendSoft(heard: Bool) {
+        let raw = draft.input
         let typed = promptFor(raw)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         var scrubbed = raw
-        for item in attachedImages {
+        for item in draft.images {
             scrubbed = AttachmentRefs.scrub(item.name, from: scrubbed)
         }
-        for item in attachedClips {
+        for item in draft.clips {
             scrubbed = AttachmentRefs.scrub(item.name, from: scrubbed)
         }
         let display = AttachmentRefs.stripped(scrubbed)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if canRunTurn, sendTask == nil {
-            let images = attachedImages
-            let clips = attachedClips
-            let docs = Session.refs(attachedDocs)
-            session.keepDocuments(attachedDocs)
+            let images = draft.images
+            let clips = draft.clips
+            let docs = keptDocs()
             lastTurnImages = images
-            input = ""
-            caret = 0
-            attachedImages = []
-            attachedClips = []
-            attachedDocs = []
+            draft.clear()
             let cue: SpokenCue.Kind
             if clips.contains(where: { clip in clip.isVideo }) {
                 cue = .watching
@@ -3101,8 +2894,6 @@ import UniformTypeIdentifiers
             sendTask = Task { [weak self] in
                 if let self {
                     let previewed = await self.shown(images)
-                    self.session.pushThinking(self.thinkingActive,
-                                              resetIfFresh: false)
                     if self.canRunTurn, serial == self.transcriptSerial,
                        !Task.isCancelled,
                        let (asked, events) = self.session.sendSoft(
@@ -3112,7 +2903,7 @@ import UniformTypeIdentifiers
                            placeholder: false, preface: self.aboutPreface,
                            thinkTokenCap: self.thinkTokenCap,
                            thinkingActive: self.thinkingActive) {
-                        self.beginTurn(asked, spoken: false, cue: cue,
+                        self.beginTurn(asked, spoken: heard, cue: cue,
                                        stage: .vision, events: events)
                     }
                 }
@@ -3121,26 +2912,25 @@ import UniformTypeIdentifiers
         }
     }
 
+    private func keptDocs() -> [DocRef] {
+        session.keepDocuments(draft.docs)
+        return Session.refs(draft.docs)
+    }
+
     private func sendSpoken(_ said: [SpeechGate.Utterance]) {
         session.hurryMeta()
         if canRunTurn, sendTask == nil {
-            let typed = promptFor(input)
+            let typed = promptFor(draft.input)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let images = attachedImages
-            let clips = attachedClips
-            let docs = Session.refs(attachedDocs)
-            session.keepDocuments(attachedDocs)
+            let images = draft.images
+            let clips = draft.clips
+            let docs = keptDocs()
             lastTurnImages = images
-            input = ""
-            caret = 0
-            attachedImages = []
-            attachedClips = []
-            attachedDocs = []
+            draft.clear()
             let serial = transcriptSerial
             sendTask = Task { [weak self] in
                 if let self {
                     let previewed = await self.shown(images)
-                    self.session.pushThinking(false, resetIfFresh: false)
                     if self.canRunTurn, serial == self.transcriptSerial,
                        !Task.isCancelled,
                        let (asked, events) = self.session.sendSpoken(
@@ -3165,21 +2955,22 @@ import UniformTypeIdentifiers
     private func beginTurn(_ asked: Message, spoken: Bool,
                            cue: SpokenCue.Kind, stage: Whimsical.Stage,
                            events: AsyncStream<TurnEvent>) {
-        let voiced = spoken || heardTurn
-        heardTurn = false
         stopPressed = false
         quickAsked = false
         followupHint = ""
-        spokenTurn = voiced
-        lastTurnSpoken = voiced
+        spokenTurn = spoken
+        lastTurnSpoken = spoken
         prefilling = true
         stopAsked = false
         activePrefillStage = stage
+        var told = asked
         if let id = pendingAsk,
            let at = messages.firstIndex(where: { m in m.id == id }) {
-            messages[at] = asked
+            told.web = messages[at].web
+            messages[at] = told
         } else {
-            messages.append(asked)
+            told.web = webAccess
+            messages.append(told)
         }
         pendingAsk = nil
         messages.append(Message(fromUser: false, text: ""))
@@ -3250,6 +3041,8 @@ import UniformTypeIdentifiers
             reasoningLive = false
         case .toolRound(let round):
             applyToolRound(round, at: idx)
+        case .toolProgress:
+            prefilling = true
         case .looking(let peek):
             lookingAt = peek
             watching = true
@@ -3384,7 +3177,7 @@ import UniformTypeIdentifiers
     private func applyToolRound(_ event: ToolRoundEvent, at idx: Int) {
         if messages.indices.contains(idx) {
             if event.result == nil {
-                speech.toolStarted(event.resolved ?? event.name)
+                speech.toolStarted(event.look?.spoken)
             } else {
                 speech.toolFinished()
             }
@@ -3392,36 +3185,31 @@ import UniformTypeIdentifiers
                 row.id == event.round
             }
             if let at {
-                if event.result != nil {
-                    messages[idx].toolRounds[at].result = event.result
+                if let outcome = event.outcome {
+                    messages[idx].toolRounds[at].result = outcome.text
+                    messages[idx].toolRounds[at].status = outcome.status
+                    messages[idx].toolRounds[at].artifacts = outcome.artifacts
                 }
             } else {
-                messages[idx].toolRounds.append(ToolRound(
-                    id: event.round, emitted: event.name,
-                    label: Session.toolLabel(event),
-                    symbol: Session.toolSymbol(event),
-                    args: Session.toolArgs(event), result: event.result))
+                messages[idx].toolRounds.append(ToolRound(event))
             }
         }
     }
 
-    private func sendText() {
-        let raw = input
+    private func sendText(heard: Bool) {
+        let raw = draft.input
         let made = built(raw)
         let prompt = made.prompt
         let display = AttachmentRefs.stripped(raw)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            canRunTurn, sendTask == nil {
-            let stage: Whimsical.Stage = attachedDocs.isEmpty
+            let stage: Whimsical.Stage = draft.docs.isEmpty
                 ? .prefill : .documents
-            input = ""
-            caret = 0
-            let docs = Session.refs(attachedDocs)
-            let stoppable = ChatModel.stoppableSpan(made, attachedDocs)
-            session.keepDocuments(attachedDocs)
+            let stoppable = ChatModel.stoppableSpan(made, draft.docs)
+            let docs = keptDocs()
             lastTurnImages = []
-            attachedDocs = []
+            draft.clear()
             let serial = transcriptSerial
             let preface = aboutPreface
             showAsk(display, prompt: prompt, docs: docs)
@@ -3429,7 +3217,7 @@ import UniformTypeIdentifiers
                 await self?.sendRecalled(prompt: prompt, preface: preface,
                                          display: display, docs: docs,
                                          stoppable: stoppable, stage: stage,
-                                         serial: serial)
+                                         serial: serial, heard: heard)
                 self?.sendTask = nil
             }
         }
@@ -3438,15 +3226,16 @@ import UniformTypeIdentifiers
     private func sendRecalled(prompt: String, preface: String,
                               display: String, docs: [DocRef],
                               stoppable: String?, stage: Whimsical.Stage,
-                              serial: Int) async {
+                              serial: Int, heard: Bool) async {
         recalling = true
         let recall = await session.recall(display, also: [],
                                           within: currentConversationId)
         recalling = false
         if canRunTurn, serial == transcriptSerial, !Task.isCancelled {
-            let text = recall.map { r in r.block + prompt } ?? prompt
-            submitText(prompt: preface + text, display: display, docs: docs,
-                       stoppable: stoppable, stage: stage)
+            let text = TypedTurn.text(prompt, preface: preface,
+                                      block: recall?.block ?? "")
+            submitText(prompt: text, display: display, docs: docs,
+                       stoppable: stoppable, stage: stage, heard: heard)
         } else if serial == transcriptSerial {
             dropPendingAsk()
         }
@@ -3456,21 +3245,21 @@ import UniformTypeIdentifiers
         let first = messages.isEmpty
         let about = first && !Models.isSimple(modelName)
             ? AboutYou.shared.line : ""
-        let lines = first ? [Flags.todayLine(), about] : []
-        let said = lines.filter { line in !line.isEmpty }
-        return said.isEmpty ? "" : said.joined(separator: " ") + "\n\n"
+        let told = messages.last { m in m.fromUser }?.web ?? webAccess
+        return TypedTurn.preface(
+            first: first, about: about,
+            turned: told == webAccess ? "" : session.webTurned)
     }
 
     private func submitText(prompt: String, display: String,
                             docs: [DocRef], stoppable: String?,
-                            stage: Whimsical.Stage) {
-        let thinks = thinkingActive && !heardTurn
-        session.pushThinking(thinks, resetIfFresh: false)
+                            stage: Whimsical.Stage, heard: Bool) {
+        let thinks = thinkingActive && !heard
         if let (asked, events) = session.sendText(
             prompt: prompt, display: display, docs: docs,
             stoppable: stoppable,
             thinkTokenCap: thinkTokenCap, thinkingActive: thinks) {
-            beginTurn(asked, spoken: false, cue: .thinking, stage: stage,
+            beginTurn(asked, spoken: heard, cue: .thinking, stage: stage,
                      events: events)
         }
     }
@@ -3682,122 +3471,7 @@ import UniformTypeIdentifiers
         Double(Machine.footprint) / 1_073_741_824
     }
 
-    var downloadETA: String? {
-        let had = max(0, downloadBase)
-        return Self.eta(phaseStart, downloadDone - had,
-                        downloadTotal - had)
-    }
-
-    private static func eta(_ start: Date, _ done: Int64,
-                            _ total: Int64) -> String? {
-        var result: String? = nil
-        let fraction = total > 0 ? Double(done) / Double(total) : 0
-        if fraction > 0.02 {
-            let elapsed = Date().timeIntervalSince(start)
-            result = formatETA(elapsed * (1 - fraction) / fraction)
-        }
-        return result
-    }
-
-    static func formatETA(_ seconds: Double) -> String {
-        let s = max(1, Int(seconds.rounded()))
-        let m = Int((Double(s) / 60).rounded())
-        return s < 60 ? Words.say("ETA: ~%lld seconds", s)
-            : m == 1 ? Words.say("ETA: ~1 minute")
-            : Words.say("ETA: ~%lld minutes", m)
-    }
-
-    func estimatedMinutes(_ name: String) -> (download: Int, optimize: Int)? {
-        var result: (download: Int, optimize: Int)? = nil
-        let base = Models.fallback
-        let dl0 = Self.savedSeconds("download", base)
-        let opt0 = Self.savedSeconds("optimize", base)
-        if dl0 > 0, opt0 > 0, let bytes = ModelCatalog.source(name)?.bytes,
-           let base0 = ModelCatalog.source(base)?.bytes, base0 > 0 {
-            let ratio = Double(bytes) / Double(base0)
-            let dl = Self.savedSeconds("download", name)
-            let opt = Self.savedSeconds("optimize", name)
-            let gpuOnly = ModelCatalog.source(name)?.files != nil
-            result = (Self.minutes(dl > 0 ? dl : dl0 * ratio),
-                      gpuOnly ? 0
-                              : Self.minutes(opt > 0 ? opt
-                                                     : opt0 * pow(ratio, 1.3)))
-        }
-        return result
-    }
-
-    private static func minutes(_ seconds: Double) -> Int {
-        max(1, Int((seconds / 60).rounded()))
-    }
-
-    private static func timeKey(_ phase: String, _ name: String) -> String {
-        "seconds.\(phase).\(name)"
-    }
-
-    private static func saveSeconds(_ phase: String, _ name: String,
-                                    _ seconds: Double) {
-        UserDefaults.standard.set(seconds, forKey: timeKey(phase, name))
-    }
-
-    private static func savedSeconds(_ phase: String,
-                                     _ name: String) -> Double {
-        UserDefaults.standard.double(forKey: timeKey(phase, name))
-    }
-
-    static let sampleResearch = Texts.text("sample-research")
-    static let sampleClip = Texts.text("sample-clip")
-    static let sampleEuler = Texts.text("sample-euler")
-    static let sampleInterest = Texts.text("sample-interest")
-    static let sampleCookies = Texts.text("sample-cookies")
-    var calcSampleIsInterest: Bool { modelName != Models.fallback }
-
     static let benchText = Texts.text("bench-512")
-    struct PictureSample: Sendable {
-        let id: String
-        let file: String
-        let prompt: String
-        let title: String
-        let subtitle: String
-
-        var data: Data? {
-            Bundle.main.url(forResource: file, withExtension: "jpg")
-                .flatMap { url in try? Data(contentsOf: url) }
-        }
-    }
-
-    nonisolated static let pictureSamples: [PictureSample] = [
-        PictureSample(id: "picture", file: "dogs-beach",
-                      prompt: Texts.text("sample-story"),
-                      title: Words.say("Picture Understanding"),
-                      subtitle: Words.say(
-                          "It writes a story about this photo")),
-        PictureSample(id: "earth", file: "IMG_4127",
-                      prompt: Texts.text("sample-earth"),
-                      title: Words.say("Where on Earth?"),
-                      subtitle: Words.say("A view from orbit")),
-        PictureSample(id: "roses", file: "roses-ab",
-                      prompt: Texts.text("sample-roses"),
-                      title: Words.say("Real or AI?"),
-                      subtitle: Words.say(
-                          "One rose grew, one was generated")),
-        PictureSample(id: "room", file: "living-room",
-                      prompt: Texts.text("sample-room"),
-                      title: Words.say("Count What's There"),
-                      subtitle: Words.say(
-                          "Glasses, plants, and where they stand")),
-    ]
-
-    nonisolated static let pictureThumbs: [String: CGImage] = {
-        var out: [String: CGImage] = [:]
-        for sample in pictureSamples {
-            if let thumb = sample.data.flatMap({ data in
-                VisionPreprocess.thumbnail(data, maxPx: 128)
-            }) {
-                out[sample.id] = thumb
-            }
-        }
-        return out
-    }()
 
     private static let launchSerial: Int = {
         let key = "sampleLaunches"
@@ -3808,12 +3482,12 @@ import UniformTypeIdentifiers
 
     private var pictureTurn = ChatModel.launchSerial
 
-    var pictureSample: PictureSample? {
+    private var pictureSample: PictureSample? {
         var out: PictureSample? = nil
         if canAttachImages {
-            let open = ChatModel.pictureSamples.filter { sample in
-                ChatModel.pictureThumbs[sample.id] != nil
-                    && showSample(sample.id)
+            let open = PictureSample.all.filter { sample in
+                PictureSample.thumbs[sample.id] != nil
+                    && fresh(.picture(sample))
             }
             if !open.isEmpty {
                 out = open[pictureTurn % open.count]
@@ -3821,18 +3495,6 @@ import UniformTypeIdentifiers
         }
         return out
     }
-
-    static let sampleVideo: URL? = Bundle.main
-        .url(forResource: "dogs-beach", withExtension: "mp4")
-
-    static let sampleReport = Texts.text("sample-report")
-    static let samplePdf: URL? = Bundle.main
-        .url(forResource: "harvest-report", withExtension: "pdf")
-
-    nonisolated static let sampleClipThumb: CGImage? = Bundle.main
-        .url(forResource: "dogs-beach-poster", withExtension: "jpg")
-        .flatMap { url in try? Data(contentsOf: url) }
-        .flatMap { data in VisionPreprocess.thumbnail(data, maxPx: 128) }
 
     var alwaysShowSamples: Bool =
         UserDefaults.standard.bool(forKey: "alwaysShowSamples") {
@@ -3852,109 +3514,88 @@ import UniformTypeIdentifiers
     private var usedSamples: Set<String> =
         ChatModel.usedSamples(for: ChatModel.startModel())
 
-    private var applicableSampleIds: [String] {
-        var ids = ["calc"]
-        if accessState != .offline { ids.append("research") }
-        if let picture = pictureSample { ids.append(picture.id) }
-        if canOfferVideoSample { ids.append("video") }
-        if canOfferDocumentSample { ids.append("document") }
-        return ids
+    private var calcSample: Sample {
+        let out: Sample
+        if optionDown {
+            out = .euler
+        } else if modelName != Models.fallback {
+            out = .interest
+        } else {
+            out = .cookies
+        }
+        return out
     }
 
-    var canOfferDocumentSample: Bool { ChatModel.samplePdf != nil }
+    private var freshSamples: [Sample] {
+        var out: [Sample] = []
+        if accessState != .offline { out.append(.research) }
+        out.append(calcSample)
+        if let picture = pictureSample { out.append(.picture(picture)) }
+        if ChatModel.watches(gigabytes: installedGB), canAttachVideo,
+           Sample.clip != nil {
+            out.append(.video)
+        }
+        if Sample.report != nil { out.append(.document) }
+        return out.filter { sample in fresh(sample) }
+    }
 
     nonisolated static func watches(gigabytes gb: Int) -> Bool { gb >= 4 }
 
-    var canOfferVideoSample: Bool {
-        ChatModel.watches(gigabytes: installedGB) && canAttachVideo
-            && ChatModel.sampleVideo != nil
+    var samples: [Sample] {
+        ready && !busy && messages.isEmpty && draft.input.isEmpty
+            && !draft.hasAttachments && !listening && draft.converting == 0
+            ? freshSamples : []
     }
 
-    var showSamples: Bool {
-        ready && !busy && messages.isEmpty && input.isEmpty
-            && !hasAttachments && !listening && converting == 0
-            && applicableSampleIds.contains { id in showSample(id) }
+    private func fresh(_ sample: Sample) -> Bool {
+        alwaysShowSamples || !usedSamples.contains(sample.mark)
     }
 
-    func showSample(_ id: String) -> Bool {
-        alwaysShowSamples || !usedSamples.contains(id)
-    }
-
-    private func markSampleUsed(_ id: String) {
-        usedSamples.insert(id)
+    private func markUsed(_ sample: Sample) {
+        usedSamples.insert(sample.mark)
         UserDefaults.standard.set(Array(usedSamples),
                                   forKey: Self.samplesKey(modelName))
+        draft.write("")
     }
 
-    func runResearchSample() {
-        markSampleUsed("research")
-        input = ChatModel.sampleResearch
-        caret = input.utf16.count
-        send()
-    }
-
-    func runEulerSample() {
-        markSampleUsed("calc")
-        input = ChatModel.sampleEuler
-        caret = input.utf16.count
-        send()
-    }
-
-    func runInterestSample() {
-        markSampleUsed("calc")
-        input = ChatModel.sampleInterest
-        caret = input.utf16.count
-        send()
-    }
-
-    func runCookiesSample() {
-        markSampleUsed("calc")
-        input = ChatModel.sampleCookies
-        caret = input.utf16.count
-        send()
-    }
-
-    func runPictureSample() {
-        if let sample = pictureSample ?? ChatModel.pictureSamples.first,
-           let data = sample.data {
-            markSampleUsed(sample.id)
-            input = ""
-            caret = 0
-            attachImage(data, name: sample.file + ".jpg", at: 0)
-            input += sample.prompt
-            send()
-        }
-    }
-
-    @discardableResult func runDocumentSample() -> Task<Void, Never>? {
+    @discardableResult func run(_ sample: Sample) -> Task<Void, Never>? {
         var out: Task<Void, Never>? = nil
-        if let url = ChatModel.samplePdf {
-            markSampleUsed("document")
-            input = ""
-            caret = 0
-            flashNote("Reading the report")
-            out = Task { @MainActor in
-                if let text = await ChatModel.markdown(of: url) {
-                    attachDoc("harvest-report.pdf", text, at: 0,
-                              from: url)
-                    input += ChatModel.sampleReport
-                    send()
-                } else {
-                    flashNote("Cannot read the report")
-                }
+        switch sample {
+        case .research, .euler, .interest, .cookies:
+            markUsed(sample)
+            draft.write(sample.prompt)
+            send()
+        case .picture(let picture):
+            if let data = picture.data {
+                markUsed(sample)
+                attachImage(data, name: picture.file + ".jpg", at: 0)
+                draft.input += sample.prompt
+                send()
+            }
+        case .video:
+            if let url = Sample.clip {
+                markUsed(sample)
+                attachClip(url, isVideo: true, at: 0)
+                draft.input += sample.prompt
+                send()
+            }
+        case .document:
+            if let url = Sample.report {
+                markUsed(sample)
+                flashNote("Reading the report")
+                out = Task { @MainActor in await readReport(url) }
             }
         }
         return out
     }
 
-    func runVideoSample() {
-        if let url = ChatModel.sampleVideo {
-            markSampleUsed("video")
-            input = ""
-            caret = 0
-            attachClip(url, isVideo: true, at: 0)
-            input += ChatModel.sampleClip
+    private func readReport(_ url: URL) async {
+        if let text = await ChatModel.markdown(of: url) {
+            attachDoc("harvest-report.pdf", text, at: 0, from: url)
+            draft.input += Sample.document.prompt
             send()
+        } else {
+            flashNote("Cannot read the report")
         }
     }
 
@@ -3975,11 +3616,11 @@ import UniformTypeIdentifiers
         if task == nil {
             task = Task { @MainActor in
                 var out = Outcome.denied
-                if await allowed() {
+                let granted = await allowed()
+                if Task.isCancelled {
                     out = .withdrawn
-                    if !Task.isCancelled {
-                        out = await self.settled(open, close)
-                    }
+                } else if granted {
+                    out = await self.settled(open, close)
                 }
                 self.task = nil
                 then(out)
@@ -4018,23 +3659,6 @@ import UniformTypeIdentifiers
         Task { @MainActor in
             if await job.value == nil, task == job { task = nil }
         }
-    }
-}
-
-struct SplitNoise {
-    private var state: UInt64 = 0x9E37_79B9_7F4A_7C15
-
-    mutating func next() -> Float {
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        return Float(Int64(bitPattern: state >> 1) % 2001 - 1000) / 1000
-    }
-}
-
-struct BenchRunner: ToolRunner {
-    var tools: [ToolSpec] { [] }
-
-    func execute(_ name: String, _ args: [ToolArg]) async -> String {
-        "error: the bench offers no tools"
     }
 }
 

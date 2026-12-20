@@ -65,26 +65,12 @@ enum Qwen4Math {
         return matvec(down, h)
     }
 
-    static func route(_ logits: [Float], used: Int)
-        -> [(expert: Int, weight: Float)] {
-        let top = logits.max() ?? 0
-        let e = logits.map { v in expf(v - top) }
-        let total = e.reduce(0, +)
-        let probs = e.map { v in v / total }
-        let picked = logits.indices.sorted { a, b in
-            logits[a] > logits[b] || (logits[a] == logits[b] && a < b)
-        }.prefix(used)
-        let sum = max(picked.reduce(Float(0)) { acc, i in acc + probs[i] },
-                      6.103515625e-5)
-        return picked.map { i in (i, probs[i] / sum) }
-    }
-
     static func moe(_ x: [Float], _ m: Qwen4MoE, used: Int) -> [Float] {
         var out = [Float](repeating: 0, count: x.count)
-        for pick in route(matvec(m.router, x), used: used) {
-            let y = swiglu(x, gate: Qwen4MoE.slice(m.gate, pick.expert),
-                           up: Qwen4MoE.slice(m.up, pick.expert),
-                           down: Qwen4MoE.slice(m.down, pick.expert))
+        for pick in Moe.route(matvec(m.router, x), used: used) {
+            let y = swiglu(x, gate: Moe.slice(m.gate, pick.expert),
+                           up: Moe.slice(m.up, pick.expert),
+                           down: Moe.slice(m.down, pick.expert))
             for i in 0..<out.count { out[i] += y[i] * pick.weight }
         }
         let shared = swiglu(x, gate: m.sharedGate, up: m.sharedUp,

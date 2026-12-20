@@ -376,8 +376,8 @@ final class KaTeXGoldenTests: XCTestCase {
     }
 
     func testTheFallbackSpellsNoTeX() {
-        let spelled = String(TeX.render("e^\\pi \\mathrm{d}x \\foo{y}",
-                                        display: false).characters)
+        let spelled = String(TeX.render("e^\\pi \\mathrm{d}x \\foo{y}")
+                                .characters)
         XCTAssertFalse(spelled.contains("\\"), spelled)
         XCTAssertTrue(spelled.contains("dx"), spelled)
     }

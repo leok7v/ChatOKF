@@ -1,21 +1,29 @@
 import Foundation
 import Metal
 
-enum Q4Slot {
-    static let x = 0, r = 1, xn = 2, li = 3, lo = 4, gate = 5, cur = 6
-    static let out = 7, qkv = 8, z = 9, beta = 10, alpha = 11, betaG = 12
-    static let g = 13, convOut = 14, o = 15, qFull = 16, q = 17, aGate = 18
-    static let k1 = 19, v1 = 20, attnOut = 21, logits = 22, moe = 23
-    static let sg = 24, su = 25, sy = 26, ss = 27, picks = 28, weights = 29
-    static let ids = 30, cells = 31, count = 32, emb = 33, key = 34, value = 35
-    static let kn = 36, qn = 37, gated = 38, normed = 39
-    static let hist = 40, routeArgs = 41, dEg = 42, dEu = 43, dEy = 44
-    static let firsts = 45, pos3 = 46, qIdx = 47, scores = 48, bits = 49
-    static let seat = 50, share = 51, tiles = 52, grid = 53, inv = 54
-    static let bXe = 55, bEg = 56, bEu = 57, bEy = 58, wide = 59
-    static let feats = 60
-    static let layers = 61
-    static let each = 4
+enum Q4Slot: Int, GraphSlot {
+    case x = 0, r, xn, li, lo, gate, cur, out, qkv, z, beta, alpha, betaG, g
+    case convOut, o, qFull, q, aGate, k1, v1, attnOut, logits, moe, sg, su
+    case sy, ss, picks, weights, ids, cells, count, emb, key, value, kn, qn
+    case gated, normed, hist, routeArgs, dEg, dEu, dEy, firsts, pos3, qIdx
+    case scores, bits, seat, share, tiles, grid, inv, bXe, bEg, bEu, bEy
+    case wide, feats
+
+    private static func at(_ slot: Q4Slot) -> Int { slot.rawValue }
+
+    static let experts = MoeSlots(
+        x: at(.cur), logits: at(.logits), picks: at(.picks),
+        weights: at(.weights), out: at(.moe), routeArgs: at(.routeArgs),
+        eg: at(.dEg), eu: at(.dEu), ey: at(.dEy), seat: at(.seat),
+        share: at(.share), tiles: at(.tiles), grid: at(.grid), inv: at(.inv),
+        bx: at(.bXe), bg: at(.bEg), bu: at(.bEu), by: at(.bEy),
+        starts: Q4Var.starts)
+}
+
+enum Q4LayerSlot: Int, GraphSlot {
+    case stage = 0, pooled, held, next
+
+    static func first(_ layer: Int) -> Int { Q4Slot.end + end * layer }
 }
 
 enum Q4Var {
@@ -73,21 +81,11 @@ struct Q4Builder {
         (rows == 0 || rows > MetalEnc.narrowMax) && t.dims[0] % 32 == 0
     }
 
-    static func grouped(_ m: Qwen4MoE) -> Bool {
-        [m.gate, m.up, m.down].allSatisfy { t in
-            MetalEnc.idTileTypes.contains(t.type)
-        }
+    private func s(_ slot: Q4Slot, _ width: Int) -> Operand {
+        slot.span(rows.times(width * 4))
     }
 
-    private func s(_ slot: Int, _ width: Int) -> Operand {
-        Operand(slot: slot, len: rows.times(width * 4))
-    }
-
-    private func d(_ slot: Int) -> Operand { Operand(slot: slot, len: .k(1)) }
-
-    private func part(_ slot: Int, at: Int, bytes: Int) -> Operand {
-        Operand(slot: slot, off: .k(at), len: .k(bytes))
-    }
+    private func d(_ slot: Q4Slot) -> Operand { slot.span(.k(1)) }
 
     private mutating func gemm(_ t: GGUFTensor, x: Operand, out: Operand,
                                exact: Bool = false) {
@@ -98,8 +96,7 @@ struct Q4Builder {
         let cells = rows.times(n * hc)
         if !regime.picture {
             g.embed(w.weight(p.model.tokEmbd),
-                    ids: Operand(slot: Q4Slot.ids, len: rows.times(4)),
-                    out: s(Q4Slot.x, n), width: n)
+                    ids: s(Q4Slot.ids, 1), out: s(Q4Slot.x, n), width: n)
         }
         g.kernel(.q4Spread, [s(Q4Slot.x, n), s(Q4Slot.r, n * hc)],
                  [.k(n), .k(hc), cells], grid: cells)
@@ -121,9 +118,8 @@ struct Q4Builder {
             g.gemm(output, x: s(Q4Slot.cur, n), out: d(Q4Slot.wide), n: rows)
         } else {
             let end = rows.times(n * 4)
-            let last = Operand(slot: Q4Slot.cur,
-                               off: Val(b: end.b - n * 4, a: end.a, v: end.v),
-                               len: .k(n * 4))
+            let last = Q4Slot.cur.span(
+                .k(n * 4), off: Val(b: end.b - n * 4, a: end.a, v: end.v))
             g.gemm(output, x: last, out: w.whole(p.logits), n: .k(1))
         }
     }
@@ -149,7 +145,7 @@ struct Q4Builder {
                  [.k(n), .k(hc), rows.times(n)], grid: rows.times(n))
     }
 
-    private mutating func combine(_ from: Int) {
+    private mutating func combine(_ from: Q4Slot) {
         let width = p.shape.rank + hc
         g.kernel(.q4Combine,
                  [s(Q4Slot.r, n * hc), s(from, n), s(Q4Slot.li, width)],
@@ -171,9 +167,8 @@ struct Q4Builder {
         if let gdn = L.gdn {
             recurrent(gdn, il)
         } else {
-            let at = Q4Slot.layers + Q4Slot.each * attentionIndex(il)
-            pick(L.indexer!, at)
-            attention(L.attn!, il, at)
+            pick(L.indexer!, Q4LayerSlot.first(attentionIndex(il)))
+            attention(L.attn!, il)
         }
         combine(Q4Slot.out)
         mix(L.ffnMix)
@@ -258,12 +253,17 @@ struct Q4Builder {
                   nRot: cfg.nRot, base: cfg.ropeBase)
     }
 
+    private func part(_ slot: Q4LayerSlot, _ first: Int) -> Operand {
+        Operand(slot: first + slot.rawValue, len: .k(1))
+    }
+
     private mutating func pick(_ ix: Qwen4Indexer, _ at: Int) {
         let c = cfg, shape = p.shape
         let dim = shape.indexDim, pool = shape.pool
         precondition(c.nRot <= dim, "q4_pool turns \(c.nRot) values of a "
                      + "key of \(dim)")
-        let stage = d(at), pooled = d(at + 1), from = d(at + 2)
+        let stage = part(.stage, at), pooled = part(.pooled, at)
+        let from = part(.held, at)
         let base = Val.of(GraphVar.base), carried = Val.of(GraphVar.carried)
         keys(ix.k, out: stage)
         let kNorm = w.window(ix.kNorm)
@@ -275,7 +275,7 @@ struct Q4Builder {
                  grid: .of(GraphVar.blocks), lanes: dim,
                  tgmem: (32 + dim) * 4)
         g.when = -1
-        g.kernel(.q4Carry, [stage, from, d(at + 3)],
+        g.kernel(.q4Carry, [stage, from, part(.next, at)],
                  [.k(dim), base, rows, carried, .k(pool)],
                  grid: .k(pool * dim))
         g.when = GraphVar.sparse
@@ -298,7 +298,7 @@ struct Q4Builder {
         g.when = -1
     }
 
-    private mutating func attention(_ a: AttnWeights, _ il: Int, _ at: Int) {
+    private mutating func attention(_ a: AttnWeights, _ il: Int) {
         let c = cfg, shape = p.shape
         let heads = c.headDim * c.nHead, kv = c.headDim * c.nHeadKV
         let cur = s(Q4Slot.cur, n)
@@ -365,167 +365,16 @@ struct Q4Builder {
     }
 
     private mutating func experts(_ m: Qwen4MoE) {
+        let parts = MoeParts(
+            shape: MoeShape(experts: p.shape.experts, used: p.shape.used,
+                            width: n, ff: p.shape.expertFF),
+            gate: m.gate, up: m.up, down: m.down, slots: Q4Slot.experts,
+            rows: rows, count: regime.rows)
         if narrow && regime.rows <= Qwen4MetalEngine.narrow {
-            routedExperts(m)
+            Moe.routed(&g, &w, parts)
         } else {
-            sortedExperts(m, tiled: Q4Builder.grouped(m) && regime.groups)
+            Moe.sorted(&g, &w, parts,
+                       tiled: Moe.grouped(parts) && regime.groups)
         }
-    }
-
-    private mutating func routedExperts(_ m: Qwen4MoE) {
-        let shape = p.shape
-        let ff = shape.expertFF, used = shape.used, count = regime.rows
-        let gate = w.weight(Qwen4MoE.slice(m.gate, 0))
-        let up = w.weight(Qwen4MoE.slice(m.up, 0))
-        let down = w.weight(Qwen4MoE.slice(m.down, 0))
-        let ty = [m.gate, m.up, m.down].map { t in MetalEnc.iqArgs(t.type) }
-        let route: [Val] = [
-            .k(Int(w.refs[gate].local)), .k(Int(w.refs[up].local)),
-            .k(Int(w.refs[down].local)), .k(w.tensors[gate].byteCount),
-            .k(w.tensors[up].byteCount), .k(w.tensors[down].byteCount),
-            .k(shape.experts), .k(used), .k(n), .k(ff),
-            .k(Int(ty[0].ty)), .k(Int(ty[0].blk)), .k(Int(ty[1].ty)),
-            .k(Int(ty[1].blk)), .k(Int(ty[2].ty)), .k(Int(ty[2].blk)),
-        ]
-        MetalEnc.holdsTop("q4_route", experts: shape.experts, used: used)
-        let size = 256
-        let args = { (index: Int) in
-            Operand(slot: Q4Slot.routeArgs, off: .k(index * size),
-                    len: .k(size))
-        }
-        g.open()
-        for t in 0 ..< count {
-            g.kernel(.q4Route,
-                     [part(Q4Slot.logits, at: t * shape.experts * 4,
-                           bytes: shape.experts * 4),
-                      part(Q4Slot.weights, at: t * used * 4, bytes: used * 4),
-                      part(Q4Slot.routeArgs, at: t * 3 * used * size,
-                           bytes: 3 * used * size)],
-                     route, grid: .k(1))
-        }
-        g.shut()
-        g.open()
-        for t in 0 ..< count {
-            let x = part(Q4Slot.cur, at: t * n * 4, bytes: n * 4)
-            for k in 0 ..< used {
-                let at = t * used + k, arg = 3 * used * t + k
-                g.gemvAt(gate, rows: ff, x: x,
-                         out: part(Q4Slot.dEg, at: at * ff * 4, bytes: ff * 4),
-                         args: args(arg))
-                g.gemvAt(up, rows: ff, x: x,
-                         out: part(Q4Slot.dEu, at: at * ff * 4, bytes: ff * 4),
-                         args: args(arg + used))
-            }
-        }
-        g.shut()
-        let all = count * used * ff
-        g.kernel(.siluMul,
-                 [part(Q4Slot.dEg, at: 0, bytes: all * 4),
-                  part(Q4Slot.dEu, at: 0, bytes: all * 4)],
-                 [.k(all)], grid: .k(all))
-        g.open()
-        for at in 0 ..< count * used {
-            let t = at / used, k = at % used
-            g.gemvAt(down, rows: n,
-                     x: part(Q4Slot.dEg, at: at * ff * 4, bytes: ff * 4),
-                     out: part(Q4Slot.dEy, at: at * n * 4, bytes: n * 4),
-                     args: args(3 * used * t + k + 2 * used))
-        }
-        g.shut()
-        g.open()
-        for t in 0 ..< count {
-            g.kernel(.q4MoeSum,
-                     [part(Q4Slot.dEy, at: t * used * n * 4,
-                           bytes: used * n * 4),
-                      part(Q4Slot.weights, at: t * used * 4, bytes: used * 4),
-                      part(Q4Slot.moe, at: t * n * 4, bytes: n * 4)],
-                     [.k(n), .k(used)], grid: .k(n))
-        }
-        g.shut()
-    }
-
-    private mutating func sortedExperts(_ m: Qwen4MoE, tiled: Bool) {
-        let ff = p.shape.expertFF, used = p.shape.used
-        let pairs = rows.times(used)
-        if tiled {
-            tilePairs()
-        } else {
-            sortPairs()
-        }
-        g.kernel(.q4GatherRows,
-                 [s(Q4Slot.cur, n), s(Q4Slot.picks, used), d(Q4Slot.bXe)],
-                 [.k(n), pairs], grid: pairs.times(n))
-        g.open()
-        product(m.gate, x: Q4Slot.bXe, out: Q4Slot.bEg, at: 0, tiled: tiled)
-        product(m.up, x: Q4Slot.bXe, out: Q4Slot.bEu, at: 0, tiled: tiled)
-        g.shut()
-        g.kernel(.siluMul, [d(Q4Slot.bEg), d(Q4Slot.bEu)],
-                 [pairs.times(ff)], grid: pairs.times(ff))
-        g.open()
-        product(m.down, x: Q4Slot.bEg, out: Q4Slot.bEy, at: 12, tiled: tiled)
-        g.shut()
-        if tiled {
-            g.kernel(.q4PairSum,
-                     [d(Q4Slot.bEy), s(Q4Slot.weights, used), d(Q4Slot.inv),
-                      s(Q4Slot.moe, n)],
-                     [.k(n), .k(used), rows.times(n)], grid: rows.times(n))
-        } else {
-            scatter()
-        }
-    }
-
-    private mutating func tilePairs() {
-        let shape = p.shape
-        let ff = shape.expertFF, used = shape.used
-        let seat = d(Q4Slot.seat), share = d(Q4Slot.share)
-        MetalEnc.holdsTop("q4_picks", experts: shape.experts, used: used)
-        g.kernel(.q4Picks, [s(Q4Slot.logits, shape.experts), share, seat],
-                 [.k(shape.experts), .k(used), rows], grid: rows)
-        g.kernel(.q4Tiles,
-                 [seat, share, s(Q4Slot.picks, used), s(Q4Slot.weights, used),
-                  d(Q4Slot.inv), d(Q4Slot.tiles), d(Q4Slot.grid)],
-                 [rows, .k(used), .k(shape.experts), .k((ff + 63) / 64),
-                  .k((n + 63) / 64)], grid: .k(1))
-    }
-
-    private mutating func sortPairs() {
-        let shape = p.shape, used = p.shape.used
-        let seat = d(Q4Slot.seat), share = d(Q4Slot.share)
-        g.wait()
-        g.top(s(Q4Slot.logits, shape.experts), keys: seat, shares: share,
-              rows: rows, most: shape.experts, used: used)
-        g.sort(keys: seat, order: s(Q4Slot.picks, used), place: d(Q4Slot.inv),
-               pairs: rows.times(used), most: shape.experts,
-               into: Q4Var.starts, per: used,
-               carried: [share, s(Q4Slot.weights, used)])
-    }
-
-    private mutating func product(_ t: GGUFTensor, x: Int, out: Int, at: Int,
-                                  tiled: Bool) {
-        if tiled {
-            g.gemmId(w.weight(Qwen4MoE.slice(t, 0)), x: d(x), out: d(out),
-                     tiles: d(Q4Slot.tiles), grid: d(Q4Slot.grid), at: at)
-        } else {
-            Emit.spread(&g, &w, (0 ..< p.shape.experts).map { e in
-                Qwen4MoE.slice(t, e)
-            }, x: x, out: out, starts: Q4Var.starts)
-        }
-    }
-
-    private mutating func scatter() {
-        let experts = p.shape.experts
-        for e in 0 ..< experts {
-            let first = Q4Var.starts + e, count = first + experts
-            let from = { (slot: Int, width: Int) in
-                Operand(slot: slot, off: Val(a: width * 4, v: first),
-                        len: .k(1))
-            }
-            g.when = count
-            g.kernel(.q4ScatterAdd,
-                     [from(Q4Slot.bEy, n), from(Q4Slot.picks, 1),
-                      from(Q4Slot.weights, 1), s(Q4Slot.moe, n)],
-                     [.k(n), .of(count)], grid: Val(a: n, v: count))
-        }
-        g.when = -1
     }
 }

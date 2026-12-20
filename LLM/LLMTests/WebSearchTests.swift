@@ -258,7 +258,6 @@ private func clampSample(_ dice: inout Dice) -> String {
         #expect(quick == 2)
         let gone = await WebSearch.within(Date()) { () -> Int in 3 }
         #expect(gone == nil)
-        #expect(Tools.fruitless(WebSearch.format([], "q")))
     }
 
     @Test func bothProvidersAreOnByDefault() {

@@ -108,8 +108,7 @@ import XCTest
 
     func testAKeptPageLosesThePagingFooterAndServesAWindow() async throws {
         let url = "https://example.com/river"
-        let args = [ToolArg(name: "url", value: url)]
-        let id = try XCTUnwrap(MemoryTools.pageId("fetch_url", args))
+        let id = Tools.pageId(url)
         let page = String(repeating: "The river runs north. ", count: 900)
         let stale = page + "\n...[truncated: bytes 0-500 of 722 shown; "
             + "re-call with offset=500 for more]"
@@ -131,12 +130,67 @@ import XCTest
         await memories.awaitOpen()
         let kept = try XCTUnwrap(memories.concepts[id])
         XCTAssertFalse(kept.body.contains("truncated"), kept.body)
-        let got = await memories.page("fetch_url", args)
-        let served = try XCTUnwrap(got)
+        WebStub.serve(["*": WebStub.Page(body: "<p>from the web</p>")])
+        let got = await ToolSet.standard(
+            network: true, with: [NoteTools(memories: memories)]).execute(
+                "fetch_url", [ToolArg(name: "url", value: url)])
+        XCTAssertEqual(WebStub.close(), [])
+        let served = got.text
         XCTAssertTrue(served.contains("re-call with offset=")
                       || served.contains("Re-call with offset="), served)
         XCTAssertLessThan(served.utf8.count, page.utf8.count)
         try? FileManager.default.removeItem(at: root)
+    }
+
+    func testAPageReadInTheChatIsNotRecalledInItAgain() async throws {
+        let store = try await opened(RecallTests.neighbours)
+        let ask = "how do I keep basil alive over the winter"
+        for stamp in ["a", "b"] {
+            let kept = await store.memories.keepPage(ToolNote(
+                id: "pages/basil-" + stamp, title: "Basil",
+                source: "https://example.com/basil",
+                body: "Basil\nTo keep basil alive over the winter, cut the "
+                    + "flower spikes and give it a lamp."))
+            XCTAssertTrue(kept)
+        }
+        let same = await store.memories.recall(ask, also: [], pp: 100,
+                                               excluding: [])
+        XCTAssertFalse((same?.ids ?? []).contains { id in
+            id.hasPrefix("pages/")
+        }, "\(same?.ids ?? [])")
+        store.memories.forgetSeen()
+        let next = await store.memories.recall(ask, also: [], pp: 100,
+                                               excluding: [])
+        XCTAssertEqual(next?.ids.first?.hasPrefix("pages/basil-"), true)
+        _ = await store.memories.page("pages/basil-a", limit: 200)
+        let served = await store.memories.recall(ask, also: [], pp: 100,
+                                                 excluding: [])
+        XCTAssertFalse((served?.ids ?? []).contains { id in
+            id.hasPrefix("pages/")
+        }, "\(served?.ids ?? [])")
+        try? FileManager.default.removeItem(at: store.root)
+    }
+
+    private func page(_ id: String, _ source: String,
+                      daysAgo: Double) -> Concept {
+        let at = Date().addingTimeInterval(-daysAgo * 86400)
+        return Concept(
+            id: id, path: URL(fileURLWithPath: "/" + id + ".md"),
+            type: MemoryStore.pageType, title: id, description: "", tags: [],
+            status: "", staleAfter: nil, generatedBy: "", verifiers: [],
+            extraFrontmatter: ["fetched: " + Store.iso.string(from: at),
+                               "sources:", "  - resource: " + source],
+            body: "", links: [], hash: 0)
+    }
+
+    func testAnOldPageGoesOnlyWhenANewerCopyOfItExists() {
+        let old = page("pages/energy", "wikipedia:Dark Energy", daysAgo: 27)
+        let new = page("pages/energy-1", "wikipedia:Dark Energy", daysAgo: 0)
+        let cut = page("pages/energy-2", "wikipedia:Dark Energy", daysAgo: 1)
+        let lone = page("pages/lone", "https://example.com", daysAgo: 90)
+        XCTAssertEqual(MemoryStore.outdated([old, new, cut, lone],
+                                            now: Date()), ["pages/energy"])
+        XCTAssertEqual(MemoryStore.outdated([old, lone], now: Date()), [])
     }
 
     func testAWindowOverOneLongParagraphKeepsTheCap() async throws {

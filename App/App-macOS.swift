@@ -43,21 +43,22 @@ struct ViewCommands: Commands {
             .keyboardShortcut(",", modifiers: .command)
         }
         CommandGroup(after: .toolbar) {
-            Button { model.resetZoom() } label: {
+            let zoom = model.zoom
+            Button { model.zoom = Zoom() } label: {
                 Label("Reset Zoom", systemImage: "1.magnifyingglass")
             }
             .keyboardShortcut("0", modifiers: .command)
-            .disabled(model.atDefaultZoom)
-            Button { model.zoomIn() } label: {
+            .disabled(zoom == Zoom())
+            Button { model.zoom = model.zoom.larger } label: {
                 Label("Zoom In", systemImage: "plus.magnifyingglass")
             }
             .keyboardShortcut("=", modifiers: .command)
-            .disabled(!model.canZoomIn)
-            Button { model.zoomOut() } label: {
+            .disabled(zoom.larger == zoom)
+            Button { model.zoom = model.zoom.smaller } label: {
                 Label("Zoom Out", systemImage: "minus.magnifyingglass")
             }
             .keyboardShortcut("-", modifiers: .command)
-            .disabled(!model.canZoomOut)
+            .disabled(zoom.smaller == zoom)
             Divider()
             Toggle(isOn: $model.statusLine) {
                 Label("Debug",

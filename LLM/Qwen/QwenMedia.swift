@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public final class QwenMedia: Senses, @unchecked Sendable {
+package final class QwenMedia: Senses, @unchecked Sendable {
     private let mmproj: String
     private let tokenizer: Tokenizer
     private let pad: Int32
@@ -22,14 +22,14 @@ public final class QwenMedia: Senses, @unchecked Sendable {
         return made
     }
 
-    public var modalities: Modalities {
+    package var modalities: Modalities {
         Modalities(images: true, audio: false, video: true)
     }
 
-    public var audioSampleRate: Double { 0 }
-    public var maxAudioSeconds: Double { 0 }
+    package var audioSampleRate: Double { 0 }
+    package var maxAudioSeconds: Double { 0 }
 
-    public func image(_ data: Data, budget: Int) throws -> Attached {
+    package func image(_ data: Data, budget: Int) throws -> Attached {
         let vit = try tower()
         let cfg = vit.cfg
         let factor = cfg.patchSize * cfg.merge
@@ -53,11 +53,11 @@ public final class QwenMedia: Senses, @unchecked Sendable {
         return out!
     }
 
-    public func audio(_ pcm: [Float]) throws -> [SoftSpan] {
+    package func audio(_ pcm: [Float]) throws -> [SoftSpan] {
         throw MediaError("This model cannot hear.")
     }
 
-    public func audio(url: URL) async throws -> [SoftSpan] {
+    package func audio(url: URL) async throws -> [SoftSpan] {
         throw MediaError("This model cannot hear.")
     }
 
@@ -72,7 +72,7 @@ public final class QwenMedia: Senses, @unchecked Sendable {
         tokenizer.encode(text, addSpecial: true)[0]
     }
 
-    public func video(url: URL, budget: Int,
+    package func video(url: URL, budget: Int,
                       onFrame: ((CGImage, Double) -> Void)?)
         async throws -> Attached {
         let vit = try tower()

@@ -58,7 +58,7 @@ public final class Transcriber: @unchecked Sendable {
     public static func resampled(_ frames: [Float],
                                  rate: Double) -> [Float] {
         let target = Double(sampleRate)
-        let count = Int(Double(frames.count) * target / rate)
+        let count = rate > 0 ? Int(Double(frames.count) * target / rate) : 0
         var out = [Float](repeating: 0, count: frames.isEmpty ? 0 : count)
         for i in 0..<out.count {
             let at = Double(i) * rate / target
@@ -394,23 +394,32 @@ func hadamard128(_ v: Floats) {
     }
 }
 
+func capped(_ a: Int, _ b: Int) -> Int {
+    let product = a.multipliedReportingOverflow(by: b)
+    return product.overflow ? Int.max : product.partialValue
+}
+
+func recordCount(_ map: UnsafeRawPointer, _ record: Int) -> Int {
+    let rank = min(le8(map, record + 1), 4)
+    return (0..<rank).reduce(1) { n, d in
+        capped(n, le32(map, record + 4 + d * 4))
+    }
+}
+
 func recordBytes(_ map: UnsafeRawPointer, _ record: Int) -> Int {
     let kind = le8(map, record)
-    let rank = min(le8(map, record + 1), 4)
-    let count = (0..<rank).reduce(1) { n, d in
-        n * le32(map, record + 4 + d * 4)
-    }
+    let count = recordCount(map, record)
     let rows = le32(map, record + 4)
     let groups = (le32(map, record + 8) + Model.group - 1) / Model.group
     let bits = le32(map, record + 40)
     let bytes: Int
     switch kind {
     case Layout.fp16:
-        bytes = count * 2
+        bytes = capped(count, 2)
     case Layout.fp32:
-        bytes = count * 4
+        bytes = capped(count, 4)
     case Layout.cq:
-        bytes = rows * groups * (Model.group * bits / 8 + 2)
+        bytes = capped(capped(rows, groups), Model.group * bits / 8 + 2)
     default:
         bytes = 0
     }
@@ -423,7 +432,8 @@ func recordSound(_ map: UnsafeRawPointer, _ size: Int, _ index: Int) -> Bool {
     let bits = le32(map, record + 40)
     let blob = le64(map, record + 20)
     let shape = kind != Layout.cq || bits == 2 || bits == 4
-    return shape && blob >= 0 && blob + recordBytes(map, record) <= size
+    return shape && blob >= 0 && blob <= size &&
+        recordBytes(map, record) <= size - blob
 }
 
 func whistleValid(_ map: UnsafeRawPointer, _ size: Int) -> Bool {
@@ -616,10 +626,7 @@ final class WhistlePack {
         let record = recordAt(index)
         let kind = le8(map, record)
         let blob = le64(map, record + 20)
-        let rank = min(le8(map, record + 1), 4)
-        let count = (0..<rank).reduce(1) { n, d in
-            n * le32(map, record + 4 + d * 4)
-        }
+        let count = recordCount(map, record)
         if kind != Layout.raw {
             let out = floats(count)
             tensors[index] = out

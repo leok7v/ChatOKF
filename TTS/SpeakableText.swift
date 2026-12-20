@@ -12,14 +12,15 @@ public struct SpeakableText {
     private var pending = ""      // the trailing partial line
     private var prose = ""        // speakable text awaiting a sentence end
     private var inFence = false
-    private var inMath = false
+    private var mathClose = ""
     private var fenceLang = ""
     private var tableRows = 0
     // Whether `pending` still begins where its line does: after a sentence is
     // taken mid-line, a heading hash or list marker can no longer appear.
     private var atLineStart = true
+    private let language: String
 
-    public init() {}
+    public init(language: String = "en") { self.language = language }
 
     public mutating func push(_ chunk: String) -> [Segment] {
         pending += chunk
@@ -32,7 +33,9 @@ public struct SpeakableText {
         }
         // A sentence can complete mid-line, and waiting for the newline would
         // hold a paragraph back: a model streams one faster than it ends one.
-        if !inFence && !inMath && tableRows == 0 {
+        let open = inFence || !mathClose.isEmpty || tableRows > 0
+            || atLineStart && SpeakableText.opensBlock(pending)
+        if !open {
             let split = SpeakableText.splitOffSentences(pending,
                                                         streaming: true)
             if !split.spoken.isEmpty {
@@ -63,13 +66,13 @@ public struct SpeakableText {
         atLineStart = true
         closeTable(&out)
         if inFence {
-            out.append(SpeakableText.segment(
+            out.append(segment(
                 SpeakableText.codeSummary(fenceLang)))
             inFence = false
         }
-        if inMath {
-            out.append(SpeakableText.segment(SpeakableText.equation))
-            inMath = false
+        if !mathClose.isEmpty {
+            out.append(segment(SpeakableText.equation))
+            mathClose = ""
         }
         flushProse(&out)
         return out
@@ -89,22 +92,22 @@ public struct SpeakableText {
         } else if inFence {
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 inFence = false
-                out.append(SpeakableText.segment(
+                out.append(segment(
                     SpeakableText.codeSummary(fenceLang)))
             }
-        } else if inMath {
-            if trimmed.contains(SpeakableText.displayMark) {
-                inMath = false
-                out.append(SpeakableText.segment(SpeakableText.equation))
+        } else if !mathClose.isEmpty {
+            if trimmed.contains(mathClose) {
+                mathClose = ""
+                out.append(segment(SpeakableText.equation))
             }
-        } else if trimmed.hasPrefix(SpeakableText.displayMark) {
+        } else if let mark = SpeakableText.displayMark(trimmed) {
             closeTable(&out)
             flushProse(&out)
-            let body = trimmed.dropFirst(SpeakableText.displayMark.count)
-            if body.contains(SpeakableText.displayMark) {
-                out.append(SpeakableText.segment(SpeakableText.equation))
+            let body = trimmed.dropFirst(mark.open.count)
+            if body.contains(mark.close) {
+                out.append(segment(SpeakableText.equation))
             } else {
-                inMath = true
+                mathClose = mark.close
             }
         } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
             closeTable(&out)
@@ -149,7 +152,7 @@ public struct SpeakableText {
         let split = SpeakableText.splitOffSentences(prose)
         if !split.spoken.isEmpty {
             for s in SpeakableText.sentences(split.spoken) {
-                out.append(SpeakableText.segment(s))
+                out.append(segment(s))
             }
             prose = split.rest
         }
@@ -160,7 +163,7 @@ public struct SpeakableText {
         prose = ""
         if !text.isEmpty {
             for s in SpeakableText.sentences(text) {
-                out.append(SpeakableText.segment(s))
+                out.append(segment(s))
             }
         }
     }
@@ -169,17 +172,40 @@ public struct SpeakableText {
         if tableRows > 0 {
             // The header and its dashed rule are not rows a listener counts.
             let rows = max(1, tableRows - 2)
-            out.append(SpeakableText.segment(
+            out.append(segment(
                 rows == 1 ? "A table." : "A table of \(rows) rows."))
             tableRows = 0
         }
     }
 
-    private static func segment(_ shown: String) -> Segment {
-        Segment(spoken: SpokenNumbers.expand(shown), shown: shown)
+    private func segment(_ shown: String) -> Segment {
+        Segment(spoken: SpokenNumbers.expand(shown, language: language),
+                shown: shown)
     }
 
-    static let displayMark = "$$"
+    typealias Mark = (open: String, close: String)
+
+    static let displayMarks: [Mark] = [("$$", "$$"), ("\\[", "\\]")]
+
+    static let inlineMarks: [Mark] = [("\\(", "\\)"), ("\\[", "\\]")]
+
+    static func displayMark(_ trimmed: String) -> Mark? {
+        displayMarks.first { mark in trimmed.hasPrefix(mark.open) }
+    }
+
+    static func opensBlock(_ partial: String) -> Bool {
+        let trimmed = partial.trimmingCharacters(in: .whitespaces)
+        return trimmed.hasPrefix("|") || trimmed.hasPrefix("```")
+            || trimmed.hasPrefix("~~~") || displayMark(trimmed) != nil
+    }
+
+    static func mathEnd(_ s: String, from: String.Index) -> String.Index? {
+        let rest = s[from...]
+        let mark = inlineMarks.first { mark in rest.hasPrefix(mark.open) }
+        return mark.flatMap { mark in
+            rest.dropFirst(mark.open.count).range(of: mark.close)?.upperBound
+        }
+    }
 
     static let equation = "An equation."
 
@@ -235,6 +261,10 @@ public struct SpeakableText {
                 i = body.index(after: i)
             } else if c == "*" || c == "_" || c == "`" || c == "~" {
                 i = body.index(after: i)
+            } else if c == "\\", let end = mathEnd(body, from: i) {
+                let spaced = out.isEmpty || out.hasSuffix(" ")
+                let gap = end < body.endIndex && body[end] == " "
+                i = spaced && gap ? body.index(after: end) : end
             } else {
                 out.append(c)
                 i = body.index(after: i)
@@ -312,7 +342,7 @@ public struct SpeakableText {
         var i = 0
         while i < c.count {
             if isSentenceEnd(c, i)
-                && !(streaming && mayContinueAsDecimal(c, i)) {
+                && !(streaming && mayContinue(c, i)) {
                 cut = i + 1
             }
             i += 1
@@ -326,9 +356,23 @@ public struct SpeakableText {
         return (spoken, rest)
     }
 
+    private static let wideStops: Set<Character> = [
+        "\u{3002}", "\u{FF01}", "\u{FF1F}", "\u{FF0E}",
+    ]
+
+    private static let spacedStops: Set<Character> = [
+        ".", "!", "?", "\u{0964}", "\u{0965}", "\u{061F}", "\u{06D4}",
+    ]
+
+    private static let closers: Set<Character> = [
+        "\u{300D}", "\u{300F}", "\u{FF09}", "\u{201D}", "\"", ")",
+    ]
+
     private static func isSentenceEnd(_ c: [Character], _ i: Int) -> Bool {
-        var ends = c[i] == "." || c[i] == "!" || c[i] == "?"
-        if ends {
+        var ends = spacedStops.contains(c[i])
+        if wideStops.contains(c[i]) {
+            ends = !(i + 1 < c.count && closers.contains(c[i + 1]))
+        } else if ends {
             let next = i + 1 < c.count ? c[i + 1] : " "
             ends = next == " " || next == "\n" || next == "\"" || next == ")"
             // "3.14" -- a digit on both sides is a number, not a stop.
@@ -342,9 +386,10 @@ public struct SpeakableText {
         return ends
     }
 
-    private static func mayContinueAsDecimal(_ c: [Character],
-                                             _ i: Int) -> Bool {
-        i == c.count - 1 && c[i] == "." && i > 0 && c[i - 1].isNumber
+    private static func mayContinue(_ c: [Character], _ i: Int) -> Bool {
+        let named = c[i] == "." && i > 0
+            && (c[i - 1].isNumber || c[i - 1].isLetter)
+        return i == c.count - 1 && (named || wideStops.contains(c[i]))
     }
 
     private static func opensListItem(_ c: [Character], _ i: Int) -> Bool {

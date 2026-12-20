@@ -635,7 +635,7 @@ struct InkBuilder {
         let thin = regime & InkRegime.broad == 0 && t.type == .nvfp4
         g.open()
         Emit.spread(&g, &w, (0 ..< c.nExpert).map { e in
-            InklingModel.expert(t, e)
+            Moe.slice(t, e)
         }, x: x, out: out, starts: InkVar.starts(c), exact: sharp,
            thin: thin ? InklingMetal.narrowMost : 0)
         g.shut()

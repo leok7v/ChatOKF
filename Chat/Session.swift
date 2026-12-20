@@ -8,6 +8,7 @@ public enum TurnEvent: Sendable {
     case rethought(String)
     case toolStarting
     case toolRound(ToolRoundEvent)
+    case toolProgress(ToolRoundEvent)
     case looking(VideoPeek)
     case doneLooking
     case soft(URL)
@@ -32,8 +33,9 @@ public enum TurnEvent: Sendable {
     public var modelName: String
     public var systemPrompt: String
     public var webAccess = true
-    public let memories = Memories()
+    public let memories: Memories
     private var recalledIds: Set<String> = []
+    private(set) var conversation = UUID()
 
     var ggufBackend: Lane?
     private var ggufTemplate = ""
@@ -90,9 +92,11 @@ public enum TurnEvent: Sendable {
         }
     }
 
-    public init(modelName: String, systemPrompt: String) {
+    public init(modelName: String, systemPrompt: String,
+                memories: Memories = Memories()) {
         self.modelName = modelName
         self.systemPrompt = systemPrompt
+        self.memories = memories
         memories.open()
     }
 
@@ -118,6 +122,7 @@ public enum TurnEvent: Sendable {
         where url.lastPathComponent.hasPrefix(name + ".") {
             try? fm.removeItem(at: url)
         }
+        for url in Session.states(of: name) { try? fm.removeItem(at: url) }
         if let sha = ModelCatalog.source(name)?.revision {
             let d = UserDefaults.standard
             for k in d.dictionaryRepresentation().keys
@@ -177,17 +182,54 @@ public enum TurnEvent: Sendable {
         }
     }
 
+    private var owed: ConversationNote?
+    private var leaves = 0
+
+    func leaveMeta() {
+        leaves += 1
+        if !noting { cutMeta() }
+    }
+
+    nonisolated static func due(_ asked: ConversationNote?,
+                                owed: ConversationNote?)
+        -> ConversationNote? {
+        asked?.concludes == true ? asked : owed ?? asked
+    }
+
+    func payOwed(_ chat: ChatSession?) async {
+        if let note = owed, let chat, Session.chatGuard() == nil {
+            _ = await keep(note, title: note.title, from: chat)
+        }
+        owed = nil
+    }
+
+    public func dropNote() {
+        owed = nil
+        cutMeta()
+    }
+
+    public func writeOwedNote(onNoted: @escaping @MainActor () -> Void) {
+        if owed != nil, metaTask == nil, Session.chatGuard() == nil {
+            runMetaTurns([]) { answer in
+                if case .noted = answer { onNoted() }
+            }
+        }
+    }
+
     public func releaseSession(parking id: UUID? = nil) {
         let outgoing = session
         let name = modelName
-        cutMeta()
+        leaveMeta()
         inLane {
             await outgoing?.endPriming()
             await outgoing?.quiesce()
+            await self.payOwed(outgoing)
             if let id, let outgoing {
                 await self.park(outgoing, as: id, model: name)
             }
         }
+        conversation = UUID()
+        begun = false
         ggufBackend = nil
         session = nil
         modelShape = nil
@@ -370,6 +412,7 @@ public enum TurnEvent: Sendable {
                 failure = HubFetch.spaceMessage(needed: needed, free: free,
                                                 freeable: freeable)
             } catch {
+                Diag.shared.report("[fetch] \(name) failed: \(error)")
             }
         }
         return failure
@@ -590,6 +633,7 @@ public enum TurnEvent: Sendable {
         public var reasoningEffortSlot: Int
         public var thinkTokenCap: Int
         public var voice: Bool
+        public var drafts = true
 
         public init(thinking: Bool, reasoningEffortRaw: String,
                     reasoningEffortSlot: Int, thinkTokenCap: Int,
@@ -605,11 +649,8 @@ public enum TurnEvent: Sendable {
     public private(set) var voiceRules = false
     public private(set) var systemText = ""
 
-    nonisolated public static func voiceRules(tools: [String]) -> String {
-        let named = tools.map { name in
-            (Session.toolGlyphs[name] ?? MemoryTools.glyphs[name])?.label
-                ?? name
-        }
+    nonisolated public static func voiceRules(tools named: [String])
+        -> String {
         var s = "You are a fast, conversational voice companion: the user "
             + "hears your reply read aloud. Keep it natural and easy to "
             + "speak. If the user's message is a single sentence, reply in "
@@ -624,17 +665,11 @@ public enum TurnEvent: Sendable {
         return s
     }
 
-    private static let southernRegions: Set<String> = [
-        "AU", "NZ", "AR", "CL", "UY", "PY", "BO", "PE", "BR", "ZA", "NA",
-        "BW", "ZW", "ZM", "MZ", "MG", "LS", "SZ", "AO", "MW", "PG", "FJ",
-        "NC", "WS", "TO", "VU", "SB",
-    ]
-
     private var canAttachAudio: Bool { modalities.audio }
     private var canAttachImages: Bool { modalities.images }
     private var canAttachVideo: Bool { modalities.video }
 
-    private var systemStable: String {
+    private func systemStable(voice: Bool) -> String {
         let loc = Locale.current
         let region = loc.region?.identifier ?? "unknown"
         let units = loc.measurementSystem == .metric
@@ -647,17 +682,7 @@ public enum TurnEvent: Sendable {
             + "otherwise."
         s += "\nNever write an en dash or an em dash. Use a comma, a "
             + "colon, a period or parentheses instead."
-        if !webAccess {
-            s += "\nYou are offline: no web search or page fetching is "
-                + "available. Answer from your own knowledge; do not call any "
-                + "search or lookup tool."
-        } else {
-            s += "\nWhen a question names a year, a product, a model or an "
-                + "event you may not know, or asks what is current, search "
-                + "the web before answering instead of guessing, read the "
-                + "best result with fetch_url rather than answering from "
-                + "snippets, and say when something is past what you know."
-        }
+        for text in toolSet.paragraphs(leading: true) { s += "\n" + text }
         if canAttachAudio {
             s += "\nThe user may speak to you. Their speech reaches you "
                 + "already encoded by your own audio tower, so you hear it "
@@ -677,31 +702,46 @@ public enum TurnEvent: Sendable {
                 + "describe what you see and hear in it; never ask for a "
                 + "link or a file."
         }
-        if memories.active {
-            s += "\nThe user keeps their own notes, among them the pages, "
-                + "documents and pictures they showed you. The ones that fit "
-                + "a message arrive with it; " + MemoryTools.search
-                + " finds the rest by meaning and " + MemoryTools.grep
-                + " finds the lines that hold given words. What the user "
-                + "asks you to remember is saved after your reply, so just "
-                + "confirm it."
-        }
-        if voiceRules {
+        for text in toolSet.paragraphs(leading: false) { s += "\n" + text }
+        if voice {
             s += "\n" + Session.voiceRules(
-                tools: toolRunner?.tools.map { spec in spec.name } ?? [])
+                tools: toolRunner.tools.map { tool in tool.look.label })
         }
         return s
     }
 
     public var toolRunnerOverride: (any ToolRunner)?
+    public var siteAsker: (any SiteAsker)?
+    private let runners = ToolSet.made()
 
-    private var toolRunner: (any ToolRunner)? {
-        let safe = SafeToolRunner(network: webAccess)
-        let runner: any ToolRunner = memories.active
-            ? MemoryToolRunner(inner: safe, memories: memories,
-                               writes: Models.offersNoteTools)
-            : safe
-        return toolRunnerOverride ?? runner
+    private var toolSet: ToolSet {
+        let notes = memories.active
+            ? [NoteTools(memories: memories, writes: Models.offersNoteTools)]
+            : []
+        return ToolSet(runners + notes, network: webAccess,
+                       sites: siteAsker ?? Sites.fixed)
+    }
+
+    private var toolRunner: any ToolRunner { toolRunnerOverride ?? toolSet }
+
+    public var webTurned: String { toolRunner.turned(network: webAccess) }
+
+    private var unopened: UUID?
+
+    func tell(_ id: UUID, _ life: ChatLife) async {
+        await toolRunner.chat(id, life)
+    }
+
+    func tellBegun(_ life: ChatLife) async {
+        if let id = unopened {
+            unopened = nil
+            await tell(id, life)
+        }
+    }
+
+    func sweepRunners(keeping ids: Set<UUID>) {
+        let kept = ids.union([conversation])
+        inLane { await self.toolRunner.sweep(keeping: kept) }
     }
 
     private func recordTrace(_ e: TraceEvent,
@@ -710,26 +750,61 @@ public enum TurnEvent: Sendable {
         onEvent(e)
     }
 
-    public func hookTrace(thinkingActive: Bool,
-                          onEvent: @escaping @MainActor (TraceEvent) -> Void) {
-        traceFile?.note("=== \(modelName) thinking=\(thinkingActive) "
-            + "web=\(webAccess) \(Date()) app " + Instrument.build)
-        let s = session
-        let sink: @Sendable (TraceEvent) -> Void = { [weak self] e in
-            Task { @MainActor in self?.recordTrace(e, onEvent: onEvent) }
+    private var onEvent: (@MainActor (TraceEvent) -> Void)?
+    private var chatId: UUID?
+    var begun = false
+
+    private func settings(_ config: SessionConfig) -> ChatSettings {
+        let onEvent = onEvent
+        let wire = effortSpelling(config.reasoningEffortRaw,
+                                  slot: config.reasoningEffortSlot,
+                                  in: effortLevels)
+        var out = ChatSettings(
+            effort: modelSupportsReasoningEffort ? wire : nil,
+            softCap: config.thinkTokenCap, hardCap: config.thinkTokenCap * 2,
+            maxTokens: Flags.int("answer-tokens") ?? .max,
+            runner: toolRunner, readRate: measuredPP) { [weak self] e in
+                Task { @MainActor in
+                    if let onEvent { self?.recordTrace(e, onEvent: onEvent) }
+                }
+            }
+        out.think(config.thinking && modelSupportsThinking)
+        out.drafts = config.drafts
+        return out
+    }
+
+    @discardableResult
+    public func apply(_ config: SessionConfig) -> Task<Void, Never> {
+        let opening = !begun
+        if opening { primings += 1 }
+        return inLane {
+            if let session = self.session {
+                await self.applied(config, session)
+            }
+            if opening { self.primings -= 1 }
         }
-        Task { await s?.setTrace(sink) }
-        Tools.setDiagSink { [weak self] msg in
-            Task { @MainActor in
-                self?.recordTrace(TraceEvent(
-                    kind: .diag, t0: Date(), t1: Date(), ctx: -1,
-                    tokens: 0, summary: String(msg.prefix(80)), text: msg),
-                    onEvent: onEvent)
+    }
+
+    private func applied(_ config: SessionConfig,
+                         _ chat: ChatSession) async {
+        let wanted = settings(config)
+        let moved = await chat.apply { s in s = wanted }
+        if await chat.fresh {
+            let told = unopened
+            let retold = systemStable(voice: config.voice) != systemText
+            if retold, let onEvent {
+                await chat.endPriming()
+                await chat.quiesce()
+                makeSession(config, as: chatId, onEvent: onEvent)
+                unopened = told
+            }
+            if moved || retold, let session {
+                await primeOrCookInternal(session, reset: true)
             }
         }
     }
 
-    public func makeSession(_ config: SessionConfig,
+    public func makeSession(_ config: SessionConfig, as id: UUID? = nil,
                             onEvent: @escaping @MainActor
                                 (TraceEvent) -> Void) {
         if let ggufBackend, let activePresets {
@@ -737,39 +812,34 @@ public enum TurnEvent: Sendable {
             effortLevels = templateEffortLevels(ggufTemplate)
             modelSupportsReasoningEffort = effortLevels.count > 1
             voiceRules = config.voice
-            let thinkingActive = config.thinking && modelSupportsThinking
-            let wire = effortSpelling(config.reasoningEffortRaw,
-                                      slot: config.reasoningEffortSlot,
-                                      in: effortLevels)
-            systemText = systemStable
+            self.onEvent = onEvent
+            let settings = settings(config)
+            systemText = systemStable(voice: config.voice)
+            chatId = id ?? conversation
+            unopened = chatId
             session = ChatSession(
                 backend: ggufBackend, template: ggufTemplate,
                 system: systemText, systemTail: "",
                 vocabSize: ggufVocabCount, presets: activePresets,
-                enableThinking: thinkingActive,
-                suppressReasoning: !thinkingActive,
-                reasoningEffort: modelSupportsReasoningEffort ? wire : nil,
-                maxTokens: Flags.int("answer-tokens") ?? .max,
-                maxReasoning: config.thinkTokenCap * 2,
-                softReasoningCap: config.thinkTokenCap,
-                overthink: Session.overthinkLambda,
-                seed: Flags.uint64("seed") ?? 0, runner: toolRunner,
+                settings: settings, overthink: Session.overthinkLambda,
+                seed: Flags.uint64("seed") ?? 0,
                 readGuard: Session.memoryGuard,
                 chatGuard: Session.chatGuard,
                 breakers: turnTables?.breakers,
                 grammarVocab: turnTables?.vocab,
                 context: Flags.int("context")
                     ?? modelShape?.trainedContext ?? 0,
-                shift: Models.shift(modelName))
-            ReadBudget.shared.setRate(measuredPP)
+                shift: Models.shift(modelName),
+                conversation: chatId)
             Diag.shared.report(.load, "[chat] session \(modelName): thinking "
-                + (thinkingActive ? "on" : "off, reasoning suppressed")
+                + (settings.thinking ? "on" : "off, reasoning suppressed")
                 + ", asked " + (config.thinking ? "on" : "off")
                 + ", model " + (modelSupportsThinking ? "thinks" : "cannot")
-                + ", effort " + (modelSupportsReasoningEffort ? wire : "none")
+                + ", effort " + (settings.effort ?? "none")
                 + ", shift " + Models.shift(modelName).rawValue
                 + (config.voice ? ", voice rules" : ""))
-            hookTrace(thinkingActive: thinkingActive, onEvent: onEvent)
+            traceFile?.note("=== \(modelName) thinking=\(settings.thinking) "
+                + "web=\(webAccess) \(Date()) app " + Instrument.build)
         }
     }
 
@@ -906,6 +976,7 @@ public enum TurnEvent: Sendable {
     public func primeSession(resetFirst: Bool = false) {
         primings += 1
         inLane {
+            await self.tellBegun(.opened)
             if let session = self.session {
                 await self.primeOrCookInternal(session, reset: resetFirst)
             }
@@ -922,14 +993,10 @@ public enum TurnEvent: Sendable {
         await metaTask?.value
     }
 
-    public func pushSpeculation(_ on: Bool) async {
-        await inLane { await self.session?.setSpeculation(on) }.value
-    }
-
-    public func newChatEngine(_ config: SessionConfig,
+    public func newChatEngine(_ config: SessionConfig, as id: UUID? = nil,
                               onEvent: @escaping @MainActor (TraceEvent) -> Void
     ) async {
-        await openChat(config, onEvent: onEvent).value
+        await openChat(config, as: id, onEvent: onEvent).value
     }
 
     public func newChat(parking leaving: UUID?, _ config: SessionConfig,
@@ -939,38 +1006,24 @@ public enum TurnEvent: Sendable {
         return openChat(config, onEvent: onEvent)
     }
 
-    private func openChat(_ config: SessionConfig,
+    private func openChat(_ config: SessionConfig, as saved: UUID? = nil,
                           onEvent: @escaping @MainActor (TraceEvent) -> Void)
         -> Task<Void, Never> {
-        cutMeta()
+        leaveMeta()
+        begun = false
+        if saved == nil { conversation = UUID() }
+        let id = saved ?? conversation
         let made = inLane {
             await self.session?.endPriming()
             await self.session?.quiesce()
+            await self.payOwed(self.session)
             Footprint.report(.load, "newChat outgoing released")
             self.forgetRecalled()
             await self.memories.awaitOpen()
-            self.makeSession(config, onEvent: onEvent)
+            self.makeSession(config, as: id, onEvent: onEvent)
         }
         primeSession(resetFirst: true)
         return made
-    }
-
-    public func quiesce() async { await session?.quiesce() }
-
-    public func pushThinking(_ on: Bool, resetIfFresh fresh: Bool) {
-        inLane {
-            await self.session?.setThinking(on)
-            await self.session?.setSuppressReasoning(!on)
-        }
-        if fresh { primeSession(resetFirst: true) }
-    }
-
-    public func pushTools() {
-        inLane { await self.session?.setTools(self.toolRunner) }
-    }
-
-    public func pushReasoningEffort(_ wire: String) {
-        inLane { await self.session?.setReasoningEffort(wire) }
     }
 
     public func requestQuickAnswer() {
@@ -986,40 +1039,16 @@ public enum TurnEvent: Sendable {
         }
     }
 
-    nonisolated private static let toolGlyphs:
-        [String: (label: String, symbol: String)] = [
-        "get_current_time": ("Current Time", "clock"),
-        "calculator": ("Calculator", "function"),
-        "web_search": ("Web Search", "magnifyingglass"),
-        "fetch_url": ("URL Fetch", "link"),
-        "get_news": ("News", "newspaper"),
-        "get_weather": ("Weather", "cloud.sun"),
-        "wikipedia_query": ("Wikipedia", "books.vertical"),
-    ]
-
     public static func toolLabel(_ event: ToolRoundEvent) -> String {
-        let named = event.resolved.flatMap { name in
-            (Session.toolGlyphs[name] ?? MemoryTools.glyphs[name])?.label
-        } ?? event.name
-        return event.resolved == "wikipedia_query" && simpleEdition(event)
-            ? "Simple " + named : named
-    }
-
-    private static func simpleEdition(_ event: ToolRoundEvent) -> Bool {
-        let flag = event.params.first { param in param.name == "simple" }
-        return flag.map { param in
-            Flags.truthy(param.value) && param.value.lowercased() != "false"
-        } ?? true
+        event.look?.label(for: event.params) ?? event.name
     }
 
     public static func toolSymbol(_ event: ToolRoundEvent) -> String {
-        event.resolved.flatMap { name in
-            (Session.toolGlyphs[name] ?? MemoryTools.glyphs[name])?.symbol
-        } ?? "questionmark.circle"
+        event.look?.symbol ?? "questionmark.circle"
     }
 
     public static func toolArgs(_ event: ToolRoundEvent) -> String {
-        event.params.filter { param in param.name != "simple" }
+        (event.look?.shown(event.params) ?? event.params)
             .map { param in "\(param.name): \"\(param.value)\"" }
             .joined(separator: "  ")
     }
@@ -1096,8 +1125,12 @@ public enum TurnEvent: Sendable {
             onReasoning: { piece in cont.yield(.reasoning(piece)) },
             onTool: { _ in cont.yield(.toolStarting) },
             onToolRound: { (event: ToolRoundEvent) in
-                cont.yield(.toolRound(event))
-                Task { @MainActor in self.noteToolRound(event) }
+                if event.progress == nil {
+                    cont.yield(.toolRound(event))
+                    Task { @MainActor in self.noteToolRound(event) }
+                } else {
+                    cont.yield(.toolProgress(event))
+                }
             },
             onRethink: { text in cont.yield(.rethought(text)) },
             onLooking: { peek in cont.yield(.looking(peek)) },
@@ -1126,6 +1159,7 @@ public enum TurnEvent: Sendable {
     ) -> AsyncStream<TurnEvent> {
         AsyncStream { cont in
             cutMeta()
+            begun = true
             let task = inLane {
                 await self.driveTurn(thinkTokenCap: thinkTokenCap,
                                      thinkingActive: thinkingActive,
@@ -1154,8 +1188,11 @@ public enum TurnEvent: Sendable {
             let hooks = makeHooks(cont)
             let ticker = statsTicker(session, cont)
             defer { ticker.cancel() }
-            await session.setReasoningCaps(soft: thinkTokenCap,
-                                           hard: thinkTokenCap * 2)
+            await session.apply { s in
+                s.think(thinkingActive)
+                s.softCap = thinkTokenCap
+                s.hardCap = thinkTokenCap * 2
+            }
             do {
                 for await piece in try await open(session, hooks) {
                     cont.yield(.answer(piece))
@@ -1166,7 +1203,9 @@ public enum TurnEvent: Sendable {
                 if outcome != .stopped {
                     recordTG(metrics.tg)
                     recordPP(metrics.pp)
-                    ReadBudget.shared.setRate(metrics.pp)
+                    if metrics.pp > 0 {
+                        await session.apply { s in s.readRate = metrics.pp }
+                    }
                 }
                 reportTurn(metrics, outcome, thinkingActive, thinkTokenCap,
                            began)
@@ -1253,6 +1292,7 @@ public enum TurnEvent: Sendable {
                 prompt: typed.isEmpty ? "" : preface + typed)
             asked.docs = docs
             asked.placeholder = placeholder
+            asked.sound = clips.contains { c in !c.isVideo }
             let look = look
             let events = softTurn(typed, preface: preface, labelled: labelled,
                                   thinkTokenCap: thinkTokenCap,
@@ -1314,24 +1354,37 @@ public enum TurnEvent: Sendable {
         }
     }
 
+    public enum MetaAsk: Sendable {
+        case title
+        case followup
+        case picture(PictureNote)
+        case note(ConversationNote)
+
+        var note: ConversationNote? {
+            if case .note(let note) = self { note } else { nil }
+        }
+    }
+
+    public enum MetaAnswer: Sendable {
+        case title(String)
+        case followup(String)
+        case noted
+    }
+
     public func runMetaTurns(
-        titled: Bool, wantsFollowup: Bool,
-        conversation: ConversationNote? = nil,
-        pictures: PictureNote? = nil,
-        onTitle: @escaping @MainActor (String) -> Void,
-        onFollowup: @escaping @MainActor (String) -> Void,
-        onNoted: @escaping @MainActor () -> Void
+        _ asks: [MetaAsk],
+        onAnswer: @escaping @MainActor (MetaAnswer) -> Void
     ) {
-        if session != nil, titled || wantsFollowup || conversation != nil
-            || pictures != nil {
+        let note = Session.due(asks.compactMap { ask in ask.note }.last,
+                               owed: owed)
+        let plan = asks.filter { ask in ask.note == nil }
+            + (note.map { due in [MetaAsk.note(due)] } ?? [])
+        if session != nil, !plan.isEmpty {
+            if note?.concludes == true, Session.writesNotes { owed = note }
             beginWork()
             metaTask = inLane {
                 if let session = self.session {
-                    await self.metaTurns(
-                        session, titled: titled, wantsFollowup: wantsFollowup,
-                        conversation: conversation, pictures: pictures,
-                        onTitle: onTitle, onFollowup: onFollowup,
-                        onNoted: onNoted)
+                    await self.metaTurns(plan, session, onAnswer)
                 }
                 self.metaTask = nil
                 self.hurried = false
@@ -1340,34 +1393,52 @@ public enum TurnEvent: Sendable {
         }
     }
 
+    private func wanted(_ ask: MetaAsk) -> Bool {
+        let runs: Bool
+        switch ask {
+        case .title: runs = true
+        case .followup: runs = !hurried
+        case .picture: runs = Session.writesNotes
+        case .note: runs = Session.writesNotes && !hurried
+        }
+        return runs && !Task.isCancelled
+    }
+
     private func metaTurns(
-        _ session: ChatSession, titled: Bool, wantsFollowup: Bool,
-        conversation: ConversationNote?, pictures: PictureNote?,
-        onTitle: @escaping @MainActor (String) -> Void,
-        onFollowup: @escaping @MainActor (String) -> Void,
-        onNoted: @escaping @MainActor () -> Void
+        _ plan: [MetaAsk], _ session: ChatSession,
+        _ onAnswer: @escaping @MainActor (MetaAnswer) -> Void
     ) async {
-        var made = ""
-        if titled, !Task.isCancelled {
-            made = await session.makeTitle()
-            if !made.isEmpty, !Task.isCancelled { onTitle(made) }
+        var title = ""
+        for ask in plan where wanted(ask) {
+            var answer: MetaAnswer? = nil
+            switch ask {
+            case .title:
+                title = await session.ask(.title)
+                answer = title.isEmpty ? nil : .title(title)
+            case .followup:
+                answer = .followup(await session.ask(.followup))
+            case .picture(let pictures):
+                await caption(pictures, session)
+            case .note(let note):
+                answer = await noted(note, title: title, session)
+                    ? .noted : nil
+            }
+            if let answer, !Task.isCancelled { onAnswer(answer) }
         }
-        if wantsFollowup, !hurried, !Task.isCancelled {
-            let hint = await session.makeFollowup()
-            if !Task.isCancelled { onFollowup(hint) }
+    }
+
+    private func noted(_ note: ConversationNote, title: String,
+                       _ session: ChatSession) async -> Bool {
+        let chat = leaves
+        noting = true
+        let kept = await keep(note, title: title.isEmpty ? note.title : title,
+                              from: session)
+        noting = false
+        if !Task.isCancelled, owed?.asked == note.asked,
+           owed?.conversation == note.conversation {
+            owed = nil
         }
-        if let pictures, Session.writesNotes, !Task.isCancelled {
-            await caption(pictures, session)
-        }
-        if let conversation, Session.writesNotes, !hurried,
-           !Task.isCancelled {
-            noting = true
-            let kept = await keep(conversation,
-                                  title: made.isEmpty ? conversation.title
-                                                      : made)
-            noting = false
-            if kept, !Task.isCancelled { onNoted() }
-        }
+        return kept && chat == leaves
     }
 
     private func caption(_ pictures: PictureNote,
@@ -1375,7 +1446,7 @@ public enum TurnEvent: Sendable {
         if memories.active, memories.isOpen {
             let began = Date()
             let caption = NoteFind.cut(
-                await session.conclude(Memories.captionInstruction),
+                await session.ask(.sentence(Memories.captionInstruction)),
                 limit: 400)
             if !Task.isCancelled {
                 await memories.keepPicture(names: pictures.names,
@@ -1400,10 +1471,10 @@ public enum TurnEvent: Sendable {
         }
     }
 
-    private func keep(_ note: ConversationNote, title: String) async
-        -> Bool {
+    private func keep(_ note: ConversationNote, title: String,
+                      from session: ChatSession) async -> Bool {
         var kept = false
-        if let session, memories.active, memories.isOpen, note.concludes,
+        if memories.active, memories.isOpen, note.concludes,
            !note.asked.isEmpty {
             let began = Date()
             let lines = await memories.lines(

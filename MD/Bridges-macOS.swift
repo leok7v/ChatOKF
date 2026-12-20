@@ -21,8 +21,10 @@ extension NativeText: NSViewRepresentable {
             var url: URL? = nil
             if let u = link as? URL { url = u }
             else if let s = link as? String { url = URL(string: s) }
-            if let url { NSWorkspace.shared.open(url) }
-            return url != nil
+            if let url, Markdown.safeLink(url) {
+                NSWorkspace.shared.open(url)
+            }
+            return true
         }
 
         func textView(_ textView: NSTextView,

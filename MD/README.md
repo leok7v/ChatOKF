@@ -163,9 +163,10 @@ rendering.
 
 ## Limitations
 
-- Streaming resolves reference-style links backward only: a definition
-  that arrives after a block has already sealed does not retro-update that
-  block. Static `Markdown.parse` resolves both directions.
+- While a reply streams, a reference-style link resolves backward only: a
+  definition that arrives after a block sealed does not change that block
+  in a `snapshot()`. `finish()` parses the whole text again in that case,
+  so its document equals `Markdown.parse`.
 - Math is Unicode substitution (Greek letters, operators, super / sub
   scripts, simple fractions), not a TeX layout engine. Complex layouts
   degrade to readable inline text.

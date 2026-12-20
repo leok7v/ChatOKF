@@ -270,6 +270,33 @@ final class StaleStateTests: XCTestCase {
                      + "\(torn?.engine.held(0) ?? [])")
     }
 
+    func testAnAttachThatFailsAtOnePoolLeavesNoPoolOnADirectory()
+        async throws {
+        let windows: [Int?] = [nil, nil, nil, nil]
+        try await parkedPools(windows, rows: 16)
+        let fm = FileManager.default
+        let bad = dir("chat").appendingPathComponent("pool.3")
+        let kept = dir("chat").appendingPathComponent("pool.0")
+        try fm.removeItem(at: bad)
+        try fm.createDirectory(at: bad, withIntermediateDirectories: true)
+        let next = try pools(windows)
+        try await next.lane.attach(dir("live"))
+        let before = try Data(contentsOf: kept)
+        let opened = try? await next.lane.resume(from: dir("chat"))
+        XCTAssertNil(opened, "a pool file that is a folder was attached")
+        let mapped = next.engine.stores.values.filter { pool in
+            pool.attached
+        }
+        XCTAssertEqual(mapped.count, 0, "pools stay mapped after the throw")
+        XCTAssertEqual(next.engine.pos, 0)
+        _ = try await next.lane.extend([Int32](repeating: 7, count: 10))
+        XCTAssertEqual(try Data(contentsOf: kept), before,
+                       "a feed after the throw wrote a parked file")
+        try await next.lane.park(to: dir("other"), meta: Data("meta".utf8))
+        XCTAssertFalse(fm.fileExists(atPath: dir("other").path),
+                       "the lane parked a directory that it does not hold")
+    }
+
     func testAPoolThatTheParkDidNotHoldOpensEmpty() async throws {
         try await parkedPools([nil], rows: 16)
         let next = try await reopened([nil, nil])

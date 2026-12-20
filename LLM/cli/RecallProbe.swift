@@ -18,15 +18,8 @@ enum RecallProbe {
         return at.map { when in f.string(from: when) } ?? ""
     }
 
-    static func seen(_ note: Concept, by date: String) -> String? {
-        let lines = note.body.components(separatedBy: "\n").filter { line in
-            !line.hasPrefix("- 20") || String(line.dropFirst(2).prefix(10))
-                <= date
-        }
-        var seen = note
-        seen.body = lines.joined(separator: "\n")
-        return RecallProbe.day(note.generatedAt) <= date
-            ? Store.tokenText(seen) : nil
+    static func seen(_ note: Concept, by date: String) -> Bool {
+        RecallProbe.day(note.generatedAt) <= date
     }
 
     static func questions(_ path: String) -> [ProbeQuestion] {
@@ -39,11 +32,10 @@ enum RecallProbe {
     static func ranked(_ store: Store, _ notes: [Concept],
                        _ asked: ProbeQuestion) -> [String: Any] {
         let query = store.queryTokens(asked.asked)
-        let scored = notes.compactMap { note in
-            RecallProbe.seen(note, by: asked.date).map { text in
-                (id: note.id,
-                 score: store.maxSim(query, store.passageTokens(text)))
-            }
+        let scored = notes.filter { note in
+            RecallProbe.seen(note, by: asked.date)
+        }.map { note in
+            (id: note.id, score: store.maxSim(query, store.noteTokens(note)))
         }
         let top = scored.sorted { left, right in
             left.score != right.score
@@ -55,8 +47,9 @@ enum RecallProbe {
 
     static func searched(_ store: Store, _ asked: ProbeQuestion)
         -> [String: Any] {
-        let hits = store.search([asked.asked], filter: Filter(type: "Note"),
-                                limit: RecallProbe.kept).hits
+        let hits = store.search(
+            [asked.asked], filter: Filter(type: ConversationNote.type),
+            limit: RecallProbe.kept).hits
         return ["id": asked.id, "top": hits.map { hit in hit.concept.id },
                 "scores": hits.map { hit in Double(hit.relevance) }]
     }
@@ -71,7 +64,9 @@ enum RecallProbe {
        let embedder = ModernBertEmbedder.load(ggufPath: path) {
         let store = Store(root: URL(fileURLWithPath: root), embedder: embedder)
         store.load()
-        let notes = store.concepts.filter { note in note.type == "Note" }
+        let notes = store.concepts.filter { note in
+            note.type == ConversationNote.type
+        }
         let t0 = Date()
         let app = args.value("--probe-search") == "app"
         for question in asked {

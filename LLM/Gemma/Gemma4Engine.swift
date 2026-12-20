@@ -13,10 +13,14 @@ final class GemmaKV {
     func append(_ kk: [Float], _ vv: [Float]) {
         k.append(kk)
         v.append(vv)
+    }
+
+    func settle() {
         if let keep, k.count > keep {
-            k.removeFirst()
-            v.removeFirst()
-            first += 1
+            let gone = k.count - keep
+            k.removeFirst(gone)
+            v.removeFirst(gone)
+            first += gone
         }
     }
 
@@ -41,21 +45,21 @@ final class GemmaKV {
     }
 }
 
-public final class Gemma4Engine {
+package final class Gemma4Engine {
     let model: Gemma4Model
-    public let cfg: Gemma4Config
+    package let cfg: Gemma4Config
     var kv: [Int: GemmaKV] = [:]
-    public private(set) var pos = 0
-    public var sampler: Sampler?
+    package private(set) var pos = 0
+    package var sampler: Sampler?
     // The same lock-backed stop the GPU engine carries: this forward is
     // synchronous, so Task cancellation never reaches it.
     private let stopSignal = MetalStopSignal()
-    public func requestStop() { stopSignal.raise() }
-    public func shouldStop() -> Bool { stopSignal.raisedNow }
+    package func requestStop() { stopSignal.raise() }
+    package func shouldStop() -> Bool { stopSignal.raisedNow }
     private var pleRow: [Float]
     private let srq: [String: SRQ]
 
-    public init(_ model: Gemma4Model) {
+    package init(_ model: Gemma4Model) {
         self.model = model
         cfg = model.cfg
         pleRow = [Float](repeating: 0,
@@ -79,13 +83,13 @@ public final class Gemma4Engine {
         }
     }
 
-    public func reset() {
+    package func reset() {
         pos = 0
         stopSignal.clear()
         for (_, store) in kv { store.reset() }
     }
 
-    public func extend(_ ids: [Int32]) -> Int32 {
+    package func extend(_ ids: [Int32]) -> Int32 {
         stopSignal.clear()
         var hidden = [Float]()
         var i = 0
@@ -100,13 +104,13 @@ public final class Gemma4Engine {
         return hidden.isEmpty ? 0 : sampled(logits(hidden))
     }
 
-    public func decode(_ token: Int32) -> Int32 {
+    package func decode(_ token: Int32) -> Int32 {
         let hidden = forward(token: Int(token), pos: pos)
         pos += 1
         return sampled(logits(hidden))
     }
 
-    public func extend(_ ids: [Int32],
+    package func extend(_ ids: [Int32],
                        softAt: (Int32) -> [Float]?) -> Int32 {
         stopSignal.clear()
         let e = cfg.nEmbd
@@ -149,37 +153,37 @@ public final class Gemma4Engine {
 
     static let batch = max(1, Flags.int("gemma-batch") ?? 128)
 
-    public var softTokens: Bool { true }
+    package var softTokens: Bool { true }
 
-    public struct Bookmark: @unchecked Sendable {
+    package struct Bookmark: @unchecked Sendable {
         let pos: Int
         let kv: [Int: GemmaKV.Snapshot]
     }
 
-    public func bookmark() -> Bookmark {
+    package func bookmark() -> Bookmark {
         var s: [Int: GemmaKV.Snapshot] = [:]
         for (il, store) in kv { s[il] = store.snapshot() }
         return Bookmark(pos: pos, kv: s)
     }
 
-    public func restore(_ b: Bookmark) {
+    package func restore(_ b: Bookmark) {
         pos = b.pos
         for (il, s) in b.kv { kv[il]!.restore(s) }
     }
 
     private var slots = Slots<Bookmark>()
 
-    public func mark() -> Int { slots.put(bookmark()) }
+    package func mark() -> Int { slots.put(bookmark()) }
 
-    public func back(_ slot: Int) {
+    package func back(_ slot: Int) {
         if let b = slots.get(slot) { restore(b) }
     }
 
-    public func hold(_ kept: [Int]) { slots.keep(kept) }
+    package func hold(_ kept: [Int]) { slots.keep(kept) }
 
-    public func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
+    package func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
 
-    public func drop(_ slot: Int) { slots.drop(slot) }
+    package func drop(_ slot: Int) { slots.drop(slot) }
 
     // Every quantized projection routes through here, so a site cannot skip
     // the clamp: the shapes are identical either way, only the answer changes.
@@ -232,6 +236,17 @@ public final class Gemma4Engine {
         return out
     }
 
+    private func joined(_ mlp: [Float], _ L: Gemma4Layer,
+                        _ x: [Float]) -> [Float] {
+        var out = mlp
+        if let m = L.experts {
+            out = GK.rmsnorm(mlp, m.mlpNorm, cfg.eps)
+            let sum = m.sum(x, cfg)
+            for i in 0 ..< out.count { out[i] += sum[i] }
+        }
+        return out
+    }
+
     private func perLayer(_ x: [Float], _ L: Gemma4Layer,
                           _ il: Int) -> [Float] {
         let d = cfg.perLayerDim
@@ -263,6 +278,12 @@ public final class Gemma4Engine {
             h = x
             GK.rmsnormRows(&h, d: e, rows: n, w: L.ffnNorm, eps: cfg.eps)
             var ff = mlpBatch(h, L, n)
+            if L.experts != nil {
+                ff = (0 ..< n).flatMap { r in
+                    let row = r * e ..< (r + 1) * e
+                    return joined(Array(ff[row]), L, Array(x[row]))
+                }
+            }
             GK.rmsnormRows(&ff, d: e, rows: n, w: L.postFfnNorm, eps: cfg.eps)
             for i in 0..<(n * e) { x[i] += ff[i] }
 
@@ -325,6 +346,7 @@ public final class Gemma4Engine {
                              nH: nH, nKV: nKV)
             for i in 0..<(hd * nH) { ctx[j * hd * nH + i] = out[i] }
         }
+        store.settle()
         return linearBatch(L.wo, ctx, n, cfg.nEmbd)
     }
 
@@ -374,6 +396,7 @@ public final class Gemma4Engine {
 
         let attnOut = attend(q, store, il, pos: pos, block: block,
                              hd: hd, nH: nH, nKV: nKV)
+        store.settle()
         var out = [Float](repeating: 0, count: cfg.nEmbd)
         linear(L.wo, attnOut, &out)
         return out
@@ -417,7 +440,7 @@ public final class Gemma4Engine {
     }
 
     @discardableResult
-    public func forward(token: Int, pos: Int,
+    package func forward(token: Int, pos: Int,
                         tap: ((String, Int, [Float]) -> Void)? = nil)
         -> [Float] {
         let x = embed(token)
@@ -428,7 +451,7 @@ public final class Gemma4Engine {
     // A soft token gathers the PAD row of the per-layer table (HF rewrites
     // every multimodal position to pad_token_id) and enters UNSCALED.
     @discardableResult
-    public func forward(embedding: [Float], pos: Int,
+    package func forward(embedding: [Float], pos: Int,
                         tap: ((String, Int, [Float]) -> Void)? = nil)
         -> [Float] {
         if cfg.hasPerLayerInputs { buildPLE(cfg.padTokenId, embedding) }
@@ -450,7 +473,7 @@ public final class Gemma4Engine {
 
             r = h
             var f = GK.rmsnorm(h, L.ffnNorm, cfg.eps)
-            f = mlp(f, L)
+            f = joined(mlp(f, L), L, h)
             tap?("mlp", il, f)
             f = GK.rmsnorm(f, L.postFfnNorm, cfg.eps)
             for i in 0..<cfg.nEmbd { f[i] += r[i] }
@@ -475,7 +498,7 @@ public final class Gemma4Engine {
 
     // HF applies tanh(logits / cap) * cap, so nothing in the reference dump
     // exceeds 30.
-    public func logits(_ hidden: [Float]) -> [Float] {
+    package func logits(_ hidden: [Float]) -> [Float] {
         var out = [Float](repeating: 0, count: cfg.nVocab)
         linear(model.output, hidden, &out)
         let cap = cfg.logitSoftcap

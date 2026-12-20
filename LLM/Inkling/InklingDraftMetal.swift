@@ -11,8 +11,8 @@ final class InklingDraftMetal {
     private let gguf: GGUF
     private let weights: MetalContext
     private let embedNorm: [Float]
-    private let graphs: [Graph]
-    private let wires: Wires
+    let graphs: [Graph]
+    let wires: Wires
     private var proven = [false, false]
     private(set) var laid = 0
     private var markAt = -1
@@ -70,7 +70,7 @@ final class InklingDraftMetal {
         let held = try MetalContext(g, tensor: false)
         weights = held
         sources = c.targets.map { target in
-            InklingDraftGate.source(trunk.cfg, target)
+            trunk.cfg.source(of: target)
         }
         let own = g.maybe(lead + "token_embd_norm.weight")
         embedNorm = own.map { t in InklingModel.floats(t) }
@@ -161,6 +161,7 @@ final class InklingDraftMetal {
             layerTensors.map { t in "blk.\(i).\(t).weight" }
         }
         let missing = names.first { name in g.maybe(lead + name) == nil }
+        let table = "markov_w1.weight"
         var out: String? = nil
         if c.targets.count != 4 {
             out = "the kernel mixes 4 taps, the head has \(c.targets.count)"
@@ -173,6 +174,9 @@ final class InklingDraftMetal {
             out = "the head has no tensor " + lead + missing
         } else if width != c.nEmbd {
             out = "the head does not fit the trunk"
+        } else if g.maybe(lead + table)?.type != .q8_0 || c.rank % 32 != 0 {
+            out = "the kernel of the head reads " + lead + table
+                + " as whole Q8_0 blocks only"
         }
         return out
     }
@@ -341,14 +345,17 @@ final class InklingDraftMetal {
         cfg.local[i] ? max(0, position - cfg.reach + 1) : 0
     }
 
-    private func runs(_ i: Int, from: Int, to: Int)
-        -> [(at: Int, count: Int)] {
-        let ring = rings[i]
-        let first = from % ring
-        let head = min(to - from, ring - first)
-        return [(first, head), (0, to - from - head)].filter { r in
-            r.count > 0
-        }
+    private func pieces(_ i: Int, _ rows: Range<Int>)
+        -> (keys: [ByteRun], values: [ByteRun]) {
+        let kv = cfg.kvDim, ring = rings[i]
+        return (LiveRows.bytes(rows, ring: ring, bands: 1, each: kv * 2),
+                LiveRows.bytes(rows, ring: ring, bands: kv, each: 2))
+    }
+
+    private var stateNumbers: [Int] { [cfg.nLayer, cfg.kvDim, cfg.reach] }
+
+    var grownRow: Int {
+        cfg.local.filter { windowed in !windowed }.count * cfg.kvDim * 6
     }
 
     var stateBytes: Int {
@@ -359,78 +366,31 @@ final class InklingDraftMetal {
         return rows * c.kvDim * 4 + c.nEmbd * 4
     }
 
-    private func rows(_ i: Int, from: Int) -> Data {
-        let kv = cfg.kvDim
-        let parts = runs(i, from: from, to: laid)
-        var out = Data()
-        StateBytes.putInt(&out, (laid - from) * kv * 2)
-        for part in parts {
-            out.append((keys[i].contents() + part.at * kv * 2)
-                .assumingMemoryBound(to: UInt8.self),
-                       count: part.count * kv * 2)
-        }
-        StateBytes.putInt(&out, (laid - from) * kv * 2)
-        for col in 0..<kv {
-            for part in parts {
-                out.append((values[i].contents()
-                               + (col * rings[i] + part.at) * 2)
-                    .assumingMemoryBound(to: UInt8.self),
-                           count: part.count * 2)
-            }
-        }
-        return out
-    }
-
     func write(_ dir: URL, at position: Int) throws {
-        let c = cfg
-        let url = dir.appendingPathComponent("head")
         if ready(at: position) {
-            var out = Data()
-            StateBytes.putHeader(&out)
-            for v in [InklingDraftMetal.stateTag, c.nLayer, c.kvDim,
-                      c.reach, laid] {
-                StateBytes.putInt(&out, v)
+            try LiveRows.save("head", in: dir,
+                              tag: InklingDraftMetal.stateTag,
+                              stateNumbers + [laid]) { file in
+                var out = Data()
+                StateBytes.putRaw(&out, mark.contents(), cfg.nEmbd * 4)
+                for i in 0..<cfg.nLayer {
+                    let parts = pieces(i, start(i, at: laid) ..< laid)
+                    out += LiveRows.block(keys[i].contents(), parts.keys)
+                    out += LiveRows.block(values[i].contents(), parts.values)
+                }
+                try file.write(contentsOf: out)
             }
-            StateBytes.putRaw(&out, mark.contents(), c.nEmbd * 4)
-            for i in 0..<c.nLayer {
-                out.append(rows(i, from: start(i, at: laid)))
-            }
-            let part = dir.appendingPathComponent("head.part")
-            try out.write(to: part)
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: part)
         } else {
-            try? FileManager.default.removeItem(at: url)
-        }
-    }
-
-    private func fill(_ i: Int, from: Int, to: Int,
-                      _ k: UnsafeRawBufferPointer,
-                      _ v: UnsafeRawBufferPointer) {
-        let kv = cfg.kvDim
-        let parts = runs(i, from: from, to: to)
-        var at = 0
-        for part in parts {
-            memcpy(keys[i].contents() + part.at * kv * 2,
-                   k.baseAddress! + at, part.count * kv * 2)
-            at += part.count * kv * 2
-        }
-        at = 0
-        for col in 0..<kv {
-            for part in parts {
-                memcpy(values[i].contents() + (col * rings[i] + part.at) * 2,
-                       v.baseAddress! + at, part.count * 2)
-                at += part.count * 2
-            }
+            try? FileManager.default.removeItem(
+                at: dir.appendingPathComponent("head"))
         }
     }
 
     private func load(_ r: inout StateBytes.Reader,
                       at position: Int) -> Bool {
         let c = cfg
-        var same = true
-        for v in [InklingDraftMetal.stateTag, c.nLayer, c.kvDim, c.reach] {
-            same = r.int() == v && same
-        }
+        var same = LiveRows.matches(&r, tag: InklingDraftMetal.stateTag,
+                                    stateNumbers)
         let at = r.int()
         same = same && at == position && at > 0 && at <= trunk.capacity
         if same {
@@ -439,13 +399,12 @@ final class InklingDraftMetal {
             same = kept.count == c.nEmbd * 4
             if same { memcpy(mark.contents(), kept.baseAddress!, kept.count) }
             for i in 0..<c.nLayer where same {
-                let from = start(i, at: at)
-                let bytes = (at - from) * c.kvDim * 2
-                let k = r.bytes()
-                let v = r.bytes()
-                same = k.count == bytes && v.count == bytes
-                    && at - from <= rings[i]
-                if same { fill(i, from: from, to: at, k, v) }
+                let rows = start(i, at: at) ..< at
+                let parts = pieces(i, rows)
+                same = rows.count <= rings[i]
+                    && LiveRows.fill(keys[i].contents(), parts.keys, from: &r)
+                    && LiveRows.fill(values[i].contents(), parts.values,
+                                     from: &r)
             }
         }
         return same

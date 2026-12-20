@@ -4,7 +4,22 @@ import Foundation
 // cardinals; the decimal separator comes from the string, never the Locale.
 public enum SpokenNumbers {
 
-    public static func expand(_ line: String) -> String {
+    public static func expand(_ line: String,
+                              language: String = "en") -> String {
+        english(line, language) ? words(line) : line
+    }
+
+    static func english(_ line: String, _ language: String) -> Bool {
+        language.hasPrefix("en") && !line.unicodeScalars.contains { s in
+            s.properties.isAlphabetic && !latin(s)
+        }
+    }
+
+    private static func latin(_ s: Unicode.Scalar) -> Bool {
+        s.value < 0x0250 || (0x1E00...0x1EFF).contains(s.value)
+    }
+
+    private static func words(_ line: String) -> String {
         let c = Array(line)
         var out = ""
         var i = 0
@@ -41,15 +56,10 @@ public enum SpokenNumbers {
                 negative = true
                 at += 1
             }
-            if at < c.count && c[at].isNumber {
-                var end = at
-                while end < c.count
-                    && (c[end].isNumber || c[end] == "." || c[end] == ",") {
-                    end += 1
-                }
-                while end > at && !c[end - 1].isNumber { end -= 1 }
-                if !(end < c.count && c[end].isLetter) {
-                    let token = String(c[at..<end])
+            if at < c.count && digit(c[at]) {
+                let end = tokenEnd(c, at)
+                let token = String(c[at..<end])
+                if !inWord(c, end) && !versioned(token) {
                     // "$1.5 million": the unit follows the scale, and the
                     // fraction is a quantity, not a count of cents.
                     let scale = scaleWord(c, end)
@@ -73,30 +83,26 @@ public enum SpokenNumbers {
     private static func numeral(_ c: [Character], _ i: Int)
         -> (text: String, next: Int)? {
         var result: (text: String, next: Int)? = nil
-        let afterLetter = i > 0 && (c[i - 1].isLetter || c[i - 1].isNumber)
+        let afterLetter = inName(c, i) || i > 0 && c[i - 1].isNumber
         var start = i
         var negative = false
-        if c[i] == "-" && i + 1 < c.count && c[i + 1].isNumber
+        if c[i] == "-" && i + 1 < c.count && digit(c[i + 1])
             && !(i > 0 && c[i - 1].isLetter) {
             negative = true
             start = i + 1
         }
-        if !afterLetter && start < c.count && c[start].isNumber {
-            var end = start
-            while end < c.count
-                && (c[end].isNumber || c[end] == "." || c[end] == ",") {
-                end += 1
-            }
-            // A trailing separator belongs to the sentence, not the number.
-            while end > start && !c[end - 1].isNumber { end -= 1 }
-            let followsLetter = end < c.count && c[end].isLetter
-            if !followsLetter {
-                var text = say(String(c[start..<end]))
+        if !afterLetter && start < c.count && digit(c[start]) {
+            let end = tokenEnd(c, start)
+            let token = String(c[start..<end])
+            if versioned(token) {
+                result = (String(c[i..<end]), end)
+            } else if !inWord(c, end) {
+                var text = say(token)
                 if negative { text = "minus " + text }
                 var next = end
                 // A trailing sign is silent otherwise, and a forecast is
                 // mostly signs: the degree sign and the F would be lost.
-                let whole = split(String(c[start..<end])).digits
+                let whole = split(token).digits
                 let one = (Int(whole) ?? 0) == 1
                 if next < c.count && c[next] == "%" {
                     text += " percent"
@@ -118,9 +124,39 @@ public enum SpokenNumbers {
         return result
     }
 
-    // `bare` is false once any separator appeared, which rules a year out.
-    static func split(_ token: String)
-        -> (digits: String, frac: String, bare: Bool) {
+    private static func digit(_ ch: Character) -> Bool {
+        ch.isASCII && ch.isNumber
+    }
+
+    private static func tokenEnd(_ c: [Character], _ from: Int) -> Int {
+        var end = from
+        while end < c.count
+            && (digit(c[end]) || c[end] == "." || c[end] == ",") {
+            end += 1
+        }
+        while end > from && !digit(c[end - 1]) { end -= 1 }
+        return end
+    }
+
+    private static func inWord(_ c: [Character], _ end: Int) -> Bool {
+        end < c.count && (c[end].isLetter || c[end].isNumber)
+    }
+
+    private static func inName(_ c: [Character], _ i: Int) -> Bool {
+        var back = i
+        while back > 0 && (digit(c[back - 1]) || c[back - 1] == "."
+                           || c[back - 1] == ",") {
+            back -= 1
+        }
+        return back > 0 && c[back - 1].isLetter
+    }
+
+    static func versioned(_ token: String) -> Bool {
+        let mark = decimal(token)
+        return token.filter { ch in ch == mark }.count > 1
+    }
+
+    private static func decimal(_ token: String) -> Character? {
         let dot = token.contains(".")
         let comma = token.contains(",")
         var decimal: Character? = nil
@@ -133,14 +169,19 @@ public enum SpokenNumbers {
             decimal = soleSeparatorIsDecimal(token, dot ? "." : ",")
                 ? (dot ? "." : ",") : nil
         }
+        return decimal
+    }
+
+    static func split(_ token: String)
+        -> (digits: String, frac: String, bare: Bool) {
         var whole = token
         var fraction = ""
-        if let decimal, let at = token.lastIndex(of: decimal) {
+        if let mark = decimal(token), let at = token.lastIndex(of: mark) {
             whole = String(token[token.startIndex..<at])
             fraction = String(token[token.index(after: at)...])
         }
-        return (whole.filter { ch in ch.isNumber },
-                fraction.filter { ch in ch.isNumber },
+        return (whole.filter { ch in digit(ch) },
+                fraction.filter { ch in digit(ch) },
                 !whole.contains(",") && !whole.contains("."))
     }
 
@@ -169,7 +210,7 @@ public enum SpokenNumbers {
                                                _ sep: Character) -> Bool {
         let parts = token.split(separator: sep, omittingEmptySubsequences: false)
         var grouping = parts.count >= 2 && !parts[0].isEmpty
-            && parts[0].count <= 3
+            && parts[0].count <= 3 && !parts[0].hasPrefix("0")
         for k in 1..<max(parts.count, 1) where grouping {
             if parts[k].count != 3 { grouping = false }
         }
@@ -335,11 +376,11 @@ public enum SpokenNumbers {
         let high = n / 100
         let low = n % 100
         var out = ""
-        if low == 0 {
-            out = under1000(high) + " hundred"
-        } else if high % 10 == 0 && low < 10 {
+        if high % 10 == 0 && low < 10 {
             // "twenty oh five" is a style this does not take.
             out = cardinal(String(n))
+        } else if low == 0 {
+            out = under1000(high) + " hundred"
         } else if low < 10 {
             out = under1000(high) + " oh " + ones[low]
         } else {

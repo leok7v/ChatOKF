@@ -156,40 +156,22 @@ struct NativeText {
     let findId: UUID?
     let speaking: String?
 
-    func resolved() -> NSAttributedString {
+    @MainActor func resolved() -> NSAttributedString {
         let result: NSAttributedString
         if let ns {
             result = ns
         } else if let attributed {
-            result = styled(NSAttributedString(attributed))
+            let m = NSMutableAttributedString()
+            DocumentText.appendRuns(
+                of: attributed, base: bold ? boldFont(of: font) : font,
+                color: secondary ? platformSecondaryColor
+                                 : platformDefaultTextColor,
+                into: m)
+            result = m
         } else {
             result = NSAttributedString(string: "")
         }
         return result
-    }
-
-    private func styled(_ source: NSAttributedString) -> NSAttributedString {
-        let m = NSMutableAttributedString(attributedString: source)
-        let full = NSRange(location: 0, length: m.length)
-        m.enumerateAttribute(.font, in: full, options: []) { value, r, _ in
-            let merged: PlatformFont
-            if let f = value as? PlatformFont {
-                merged = platformMergeFontTraits(of: f, into: font,
-                                                 additionalBold: bold)
-            } else {
-                merged = bold ? boldFont(of: font) : font
-            }
-            m.addAttribute(.font, value: merged, range: r)
-        }
-        let fallback = secondary ? platformSecondaryColor
-                                 : platformDefaultTextColor
-        m.enumerateAttribute(.foregroundColor, in: full,
-                             options: []) { value, r, _ in
-            if value == nil {
-                m.addAttribute(.foregroundColor, value: fallback, range: r)
-            }
-        }
-        return m
     }
 }
 

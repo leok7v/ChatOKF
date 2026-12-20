@@ -70,5 +70,21 @@ final class VisionPositionsTests: XCTestCase {
         XCTAssertEqual(plan.feature(7, width: 2).map { r in Array(r) },
                        [102, 103])
         XCTAssertNil(plan.feature(5, width: 2))
+        var laid = [Float](repeating: 0, count: 8)
+        var asked: [Int] = []
+        laid.withUnsafeMutableBufferPointer { b in
+            SoftPlan.lay(plan.rows(from: 4, count: 4, width: 2), width: 2,
+                         into: b.baseAddress!) { k, out in
+                asked.append(k)
+                for i in 0 ..< 2 { out[i] = Float(-k) }
+            }
+        }
+        XCTAssertEqual(laid, [6, 7, -1, -1, 100, 101, 102, 103])
+        XCTAssertEqual(asked, [1], "a row of a picture was read as text")
+        var put = [Int32](repeating: 0, count: 6)
+        put.withUnsafeMutableBufferPointer { b in
+            SoftPlan.put(Array(plan.places[7 ..< 9]), into: b.baseAddress!)
+        }
+        XCTAssertEqual(put, [14, 14, 15, 14, 15, 14])
     }
 }

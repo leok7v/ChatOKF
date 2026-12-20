@@ -47,8 +47,29 @@ actor ConversationFiles {
             at: trashDir, withIntermediateDirectories: true)
     }
 
+    private static func written(_ url: URL) -> Date {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
+        return (try? url.resourceValues(forKeys: keys))?
+            .contentModificationDate ?? .distantPast
+    }
+
+    private func settleDoubles() {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: trashDir.path)) ?? []
+        for name in names where name.hasSuffix(".json") {
+            let live = root.appendingPathComponent(name)
+            let binned = trashDir.appendingPathComponent(name)
+            if fm.fileExists(atPath: live.path) {
+                let newer = ConversationFiles.written(binned)
+                    > ConversationFiles.written(live)
+                try? fm.removeItem(at: newer ? live : binned)
+            }
+        }
+    }
+
     func reload() -> Snapshot {
         prepared()
+        settleDoubles()
         let now = Date()
         var trashed: [ConversationStore.Convo] = []
         for convo in read(trashDir) {
@@ -79,10 +100,52 @@ actor ConversationFiles {
         out.messages = convo.messages.map { m in
             ConversationStore.Msg(
                 fromUser: m.fromUser, text: m.text, reasoning: "",
-                rounds: [], images: [], loopStopped: m.loopStopped,
+                rounds: m.rounds.compactMap { round in filed(round) },
+                images: [], loopStopped: m.loopStopped,
                 clips: m.clips, docs: m.docs, posters: nil, soft: m.soft)
         }
         return out
+    }
+
+    private static func filed(_ round: ConversationStore.Round)
+        -> ConversationStore.Round? {
+        let kept = (round.artifacts ?? []).filter { a in a.path != nil }
+        return kept.isEmpty ? nil : ConversationStore.Round(
+            emitted: "", label: "", symbol: "", args: "", result: nil,
+            artifacts: kept)
+    }
+
+    static func keptNames(_ m: ConversationStore.Msg) -> [String] {
+        let paths = (m.docs ?? []).map { doc in doc.path }
+            + m.rounds.flatMap { round in
+                (round.artifacts ?? []).compactMap { a in a.path }
+            }
+        return paths.compactMap { path in keptDocName(restoredURL(path)) }
+    }
+
+    static func keptNames(_ m: Message) -> [String] {
+        let files = m.toolRounds.flatMap { round in
+            round.artifacts.compactMap { a in a.file }
+        }
+        return (m.docs.map { doc in doc.url } + files)
+            .compactMap { url in keptDocName(url) }
+    }
+
+    private static func stored(_ a: ToolArtifact)
+        -> ConversationStore.StoredArtifact {
+        var data: Data? = nil
+        if case .bytes(let held) = a.body { data = held }
+        return ConversationStore.StoredArtifact(
+            id: a.id, kind: a.kind, title: a.title, data: data,
+            path: a.file.map { url in storedPath(url) })
+    }
+
+    private static func restored(_ a: ConversationStore.StoredArtifact)
+        -> ToolArtifact {
+        ToolArtifact(
+            id: a.id, kind: a.kind, title: a.title,
+            body: a.path.map { path in .file(restoredURL(path)) }
+                ?? .bytes(a.data ?? Data()))
     }
 
     private func read(_ dir: URL) -> [ConversationStore.Convo] {
@@ -129,12 +192,14 @@ actor ConversationFiles {
         var out: Indexed? = nil
         if var convo = load(id) {
             convo.title = title
+            convo.fallback = nil
             out = save(convo)
         }
         return out
     }
 
-    func commit(id: UUID, title: String, created: Date?, extracted: Date?,
+    func commit(id: UUID, title: String, fallback: Bool = false,
+                created: Date?, extracted: Date?,
                 messages: [Message], trace: [TraceEvent],
                 followup: String?) -> Indexed? {
         var out: Indexed? = nil
@@ -144,7 +209,8 @@ actor ConversationFiles {
                 id: id, title: title, created: created ?? now, updated: now,
                 messages: messages.map { m in stored(m) },
                 trace: trace.map { e in ConversationFiles.storedTrace(e) },
-                extracted: extracted, followup: followup)
+                extracted: extracted, followup: followup,
+                fallback: fallback ? true : nil)
             pruneJpegs(to: messages)
             out = save(convo)
         }
@@ -301,7 +367,10 @@ actor ConversationFiles {
             rounds: m.toolRounds.map { r in
                 ConversationStore.Round(
                     emitted: r.emitted, label: r.label, symbol: r.symbol,
-                    args: r.args, result: r.result)
+                    args: r.args, result: r.result, status: r.status,
+                    artifacts: r.artifacts.isEmpty ? nil
+                        : r.artifacts.map { a in ConversationFiles.stored(a) },
+                    call: r.call)
             },
             images: m.images.compactMap { cg in jpeg(cg) },
             loopStopped: m.loopStopped,
@@ -315,7 +384,14 @@ actor ConversationFiles {
             posters: m.posters.compactMap { cg in jpeg(cg) },
             soft: m.soft?.lastPathComponent,
             prompt: m.prompt.isEmpty || m.prompt == m.text ? nil : m.prompt,
-            cut: m.cut.isEmpty ? nil : m.cut)
+            cut: m.cut.isEmpty ? nil : m.cut,
+            sound: m.sound ? true : nil, web: m.web)
+    }
+
+    static func status(_ round: ConversationStore.Round) -> ToolStatus? {
+        round.status ?? round.result.map { text in
+            text.hasPrefix("error") ? .failed : .done
+        }
     }
 
     private func restored(_ s: ConversationStore.Msg) -> Message {
@@ -324,6 +400,8 @@ actor ConversationFiles {
         m.loopStopped = s.loopStopped
         m.cut = s.cut ?? ""
         m.prompt = s.prompt ?? ""
+        m.sound = s.sound ?? false
+        m.web = s.web
         m.soft = s.soft.map { name in SoftFile.url(name) }
         m.images = s.images.compactMap { data in decoded(data) }
         m.posters = (s.posters ?? []).compactMap { data in decoded(data) }
@@ -332,10 +410,16 @@ actor ConversationFiles {
                    short: d.short ?? false, total: d.total ?? d.bytes,
                    read: d.read, cut: d.cut ?? "")
         }
-        m.toolRounds = s.rounds.enumerated().map { pair in
-            ToolRound(id: pair.offset, emitted: pair.element.emitted,
-                      label: pair.element.label, symbol: pair.element.symbol,
-                      args: pair.element.args, result: pair.element.result)
+        m.toolRounds = s.rounds.enumerated().map { at, round in
+            var out = ToolRound(
+                id: at, emitted: round.emitted, label: round.label,
+                symbol: round.symbol, args: round.args, result: round.result,
+                status: ConversationFiles.status(round),
+                artifacts: (round.artifacts ?? []).map { a in
+                    ConversationFiles.restored(a)
+                })
+            out.call = round.call
+            return out
         }
         let answer = MarkdownStream()
         answer.append(s.text)

@@ -91,9 +91,8 @@ struct InkDraftBuilder {
         try named("blk.\(layer).\(name).weight")
     }
 
-    private mutating func file(_ t: GGUFTensor) -> Operand {
-        precondition(t.type == .f32, "\(t.name) is not F32")
-        return w.bound(t, ref: p.weights.ref(t))
+    private mutating func file(_ t: GGUFTensor) throws -> Operand {
+        w.bound(try p.gguf.typed(t, [.f32]), ref: p.weights.ref(t))
     }
 
     private mutating func gemm(_ t: GGUFTensor, _ x: Operand, _ out: Int,
@@ -105,8 +104,8 @@ struct InkDraftBuilder {
 
     private mutating func norm(_ src: Operand, _ dst: Operand,
                                _ weight: GGUFTensor, width: Int,
-                               groups: Val) {
-        let scale = file(weight)
+                               groups: Val) throws {
+        let scale = try file(weight)
         InkBuilder.whole(&g, w.ctx, .inkUnit, [src, dst, scale],
                          [.k(width), .k(1), .f(c.eps)], groups: groups)
     }
@@ -120,7 +119,7 @@ struct InkDraftBuilder {
     }
 
     private mutating func fuse(_ mix: [Float], _ weight: GGUFTensor,
-                               from: Val, groups: Val, _ out: Int) {
+                               from: Val, groups: Val, _ out: Int) throws {
         let n = c.nEmbd
         let stride = p.batch * n
         let taps = Operand(
@@ -132,18 +131,18 @@ struct InkDraftBuilder {
                  [.k(n), .k(stride)] + mix[0 ..< 4].map { part in
                      Val.f(part)
                  }, grid: .k(n), high: groups)
-        norm(dst, dst, weight, width: n, groups: groups)
+        try norm(dst, dst, weight, width: n, groups: groups)
     }
 
     private mutating func stored(_ i: Int) throws {
         let kv = c.kvDim
         let fused = s(InkDraftSlot.fused, c.nEmbd)
         let fresh = s(InkDraftSlot.fresh, kv)
-        fuse(p.mixes[i], try tensor(i, "ctx_norm"), from: .k(0),
-             groups: rows, InkDraftSlot.fused)
+        try fuse(p.mixes[i], tensor(i, "ctx_norm"), from: .k(0),
+                 groups: rows, InkDraftSlot.fused)
         gemm(try tensor(i, "attn_k_ctx"), fused, InkDraftSlot.fresh, n: rows)
         gemm(try tensor(i, "attn_v_ctx"), fused, InkDraftSlot.late, n: rows)
-        norm(fresh, fresh, try tensor(i, "attn_k_ctx_norm"),
+        try norm(fresh, fresh, try tensor(i, "attn_k_ctx_norm"),
              width: c.headDim, groups: rows.times(c.nHeadKV))
         rope(InkDraftSlot.fresh, heads: c.nHeadKV)
         g.kernel(.inkDstore,
@@ -193,13 +192,13 @@ struct InkDraftBuilder {
         let q = s(InkDraftSlot.q, c.nHead * hd)
         let k = s(InkDraftSlot.k, c.kvDim)
         let all = rows.times(n)
-        norm(x, h, try tensor(i, "attn_norm"), width: n, groups: rows)
+        try norm(x, h, try tensor(i, "attn_norm"), width: n, groups: rows)
         gemm(try tensor(i, "attn_q"), h, InkDraftSlot.q, n: rows)
         gemm(try tensor(i, "attn_k"), h, InkDraftSlot.k, n: rows)
         gemm(try tensor(i, "attn_v"), h, InkDraftSlot.v, n: rows)
-        norm(q, q, try tensor(i, "attn_q_norm"), width: hd,
+        try norm(q, q, try tensor(i, "attn_q_norm"), width: hd,
              groups: rows.times(c.nHead))
-        norm(k, k, try tensor(i, "attn_k_norm"), width: hd,
+        try norm(k, k, try tensor(i, "attn_k_norm"), width: hd,
              groups: rows.times(c.nHeadKV))
         rope(InkDraftSlot.q, heads: c.nHead)
         rope(InkDraftSlot.k, heads: c.nHeadKV)
@@ -207,7 +206,7 @@ struct InkDraftBuilder {
         gemm(try tensor(i, "attn_output"),
              s(InkDraftSlot.mixed, c.nHead * hd), InkDraftSlot.res, n: rows)
         g.kernel(.inkAdd, [res, x, res], [all], grid: all)
-        norm(res, h, try tensor(i, "ffn_norm"), width: n, groups: rows)
+        try norm(res, h, try tensor(i, "ffn_norm"), width: n, groups: rows)
         gemm(try tensor(i, "ffn_gate"), h, InkDraftSlot.gate, n: rows)
         gemm(try tensor(i, "ffn_up"), h, InkDraftSlot.up, n: rows)
         g.kernel(.inkDsilu,
@@ -240,13 +239,13 @@ struct InkDraftBuilder {
                  grid: .k(2 * rank + 2 * n))
         gemm(try named("joint_proj.weight"), joined, InkDraftSlot.raw,
              n: .k(1))
-        let lean = file(try named("joint_proj.bias"))
+        let lean = try file(named("joint_proj.bias"))
         g.kernel(.inkMstate,
                  [part(InkDraftSlot.raw, 3 * rank), lean, state, latent],
                  [.k(rank)], grid: .k(rank))
         gemm(try named("markov_w2.weight"), latent, InkDraftSlot.bias,
              n: .k(1))
-        let fold = file(try named("markov_w2.bias"))
+        let fold = try file(named("markov_w2.bias"))
         g.kernel(.inkMlogits,
                  [part(InkDraftSlot.base, (r - 1) * wide + vocab),
                   part(InkDraftSlot.bias, vocab), fold, logits],
@@ -271,21 +270,18 @@ struct InkDraftBuilder {
         g.mark(InkDraftMark.commit)
         for i in 0 ..< c.nLayer { try stored(i) }
         g.mark(InkDraftMark.remark)
-        fuse(p.markMix, try named("markov_ctx_norm.weight"),
-             from: .of(InkDraftVar.tap), groups: .k(1), InkDraftSlot.mark)
+        try fuse(p.markMix, named("markov_ctx_norm.weight"),
+                 from: .of(InkDraftVar.tap), groups: .k(1),
+                 InkDraftSlot.mark)
         g.mark(InkDraftMark.marked)
     }
 
     private mutating func block() throws {
         let n = c.nEmbd
-        let table = try named("markov_w1.weight")
-        precondition(GGUF.rowByteCount(table.type, c.rank) > 0
-                         && p.output.dims[0] == n,
-                     "the head does not fit the trunk")
         g.mark(InkDraftMark.draft)
         for i in 0 ..< c.nLayer { try layer(i) }
         let x = s(InkDraftSlot.x, n)
-        norm(x, x, try named("output_norm.weight"), width: n, groups: rows)
+        try norm(x, x, try named("output_norm.weight"), width: n, groups: rows)
         let drafts = Val.rows(1, plus: -1)
         g.gemm(w.weight(p.output),
                x: Operand(slot: InkDraftSlot.x, off: .k(n * 4),

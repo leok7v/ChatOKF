@@ -174,7 +174,7 @@ final class PDFRenderer {
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
                 attrs[.underlineColor] = color
             }
-            if let url = run.link, HtmlExport.safeLink(url) {
+            if let url = run.link, Markdown.safeLink(url) {
                 attrs[.link] = url
                 attrs[.foregroundColor] = linkColor
             }
@@ -204,7 +204,7 @@ final class PDFRenderer {
         return result
     }
 
-    private func annotateLinks(_ frame: CTFrame, in rect: CGRect) {
+    func annotateLinks(_ frame: CTFrame, in rect: CGRect) {
         let lines = CTFrameGetLines(frame) as? [CTLine] ?? []
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0),
@@ -241,8 +241,8 @@ final class PDFRenderer {
             layout.draw(in: ctx, at: CGPoint(x: x, y: y), color: textColor)
             y -= layout.height
         } else {
-            drawText(TeX.render(tex, display: true),
-                     font: bodyFontItalic(), color: textColor)
+            drawText(TeX.render(tex), font: bodyFontItalic(),
+                     color: textColor)
         }
     }
 

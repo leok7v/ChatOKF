@@ -215,13 +215,6 @@ private struct ImageBlockCell: View {
                     .foregroundStyle(style.secondaryColor)
             }
         }
-        .task(id: url) { await load() }
-    }
-
-    private func load() async {
-        var req = URLRequest(url: url)
-        req.setValue(ImagePrefetch.userAgent, forHTTPHeaderField: "User-Agent")
-        let data = try? await URLSession.shared.data(for: req).0
-        if let data, let img = platformDecodeImage(data) { image = img }
+        .task(id: url) { image = await blockImage(url) }
     }
 }

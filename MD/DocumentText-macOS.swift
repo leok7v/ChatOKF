@@ -84,8 +84,9 @@ final class MathAttachmentCell: NSTextAttachmentCell {
 // An alpha mask that is opaque in the middle and fades to nothing within
 // `feather` of every edge.
 private func featherMask(_ size: CGSize, feather: CGFloat) -> CGImage? {
-    let w = Int(size.width.rounded(.up))
-    let h = Int(size.height.rounded(.up))
+    let pixels = MathLayout.rasterSize(size)
+    let w = pixels.width
+    let h = pixels.height
     var result: CGImage? = nil
     if w > 0, h > 0,
        let ctx = CGContext(data: nil, width: w, height: h,

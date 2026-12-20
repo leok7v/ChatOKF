@@ -132,6 +132,83 @@ final class InklingFaultTests: XCTestCase {
         XCTAssertLessThan(apart, 1e-3, "the window differs by \(apart)")
     }
 
+    private func said(_ session: ChatSession, _ user: String,
+                      stopAfter pieces: Int = .max) async -> String {
+        let count = TextBox()
+        var out = ""
+        for await piece in session.reply(user, onReasoning: { _ in
+            count.add(".")
+            if count.value.count == pieces { session.requestStop() }
+        }) { out += piece }
+        return out
+    }
+
+    func testATurnAfterAStopInAShortThoughtReadsTheChatOnce() async throws {
+        _ = try prompt(1)
+        let chat = try InklingChat(ggufPath: InklingTests.file,
+                                   capacity: 4096)
+        chat.engine.exact = true
+        let lane = chat.backend()
+        lane.useSpeculation(false)
+        let session = ChatSession(
+            backend: lane, template: chat.chatTemplate,
+            system: "You are a helpful assistant.",
+            vocabSize: chat.vocabCount,
+            settings: ChatSettings(thinking: true, maxTokens: 1024))
+        let first = await said(session, "Which is larger, 17 * 23 or 19 * 21?")
+        XCTAssertFalse(first.isEmpty)
+        let before = lane.fed
+        let none = await said(session, "And 18 * 22?", stopAfter: 5)
+        XCTAssertEqual(none, "")
+        let outcome = await session.turnOutcome
+        XCTAssertEqual(outcome, .stopped)
+        let held = lane.fed
+        XCTAssertLessThan(held.count, before.count, "the engine took the "
+            + "mark of the user back, so the test misses its case")
+        XCTAssertEqual(held, Array(before.prefix(held.count)),
+                       "the engine holds rows of the stopped turn")
+        XCTAssertEqual(chat.engine.pos, held.count)
+        let committed = await session.committedCount
+        XCTAssertEqual(committed, held.count)
+        let third = await said(session, "What was my first question about?")
+        XCTAssertFalse(third.isEmpty)
+        XCTAssertEqual(chat.engine.pos, lane.fed.count)
+        let text = lane.text(lane.fed)
+        for said in ["<|message_system|><|content_text|>You are a helpful",
+                     "<|message_user|><|content_text|>Which is larger",
+                     "<|message_user|><|content_text|>What was my"] {
+            XCTAssertEqual(text.components(separatedBy: said).count, 2, text)
+        }
+        XCTAssertFalse(text.contains("18 * 22"), text)
+        let plain = try InklingMetal(path: InklingTests.file, capacity: 4096)
+        plain.exact = true
+        _ = plain.extend(lane.fed)
+        let apart = InklingTests.worst(plain.logits(), chat.engine.logits())
+        XCTAssertLessThan(apart, 0.01, "the chat differs by \(apart)")
+    }
+
+    func testAFaultedCommitOfTheHeadCutsTheHeadBack() throws {
+        let ids = try prompt(64)
+        try XCTSkipUnless(InklingTests.headed, "no draft head of Inkling")
+        let engine = try InklingMetal(path: InklingTests.file, capacity: 256)
+        try engine.loadHead(path: InklingTests.head, drafts: 3)
+        let head = try XCTUnwrap(engine.head)
+        for lands in [true, false] {
+            engine.reset()
+            let next = engine.extend(ids)
+            XCTAssertTrue(head.ready(at: engine.pos))
+            let drafts = try XCTUnwrap(engine.verify(next, [next, next]))
+            XCTAssertTrue(engine.keep(drafts.count + 1))
+            engine.work.miss = GPUMiss(left: 1, lands: lands)
+            _ = engine.mark()
+            XCTAssertEqual(engine.work.miss.left, 0)
+            XCTAssertEqual(engine.pos, ids.count + 3)
+            XCTAssertEqual(head.laid, ids.count,
+                           "the head counts the rows of a failed commit")
+            XCTAssertFalse(head.ready(at: engine.pos))
+        }
+    }
+
     func testAFaultedTokenOnACoolGPUEndsTheTurnAndLaysNothing() throws {
         let ids = try prompt(64)
         let got = try decodedOnce(ids, thermal: nil)

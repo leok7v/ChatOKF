@@ -1,0 +1,74 @@
+{
+ "created": 819000000,
+ "fallback": true,
+ "followup": "And the moon?",
+ "id": "6E0F3C52-9B0B-4B63-8C6C-0C2C6C1E7A11",
+ "messages": [
+  {
+   "docs": [],
+   "fromUser": true,
+   "images": [],
+   "loopStopped": false,
+   "posters": [],
+   "prompt": "Today is 2026-12-18.\n\nHow far is the sun?",
+   "reasoning": "",
+   "rounds": [],
+   "text": "How far is the sun?"
+  },
+  {
+   "docs": [],
+   "fromUser": false,
+   "images": [],
+   "loopStopped": false,
+   "posters": [],
+   "reasoning": "Look it up.",
+   "rounds": [
+    {
+     "args": "query: \"sun\"",
+     "emitted": "wikipedia_query",
+     "label": "Wikipedia",
+     "result": "The Sun is 1 AU away.",
+     "status": "done",
+     "symbol": "books.vertical"
+    },
+    {
+     "args": "expression: \"y\"",
+     "emitted": "calculator",
+     "label": "Calculator",
+     "result": "error: cannot evaluate the expression",
+     "symbol": "function"
+    },
+    {
+     "args": "",
+     "artifacts": [
+      {
+       "data": "PHA+",
+       "id": "a",
+       "kind": "text/html",
+       "title": "A page"
+      }
+     ],
+     "emitted": "make",
+     "label": "make",
+     "result": "Made.",
+     "status": "done",
+     "symbol": "wrench"
+    }
+   ],
+   "text": "Let me look. It is 1 AU away."
+  }
+ ],
+ "title": "The sun",
+ "trace": [
+  {
+   "ctx": 100,
+   "kind": "toolCall",
+   "summary": "wikipedia_query",
+   "t0": 819000001,
+   "t1": 819000002,
+   "text": "x",
+   "tokens": 0
+  }
+ ],
+ "updated": 819000010
+}

@@ -171,8 +171,8 @@ final class Qwen4MetalDraft {
     private let x, nn, dyn, cin, q, k, v, att, aout, gt, up: MTLBuffer
     private let logits, gates, ids, blocks: MTLBuffer
     private var g, gn, ik, iv: MTLBuffer?
-    private var wires: Wires
-    private var graphs: [DraftPart: Graph] = [:]
+    private(set) var wires: Wires
+    private(set) var graphs: [DraftPart: Graph] = [:]
     private let area: ArgArea
 
     init(_ g: GGUF, _ s: DraftShape, ctx: MetalContext, embed: GGUFTensor,
@@ -222,6 +222,8 @@ final class Qwen4MetalDraft {
     }
 
     var width: Int { s.targets.count * s.embd }
+
+    var chunkFloats: Int { 2 * s.embd + 2 * s.kv * s.hd }
 
     var blockLogits: [Float] { Array(logits.f32(s.block * vocab)) }
 
@@ -279,7 +281,8 @@ final class Qwen4MetalDraft {
 
     var floor = Float(Flags.double("q4-floor") ?? 0.5)
 
-    func draft(_ anchor: Int32, pos0: Int, serial: Bool) -> [Int32] {
+    func draft(_ anchor: Int32, pos0: Int, _ work: GPUWork,
+               serial: Bool) -> [Int32] {
         let N = s.block, at = len
         let idp = ids.contents().assumingMemoryBound(to: Int32.self)
         idp[0] = anchor
@@ -290,8 +293,7 @@ final class Qwen4MetalDraft {
         run(.block, MetalEnc(ctx: ctx, e: e, concurrent: true), feats: nil,
             rows: N, rope: pos0, serial: serial)
         e.endEncoding()
-        let ok = GPUGate.shared.submit(cb, "q4.draft")
-        ctx.clock.add(cb)
+        let ok = work.commit(cb, "q4.draft", touching: [:])
         truncate(to: at)
         var out: [Int32] = []
         if ok {

@@ -3,13 +3,13 @@ import Foundation
 // TWO EPSILONS: the three LayerNorms carry torch's DEFAULT 1e-5, which no
 // config ships, while the RMSNorms use the model's rms_norm_eps.
 
-public struct Gemma4UnifiedMedia {
+package struct Gemma4UnifiedMedia {
     let embd: Int
     let normEps: Float
     let visionRmsEps: Float
     let audioRmsEps: Float
-    public let samplesPerToken: Int
-    public let audioMaxTokens: Int
+    package let samplesPerToken: Int
+    package let audioMaxTokens: Int
 
     private let ln1w, ln1b: [Float]
     private let ln2w, ln2b: [Float]
@@ -20,10 +20,10 @@ public struct Gemma4UnifiedMedia {
     private let visionProj: GGUFTensor
     private let audioProj: GGUFTensor
 
-    public init(_ model: Gemma4Model) throws {
+    package init(_ model: Gemma4Model) throws {
         let g = model.gguf
         func v(_ name: String) throws -> [Float] {
-            Dense.floats(try g.tensor(name))
+            try g.floats(g.tensor(name))
         }
         embd = model.cfg.nEmbd
         normEps = Float(g.double("gemma4.vision.norm_epsilon") ?? 1e-5)
@@ -49,9 +49,9 @@ public struct Gemma4UnifiedMedia {
 
     // Off the projection itself, so a mismatch fails loudly instead of reading
     // past a patch.
-    public var patchDim: Int { dense.dims[0] }
+    package var patchDim: Int { dense.dims[0] }
 
-    public func image(pixels: [Float],
+    package func image(pixels: [Float],
                       pos: [(Int, Int)]) -> [[Float]] {
         let dim = patchDim
         var out = [[Float]](repeating: [], count: pos.count)
@@ -92,7 +92,7 @@ public struct Gemma4UnifiedMedia {
 
     // No mel, no window, no overlap: a token is the next `samplesPerToken`
     // samples, zero-padded.
-    public func audio(_ pcm: [Float]) -> [[Float]] {
+    package func audio(_ pcm: [Float]) -> [[Float]] {
         let per = samplesPerToken
         let frames = min((pcm.count + per - 1) / per, audioMaxTokens)
         var out = [[Float]](repeating: [], count: frames)

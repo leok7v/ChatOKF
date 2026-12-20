@@ -155,7 +155,8 @@ struct Qwen4MetalEngineTests {
         let prompt = (0 ..< 4).flatMap { _ in Qwen4MetalEngineTests.ids }
         await EngineFaults.feed(engine, prompt, cut: 24) {
             let b = engine.bookmark()
-            return EngineFaults.sums([b.rec, b.conv, [0: b.hist]])
+            return EngineFaults.sums([b.state.rec, b.state.conv,
+                                      [0: b.hist]])
         }
     }
 
@@ -185,8 +186,8 @@ struct Qwen4MetalEngineTests {
                      2048, 512, 12, 144, 13, 176, 14, 210]
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder()!
-        MetalEnc(ctx: ctx, e: e).row(.q4Route, [logits, weight, args], route,
-                                     grid: 1)
+        MetalEnc(ctx: ctx, e: e).row(.moeRoute, [logits, weight, args],
+                                     route, grid: 1)
         e.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
@@ -254,7 +255,7 @@ struct Qwen4MetalEngineTests {
         logits[0] = 0
         logits[3] = -100.00001
         logits[5] = -100
-        let picks = Qwen4Math.route(logits, used: 2).map { p in p.expert }
+        let picks = Moe.route(logits, used: 2).map { p in p.expert }
         #expect(logits[3] < logits[5])
         #expect(picks == [0, 5])
     }

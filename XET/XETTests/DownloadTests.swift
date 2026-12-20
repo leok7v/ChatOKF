@@ -225,6 +225,27 @@ private func xorb(_ sizes: [Int], seed: UInt64) -> Built {
         #expect(try await jobs.take() == nil)
     }
 
+    @Test func aTaskIsNeverMadeOnASessionThatADropInvalidated() async {
+        let sessions = LaneSessions(configuration: configuration(),
+                                    recycle: 8)
+        let delegate = Quiet()
+        let request = URLRequest(url: URL(string: "https://xorbs.invalid/a")!)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for _ in 0..<4000 {
+                    sessions.dataTask(0, delegate: delegate, with: request)
+                        .cancel()
+                }
+            }
+            group.addTask {
+                for _ in 0..<4000 {
+                    for s in sessions.drop() { s.invalidateAndCancel() }
+                }
+            }
+        }
+        for s in sessions.drop() { s.invalidateAndCancel() }
+    }
+
     @Test func progressReachesTheTotalExactlyOnce() async throws {
         XorbServer.store.reset(["/a": a.bytes, "/b": b.bytes])
         let seen = Progress()
@@ -240,6 +261,8 @@ private func xorb(_ sizes: [Int], seed: UInt64) -> Built {
         try? fm.removeItem(at: file)
     }
 }
+
+private final class Quiet: NSObject, URLSessionDelegate, Sendable {}
 
 private final class Progress: @unchecked Sendable {
     private let lock = NSLock()

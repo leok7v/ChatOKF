@@ -92,8 +92,6 @@ import XCTest
                                                 "garden/basil",
                                                 "tech/wifi-mesh"])
         XCTAssertNil(again)
-        let map = await memories.map()
-        XCTAssertTrue(map.contains("house/"))
         try? FileManager.default.removeItem(at: memories.root)
     }
 
@@ -125,6 +123,50 @@ import XCTest
         try? FileManager.default.removeItem(at: memories.root)
     }
 
+    func testADocumentTakesNoPlaceOfTheRecall() async throws {
+        let memories = try seeded()
+        await memories.awaitOpen()
+        let care = "What is my dog called? My dog is called Biscuit. "
+            + String(repeating: "A dog needs a walk, water and a name. ",
+                     count: 20)
+        for part in 1...3 {
+            await memories.keepDocument(name: "Dog care part \(part)",
+                                        text: care)
+        }
+        let dog = await memories.recall("what is my dog called", also: [],
+                                        pp: 400, excluding: [])
+        XCTAssertEqual(dog?.ids, ["person/pet-name"],
+                       dog?.block ?? "three documents took the three places")
+        let near = await memories.candidates("what is my dog called",
+                                             excluding: [], limit: 4)
+        XCTAssertEqual(near.count, 4)
+        XCTAssertFalse(near.contains { note in note.id.hasPrefix("docs/") })
+        try? FileManager.default.removeItem(at: memories.root)
+    }
+
+    func testTheListingHoldsNoPageNoPictureAndNoDocument() async throws {
+        let memories = try seeded()
+        await memories.awaitOpen()
+        await memories.keepDocument(name: "Lease contract",
+                                    text: "The lease runs to June.")
+        await memories.keepPicture(names: ["beach.jpg"], stamp: "0001",
+                                   caption: "A beach at dusk.",
+                                   answer: "It is a beach.")
+        let url = "https://example.com/river"
+        let kept = await memories.keepPage(ToolNote(
+            id: "pages/river", title: url, source: url,
+            body: "River\nThe river runs north."))
+        XCTAssertTrue(kept)
+        XCTAssertEqual(memories.list.count, 7)
+        let listed = memories.listing(pp: 400)
+        let block = listed?.block ?? ""
+        XCTAssertEqual(listed?.ids.count, 4, block)
+        for kept in ["lease runs", "beach at dusk", "river runs"] {
+            XCTAssertFalse(block.contains(kept), block)
+        }
+        try? FileManager.default.removeItem(at: memories.root)
+    }
+
     func testJudgeCutsFallBackWhenMalformed() {
         XCTAssertEqual(Session.cuts("0.2,0.65"), [0.2, 0.65])
         XCTAssertEqual(Session.cuts("0.2"), [0.3, 0.6])
@@ -148,7 +190,7 @@ import XCTest
     func testTokenStatesAreKeptPerNoteAndPrunedWhenStale() throws {
         let embedder = try encoder()
         let root = temporaryRoot()
-        let (note, made) = try car(root, embedder)
+        let made = try car(root, embedder).made
         let folder = root.appendingPathComponent(
             Store.tokenFolderName(for: embedder.name))
         let stale = folder.appendingPathComponent("deadbeef.f16")
@@ -198,10 +240,10 @@ import XCTest
                 title: "Dog")
         }
         await Task.yield()
-        memories.forgetAll()
+        memories.forgetAll(chats: [])
         _ = await keep.value
         XCTAssertTrue(memories.list.isEmpty, "an erased note is shown")
-        XCTAssertNil(memories.note("person/pet-name"))
+        XCTAssertNil(memories.note(detail: "person/pet-name"))
     }
 
     func testSwitchOffRecallsNothing() async throws {
@@ -212,8 +254,6 @@ import XCTest
         let off = await memories.recall("basil", also: [], pp: 400,
                                         excluding: [])
         XCTAssertNil(off)
-        let map = await memories.map()
-        XCTAssertEqual(map, "")
         memories.enabled = true
         try? FileManager.default.removeItem(at: memories.root)
     }
@@ -241,33 +281,34 @@ import XCTest
         return memories
     }
 
+    private func called(_ m: Memories, _ name: String,
+                        _ args: [ToolArg]) async -> String {
+        await NoteTools(memories: m).execute(name, args).text
+    }
+
     func testSearchReadCreateUpdateForget() async throws {
         let m = try await opened()
-        let runner = MemoryToolRunner(inner: SafeToolRunner(), memories: m)
-        XCTAssertTrue(runner.tools.contains { spec in
-            spec.name == MemoryTools.search
-        })
-        let found = await runner.execute(
+        let found = await called(m,
             MemoryTools.search, [ToolArg(name: "query", value: "Deco X55")])
         XCTAssertTrue(found.contains("tech/wifi-mesh"), found)
         XCTAssertFalse(found.contains("[unrelated]"), found)
         XCTAssertFalse(found.contains("none is about"), found)
-        let foreign = await runner.execute(MemoryTools.search, [
+        let foreign = await called(m,MemoryTools.search, [
             ToolArg(name: "query",
                     value: "explain dark matter and dark energy")])
         XCTAssertTrue(foreign.hasPrefix("none of the user's notes"), foreign)
         XCTAssertFalse(foreign.contains("wifi"), foreign)
-        let read = await runner.execute(
+        let read = await called(m,
             MemoryTools.read, [ToolArg(name: "id", value: "tech/wifi-mesh")])
         XCTAssertTrue(read.contains("One per floor."), read)
-        let dup = await runner.execute(MemoryTools.create, [
+        let dup = await called(m,MemoryTools.create, [
             ToolArg(name: "id", value: "tech/wifi-mesh"),
             ToolArg(name: "type", value: "Note"),
             ToolArg(name: "title", value: "x"),
             ToolArg(name: "description", value: "y"),
             ToolArg(name: "body", value: "z")])
         XCTAssertTrue(dup.contains("already exists"), dup)
-        let made = await runner.execute(MemoryTools.create, [
+        let made = await called(m,MemoryTools.create, [
             ToolArg(name: "id", value: "garden/basil"),
             ToolArg(name: "type", value: "Note"),
             ToolArg(name: "title", value: "Growing basil"),
@@ -284,7 +325,7 @@ import XCTest
         XCTAssertEqual(m.takeNoted().map { note in note.id },
                        ["garden/basil"])
         XCTAssertTrue(m.takeNoted().isEmpty)
-        let restated = await runner.execute(MemoryTools.create, [
+        let restated = await called(m,MemoryTools.create, [
             ToolArg(name: "id", value: "tech/mesh-network"),
             ToolArg(name: "type", value: "Note"),
             ToolArg(name: "title", value: "Home mesh network"),
@@ -292,11 +333,11 @@ import XCTest
                     + "units wired back to the router."),
             ToolArg(name: "body", value: "One per floor.")])
         XCTAssertTrue(restated.contains("restates tech/wifi-mesh"), restated)
-        XCTAssertNil(m.note("tech/mesh-network"))
-        let gone = await runner.execute(
+        XCTAssertNil(m.note(detail: "tech/mesh-network"))
+        let gone = await called(m,
             MemoryTools.forget, [ToolArg(name: "id", value: "garden/basil")])
         XCTAssertTrue(gone.contains("retired garden/basil"), gone)
-        let missing = await runner.execute(MemoryTools.update, [
+        let missing = await called(m,MemoryTools.update, [
             ToolArg(name: "id", value: "nope/never"),
             ToolArg(name: "type", value: "Note"),
             ToolArg(name: "title", value: "x"),
@@ -306,18 +347,34 @@ import XCTest
         try? FileManager.default.removeItem(at: m.root)
     }
 
+    func testAReadOfALargeNoteStaysInsideTheReadingBudget() async throws {
+        let m = try await opened()
+        let most = ReadBudget().articleChars + 400
+        await m.keepDocument(name: "Lease", text: String(
+            repeating: "The lease runs to the end of June. ", count: 6000))
+        let wide = await called(m,
+            MemoryTools.read, [ToolArg(name: "id", value: "docs/lease")])
+        XCTAssertLessThanOrEqual(wide.count, most, "one line of 210 KB")
+        await m.keepDocument(name: "Rules", text: (1...5000).map { n in
+            "Line \(n) of the long list of rules."
+        }.joined(separator: "\n"))
+        let tall = await called(m,MemoryTools.read, [
+            ToolArg(name: "id", value: "docs/rules"),
+            ToolArg(name: "lines", value: "100000")])
+        XCTAssertLessThanOrEqual(tall.count, most, "5000 lines in one call")
+        XCTAssertTrue(tall.contains(MemoryTools.read + " docs/rules line="),
+                      String(tall.suffix(200)))
+        try? FileManager.default.removeItem(at: m.root)
+    }
+
     func testNoToolThatWritesIsOfferedUnlessAsked() async throws {
         let m = try await opened()
-        func memory(_ runner: MemoryToolRunner) -> [String] {
-            runner.tools.map { spec in spec.name }
-                .filter { name in MemoryTools.names.contains(name) }
-        }
-        let reads = MemoryToolRunner(inner: SafeToolRunner(), memories: m,
-                                     writes: false)
-        XCTAssertEqual(memory(reads), [MemoryTools.search, MemoryTools.grep,
-                                       MemoryTools.read])
-        let all = MemoryToolRunner(inner: SafeToolRunner(), memories: m)
-        XCTAssertEqual(memory(all), MemoryTools.names)
+        let reads = NoteTools(memories: m, writes: false).tools
+        XCTAssertEqual(reads.map { tool in tool.name },
+                       [MemoryTools.search, MemoryTools.grep,
+                        MemoryTools.read])
+        let all = NoteTools(memories: m).tools
+        XCTAssertEqual(all.map { tool in tool.name }, MemoryTools.names)
         XCTAssertFalse(Models.offersNoteTools)
         try? FileManager.default.removeItem(at: m.root)
     }
@@ -325,8 +382,7 @@ import XCTest
     func testUpdateReplacesTheNoteInPlace() async throws {
         let m = try await opened()
         let path = m.root.appendingPathComponent("tech/wifi-mesh.md")
-        let runner = MemoryToolRunner(inner: SafeToolRunner(), memories: m)
-        let updated = await runner.execute(MemoryTools.update, [
+        let updated = await called(m,MemoryTools.update, [
             ToolArg(name: "id", value: "tech/wifi-mesh"),
             ToolArg(name: "type", value: "Note"),
             ToolArg(name: "title", value: "The mesh wifi setup"),
@@ -342,7 +398,7 @@ import XCTest
         XCTAssertTrue(text.contains("Four Deco X55 units."), text)
         XCTAssertEqual(m.takeNoted().map { note in note.id },
                        ["tech/wifi-mesh"])
-        XCTAssertNotNil(m.note("tech/wifi-mesh"))
+        XCTAssertNotNil(m.note(detail: "tech/wifi-mesh"))
         try? FileManager.default.removeItem(at: m.root)
     }
 }
@@ -387,7 +443,7 @@ import XCTest
         await m.trash("tech/wifi-mesh")
         XCTAssertEqual(m.list.map { row in row.id }, ["house/wiring"])
         XCTAssertEqual(m.trashed.map { row in row.id }, ["tech/wifi-mesh"])
-        XCTAssertNil(m.note("tech/wifi-mesh"))
+        XCTAssertNil(m.note(detail: "tech/wifi-mesh"))
         let gone = await m.recall("Deco X55", also: [], pp: 400,
                                   excluding: [])
         XCTAssertFalse(gone?.ids.contains("tech/wifi-mesh") ?? false)
@@ -397,7 +453,7 @@ import XCTest
         XCTAssertEqual(m.note(detail: "house/wiring")?.links, [])
         await m.restore("tech/wifi-mesh")
         XCTAssertEqual(m.trashed.count, 0)
-        XCTAssertNotNil(m.note("tech/wifi-mesh"))
+        XCTAssertNotNil(m.note(detail: "tech/wifi-mesh"))
         text = try String(contentsOf: wiring, encoding: .utf8)
         XCTAssertTrue(
             text.contains("[the mesh setup](/tech/wifi-mesh.md)"), text)
@@ -423,6 +479,43 @@ import XCTest
             atPath: m.root.appendingPathComponent(
                 Memories.trashFolder).path))
         XCTAssertTrue(m.list.isEmpty)
+        try? FileManager.default.removeItem(at: m.root)
+    }
+
+    func testARestoreReplacesAFileThatTookTheId() async throws {
+        let m = try await opened()
+        let fm = FileManager.default
+        let live = m.root.appendingPathComponent("tech/wifi-mesh.md")
+        let kept = m.root.appendingPathComponent(
+            Memories.trashFolder + "/tech/wifi-mesh.md")
+        await m.trash("tech/wifi-mesh")
+        try fm.createDirectory(at: live.deletingLastPathComponent(),
+                               withIntermediateDirectories: true)
+        try "---\ntype: Note\ntitle: Another mesh\n---\n\nTwo units.\n"
+            .write(to: live, atomically: true, encoding: .utf8)
+        await m.restore("tech/wifi-mesh")
+        XCTAssertEqual(m.trashed.count, 0)
+        XCTAssertFalse(fm.fileExists(atPath: kept.path),
+                       "the trashed file stays with no entry that names it")
+        XCTAssertEqual(m.note(detail: "tech/wifi-mesh")?.body,
+                       "One per floor.")
+        try? fm.removeItem(at: m.root)
+    }
+
+    func testADeleteErasesTheTitleFromTheLog() async throws {
+        let m = try await opened()
+        let log = m.root.appendingPathComponent("log.md")
+        var text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(text.contains("The mesh wifi setup"), text)
+        await m.trash("tech/wifi-mesh")
+        await m.deleteForever("tech/wifi-mesh")
+        text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertFalse(text.contains("mesh wifi"), text)
+        XCTAssertTrue(text.contains("The house wiring"), text)
+        await m.trash("house/wiring")
+        await m.emptyTrash()
+        text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertFalse(text.contains("house wiring"), text)
         try? FileManager.default.removeItem(at: m.root)
     }
 
@@ -578,23 +671,62 @@ import XCTest
                                                      + "29 November 2026"))
     }
 
+    private func episode(_ id: String, day: Int, changed: Int? = nil,
+                         _ body: String) -> Concept {
+        let stamp = changed.map { later in
+            "changed: " + Store.iso.string(from: local(day: later, hour: 8))
+        }
+        return Concept(
+            id: id, path: URL(fileURLWithPath: "/" + id + ".md"),
+            type: ConversationNote.type, title: "Garlic",
+            description: "", tags: [], status: "", staleAfter: nil,
+            generatedBy: "m", verifiers: [],
+            generatedAt: local(day: day, hour: 8),
+            extraFrontmatter: stamp.map { line in [line] } ?? [],
+            body: body, links: [], hash: 0)
+    }
+
+    func testTheLatestNoteIsTheOneThatChangedLast() {
+        let corrected = episode(
+            "chat/aaaa0000", day: 3, changed: 28,
+            "title: The car is a Civic\nfacts: sold the Golf for a Civic")
+        let between = episode(
+            "chat/bbbb0000", day: 26,
+            "title: The car is a Golf\nfacts: drives a Golf")
+        let block = Memories.recall(of: [between, corrected], pp: 400).block
+        let first = block.range(of: "The car is a Civic")?.lowerBound
+        let second = block.range(of: "The car is a Golf")?.lowerBound
+        XCTAssertLessThan(first ?? block.endIndex, second ?? block.startIndex,
+                          "the note that changed last rides first: " + block)
+        XCTAssertTrue(block.contains("(latest): The car is a Civic"), block)
+        XCTAssertTrue(Memories.episode(corrected, latest: true,
+                                       now: local(day: 29, hour: 18))
+            .hasPrefix("- 3 November 2026, 26 days ago; changed "
+                       + "28 November 2026, yesterday (latest): "))
+        let hits = [between, corrected].map { note in
+            Hit(concept: note, score: 0.5, relevance: 0.5, terms: [])
+        }
+        XCTAssertEqual(Memories.freshestFirst(hits).first?.concept.id,
+                       corrected.id)
+    }
+
+    func testAQuestionWithNoSpacesIsSplitIntoItsClauses() {
+        XCTAssertEqual(
+            Memories.clauses("\u{6211}\u{7684}\u{732B}\u{53EB}\u{4EC0}\u{4E48}"
+                + "\u{540D}\u{5B57}\u{FF0C}\u{6211}\u{505A}\u{4EC0}\u{4E48}"
+                + "\u{5DE5}\u{4F5C}\u{FF1F}"),
+            ["\u{6211}\u{7684}\u{732B}\u{53EB}\u{4EC0}\u{4E48}\u{540D}"
+                + "\u{5B57}",
+             "\u{6211}\u{505A}\u{4EC0}\u{4E48}\u{5DE5}\u{4F5C}"])
+    }
+
     func testAnEpisodeRidesWithItsDayAndAgeAndTheNewestIsMarked() {
-        let older = Concept(
-            id: "chat/aaaa0000", path: URL(fileURLWithPath: "/a.md"),
-            type: ConversationNote.type, title: "Garlic",
-            description: "", tags: [], status: "", staleAfter: nil,
-            generatedBy: "m", verifiers: [],
-            generatedAt: local(day: 3, hour: 8), extraFrontmatter: [],
-            body: "title: Planting garlic\ndone: planted three rows\n"
-                + "things: a hoe", links: [], hash: 0)
-        let newer = Concept(
-            id: "chat/bbbb0000", path: URL(fileURLWithPath: "/b.md"),
-            type: ConversationNote.type, title: "Garlic",
-            description: "", tags: [], status: "", staleAfter: nil,
-            generatedBy: "m", verifiers: [],
-            generatedAt: local(day: 26, hour: 8), extraFrontmatter: [],
-            body: "title: Garlic sprouts\ndone: the garlic came up.",
-            links: [], hash: 0)
+        let older = episode(
+            "chat/aaaa0000", day: 3,
+            "title: Planting garlic\ndone: planted three rows\n"
+                + "things: a hoe")
+        let newer = episode("chat/bbbb0000", day: 26,
+                            "title: Garlic sprouts\ndone: the garlic came up.")
         let now = local(day: 29, hour: 18)
         XCTAssertEqual(Memories.episode(older, latest: false, now: now),
                        "- 3 November 2026, 26 days ago: Planting garlic. "
@@ -660,8 +792,36 @@ import XCTest
                        "question number 20 please")
     }
 
-    func testTheEpisodeIsRewrittenInPlaceAndRecalledFromOtherChats()
-        async throws {
+    func testAPromptWithNoSpacesIsCutInPieces() {
+        let long = String(
+            repeating: "\u{6211}\u{5728}\u{94F6}\u{884C}\u{5DE5}\u{4F5C}"
+                + "\u{FF0C}\u{5DF2}\u{7ECF}\u{4E94}\u{5E74}\u{4E86}\u{3002}",
+            count: 80)
+        let pieces = ConversationNote.pieces(long)
+        XCTAssertEqual(pieces.joined(), long)
+        XCTAssertGreaterThan(pieces.count, 5, "1040 characters in one piece")
+        XCTAssertTrue(pieces.allSatisfy { piece in
+            piece.count <= ConversationNote.pieceLimit
+        })
+    }
+
+    func testWordsAndQuestionMarksFollowTheRulesOfUnicode() {
+        let bank = "\u{94F6}\u{884C}"
+        let work = "\u{5DE5}\u{4F5C}"
+        XCTAssertEqual(ConversationNote.wordList(bank + work), [bank, work])
+        XCTAssertEqual(ConversationNote.wordList("How are you?"),
+                       ["How", "are", "you"])
+        XCTAssertEqual(ConversationNote.words(
+            "\u{91CF}\u{5B50}\u{8BA1}\u{7B97}\u{5165}\u{95E8}"), 3)
+        for mark in ["?", "\u{FF1F}", "\u{061F}", "\u{037E}"] {
+            XCTAssertTrue(ConversationNote.asks(bank + mark + " " + work))
+            XCTAssertTrue(ConversationNote.endsAsked(bank + mark))
+        }
+        XCTAssertFalse(ConversationNote.asks("one; two."))
+        XCTAssertFalse(ConversationNote.endsAsked("is it? yes."))
+    }
+
+    private func opened() async throws -> Memories {
         guard EncoderPack.onDisk else {
             throw XCTSkip("no encoder pack in the app container")
         }
@@ -671,11 +831,88 @@ import XCTest
         let memories = Memories(root: root)
         memories.enabled = true
         await memories.awaitOpen()
-        let chat = UUID()
-        let id = ConversationNote.id(chat)
-        let note = ConversationNote(
+        return memories
+    }
+
+    private func roast(_ chat: UUID = UUID()) -> ConversationNote {
+        ConversationNote(
             conversation: chat, title: "Roast chicken",
             asked: ["How long do I roast a chicken?"], concludes: true)
+    }
+
+    private static let roasted = ConversationNote.parsed(
+        "title: Roasting a chicken for Sunday\n"
+        + "asked: how long to roast a chicken\n"
+        + "numbers: 90 minutes at 200 degrees")
+
+    func testATrashedEpisodeIsNotWrittenAgainUntilItIsRestored()
+        async throws {
+        let memories = try await opened()
+        let note = roast()
+        let id = ConversationNote.id(note.conversation)
+        let lines = ConversationNoteTests.roasted
+        let first = await memories.keep(note, lines, title: "Roast chicken")
+        XCTAssertTrue(first)
+        await memories.trash(id)
+        let again = await memories.keep(note, lines, title: "Roast chicken")
+        XCTAssertFalse(again, "the next turn wrote a trashed note again")
+        XCTAssertTrue(memories.list.isEmpty)
+        XCTAssertEqual(memories.trashed.map { row in row.id }, [id])
+        await memories.restore(id)
+        XCTAssertEqual(memories.list.map { row in row.id }, [id])
+        let later = await memories.keep(note, lines, title: "Roast chicken")
+        XCTAssertTrue(later, "a restored note takes the next turn")
+        await memories.trash(id)
+        await memories.deleteForever(id)
+        let erased = await memories.keep(note, lines, title: "Roast chicken")
+        XCTAssertFalse(erased, "a chat wrote its erased note again")
+        XCTAssertTrue(memories.list.isEmpty)
+        try? FileManager.default.removeItem(at: memories.root)
+    }
+
+    func testAChatFromBeforeForgetEverythingWritesNoNote() async throws {
+        let memories = try await opened()
+        let note = roast()
+        let lines = ConversationNoteTests.roasted
+        let first = await memories.keep(note, lines, title: "Roast chicken")
+        XCTAssertTrue(first)
+        memories.forgetAll(chats: [])
+        await memories.awaitOpen()
+        XCTAssertTrue(memories.isOpen)
+        XCTAssertTrue(memories.list.isEmpty)
+        let again = await memories.keep(note, lines, title: "Roast chicken")
+        XCTAssertFalse(again, "the open chat wrote its content from before")
+        XCTAssertTrue(memories.list.isEmpty)
+        let fresh = await memories.keep(roast(), lines, title: "Roast")
+        XCTAssertTrue(fresh, "a chat from after the forget keeps its note")
+        try? FileManager.default.removeItem(at: memories.root)
+    }
+
+    func testASavedChatThatNeverHadANoteWritesNoneAfterForgetEverything()
+        async throws {
+        let first = try await opened()
+        let note = roast()
+        let lines = ConversationNoteTests.roasted
+        first.forgetAll(chats: [note.conversation])
+        await first.awaitOpen()
+        let relaunched = Memories(root: first.root)
+        relaunched.enabled = true
+        await relaunched.awaitOpen()
+        let resumed = await relaunched.keep(note, lines, title: "Roast")
+        XCTAssertFalse(resumed, "a chat from before wrote its old content")
+        XCTAssertTrue(relaunched.list.isEmpty)
+        let fresh = await relaunched.keep(roast(), lines, title: "Roast")
+        XCTAssertTrue(fresh, "a chat from after the forget keeps its note")
+        try? FileManager.default.removeItem(at: first.root)
+    }
+
+    func testTheEpisodeIsRewrittenInPlaceAndRecalledFromOtherChats()
+        async throws {
+        let memories = try await opened()
+        let root = memories.root
+        let chat = UUID()
+        let id = ConversationNote.id(chat)
+        let note = roast(chat)
         let bare = await memories.keep(note, ConversationNote.parsed(
             "title: Roast chicken\nasked: how long to roast a chicken"),
             title: "Roast chicken")

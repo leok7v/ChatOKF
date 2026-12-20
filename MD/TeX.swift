@@ -15,8 +15,6 @@ enum TeX {
     nonisolated(unsafe) private static var layouts: [LayoutKey: MathLayout?]
         = [:]
 
-    // KaTeX typesets a display where there is a context to draw into; nil
-    // means it refused and the caller falls back to render(_:display:).
     static func layout(_ tex: String, size: CGFloat,
                        display: Bool = true) -> MathLayout? {
         let key = LayoutKey(tex: tex, size: size, display: display)
@@ -147,8 +145,7 @@ enum TeX {
         let off = isDisplay ? 2 : 1
         let searchStart = s.index(i, offsetBy: off)
         if isDisplay, searchStart <= s.endIndex,
-           let endRange = s.range(of: "$$",
-                                  range: searchStart..<s.endIndex) {
+           let endRange = displayClose(s, from: searchStart) {
             if !buf.isEmpty { out.append(.text(buf)); buf.removeAll() }
             let body = String(s[searchStart..<endRange.lowerBound])
             out.append(.math(body, display: true))
@@ -160,6 +157,23 @@ enum TeX {
             result = s.index(after: body.upperBound)
         }
         return result
+    }
+
+    private static func displayClose(_ s: String, from start: String.Index)
+        -> Range<String.Index>? {
+        var found: Range<String.Index>? = nil
+        var at = start
+        while found == nil,
+              let hit = s.range(of: "$$", range: at..<s.endIndex) {
+            var end = hit.upperBound
+            while end < s.endIndex, s[end] == "$" { end = s.index(after: end) }
+            if end == hit.upperBound {
+                found = hit
+            } else {
+                at = end
+            }
+        }
+        return found
     }
 
     private static func inlineBody(_ s: String, from start: String.Index)
@@ -215,7 +229,7 @@ enum TeX {
 
     // The math run carries the emphasized INTENT, not a SwiftUI font, which
     // the NSAttributedString bridge would drop.
-    static func render(_ src: String, display: Bool) -> AttributedString {
+    static func render(_ src: String) -> AttributedString {
         var a = AttributedString(renderToString(src))
         a.inlinePresentationIntent = .emphasized
         return a
@@ -450,10 +464,12 @@ enum TeX {
     static func scriptsToUnicode(_ s: String) -> String {
         var result = s
         var unwinding = s.contains("<")
-        while unwinding {
+        var passes = 0
+        while unwinding, passes < Markdown.maxTagPasses {
             let next = innermostScripts(result)
             unwinding = next != result
             result = next
+            passes += 1
         }
         return result
     }

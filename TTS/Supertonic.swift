@@ -505,6 +505,17 @@ struct Chunks {
     var length: Int
 }
 
+func chunkDense(_ cp: UInt32) -> Bool {
+    return (0x1100 <= cp && cp <= 0x11FF) || (0x3040 <= cp && cp <= 0x30FF) ||
+           (0x3400 <= cp && cp <= 0x9FFF) || (0xAC00 <= cp && cp <= 0xD7AF)
+}
+
+func chunkLimitOf(_ text: String, _ lang: String) -> Int {
+    let dense = lang == "ko" || lang == "ja" ||
+                text.unicodeScalars.contains { s in chunkDense(s.value) }
+    return dense ? koreanChunkLimit : chunkLimit
+}
+
 func chunkOpen(_ w: Pack, _ text: String, _ limit: Int) -> Chunks {
     let room = text.utf8.count + 1
     var c    = Chunks(raw: .allocate(capacity: room),
@@ -1360,6 +1371,12 @@ func unconditional(_ tts: Engine, _ n: Int, _ m: Int, _ c: Int) -> Condition {
         tokens: m)
 }
 
+func frameCount(_ seconds: Float, _ chunk: Int) -> Int {
+    let wanted = (seconds * Float(sampleRate) + Float(chunk) - 1.0) /
+                 Float(chunk)
+    return Int(fminf(fmaxf(wanted, 0.0), Float(frameLimit)))
+}
+
 func synthesize(_ tts: Engine, _ text: UnsafePointer<UInt32>, _ count: Int,
                 _ lang: String, _ voice: Voice, _ mt: inout Mt19937,
                 _ steps: Int, _ speed: Float) -> Audio {
@@ -1380,13 +1397,13 @@ func synthesize(_ tts: Engine, _ text: UnsafePointer<UInt32>, _ count: Int,
         let silent  = unconditional(tts, n, m, keys.shape.2)
         let seconds = duration(tts, ids, n, voice.dp) / speed
         spoken.text = UnsafePointer(textEncoder(tts, ids, n, spoken))
-        let wanted = Int((seconds * Float(sampleRate) + Float(chunk) - 1.0) /
-                         Float(chunk))
-        let frames = min(wanted, frameLimit)
+        let frames = frameCount(seconds, chunk)
         let x      = floats(tts, rows * frames)
         for i in 0..<rows * frames { x[i] = Float(mtGauss(&mt)) }
-        flow(tts, x, rows * frames, frames, spoken, silent, steps)
-        if !tts.abandoned() {
+        if frames > 0 {
+            flow(tts, x, rows * frames, frames, spoken, silent, steps)
+        }
+        if frames > 0 && !tts.abandoned() {
             audio.samples = vocoder(tts, x, frames, &audio.count)
             audio.seconds = seconds
         }
@@ -1426,7 +1443,7 @@ func engineOpen(_ path: String) -> Engine? {
 
 func narrate(_ tts: Engine, _ text: String, _ lang: String, _ name: String,
              _ seed: UInt32, _ steps: Int, _ speed: Float) -> [Float] {
-    let limit = lang == "ko" ? koreanChunkLimit : chunkLimit
+    let limit = chunkLimitOf(text, lang)
     let pause = Int(chunkSilence * Double(sampleRate))
     let bytes = arenaFloats * MemoryLayout<Float>.size
     var whole = [Float]()

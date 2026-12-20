@@ -14,7 +14,7 @@ extension Markdown {
     public static func htmlPrefetching(_ document: Document, title: String,
                                        credit: Credit? = nil) async
         -> String {
-        let images = await MarkdownImages.fetch(document)
+        let images = await ImagePrefetch.fetch(document)
         return html(document, title: title, images: images, credit: credit)
     }
 }
@@ -58,7 +58,7 @@ enum HtmlExport {
                 // Unicode, not a picture: a raster bakes in one theme's ink
                 // and stops scaling with the page.
                 result = "<p style=\"\(mathStyle)\">"
-                    + "\(renderInline(TeX.render(tex, display: true)))</p>\n"
+                    + "\(renderInline(TeX.render(tex)))</p>\n"
             case .rule:
                 result = "<hr style=\"\(ruleStyle)\">\n"
             case .image(let alt, let url, let w, let h):
@@ -83,7 +83,9 @@ enum HtmlExport {
     private static func inlineTags(_ run: AttributedString.Runs.Run)
         -> [(applies: Bool, open: String, close: String)] {
         let intent = run.inlinePresentationIntent ?? []
-        let link = run.link.flatMap { url in safeLink(url) ? url : nil }
+        let link = run.link.flatMap { url in
+            Markdown.safeLink(url) ? url : nil
+        }
         let href = escAttr(link?.absoluteString ?? "")
         let level = run[ScriptAttribute.self]
         let script = (level ?? 0) > 0 ? "sup" : "sub"
@@ -98,13 +100,6 @@ enum HtmlExport {
             (run.underlineStyle != nil, "<u>", "</u>"),
             (level != nil, "<\(script)>", "</\(script)>"),
         ]
-    }
-
-    private static let linkSchemes: Set<String> = ["http", "https", "mailto"]
-
-    static func safeLink(_ url: URL) -> Bool {
-        let scheme = url.scheme?.lowercased()
-        return scheme == nil || linkSchemes.contains(scheme ?? "")
     }
 
     private static func renderCode(lang: String?, text: String) -> String {

@@ -63,7 +63,7 @@ final class MathFindTests: XCTestCase {
         var tex = ""
         if case .math(let body) = doc.items.first?.block { tex = body }
         XCTAssertTrue(tex.hasPrefix("\\begin{aligned}"), "got: \(tex)")
-        let text = String(TeX.render(tex, display: true).characters)
+        let text = String(TeX.render(tex).characters)
         XCTAssertFalse(text.contains("begin"), "got: \(text)")
         XCTAssertFalse(text.contains("&"), "got: \(text)")
         XCTAssertFalse(text.contains("\\"), "got: \(text)")

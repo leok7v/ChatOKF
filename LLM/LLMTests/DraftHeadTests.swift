@@ -227,7 +227,8 @@ struct DraftHeadTests {
             }
         }
         _ = e.draft(3000)
-        _ = head.draft(3000, pos0: count + plan.shift, serial: false)
+        _ = head.draft(3000, pos0: count + plan.shift, e.work,
+                       serial: false)
         for il in 0 ..< s.layers {
             let gaps = DraftHeadTests.apart(
                 DraftHeadTests.keys(e.stores[1000 + il]!,
@@ -303,7 +304,7 @@ struct DraftHeadTests {
         _ = try #require(e.verify(first, [7, 8]))
         #expect(e.keep(3))
         #expect(e.hidden() != want)
-        #expect(e.retract(queued: 2, taken: 1) == .cleared)
+        #expect(e.retract(queued: 2) == .cleared)
         #expect(e.pos == 25)
         #expect(e.hidden() == want, "the seed is the hidden of a cut row")
     }

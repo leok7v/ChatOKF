@@ -34,8 +34,8 @@ struct PuzzleGateTests {
             backend: chat.backend(), template: chat.chatTemplate,
             system: "You are a helpful assistant.",
             vocabSize: chat.tokenizer.vocabCount,
-            presets: SamplingPresets.greedy, enableThinking: true,
-            reasoningEffort: "on", maxTokens: 2048)
+            settings: ChatSettings(thinking: true, effort: "on",
+                                   maxTokens: 2048))
         let reasoning = TextBox()
         var content = ""
         for await piece in session.reply(

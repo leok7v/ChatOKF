@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Qwen4Shape {
+package struct Qwen4Shape {
     let streams: Int
     let rank: Int
     let experts: Int
@@ -39,7 +39,7 @@ public struct Qwen4Shape {
     }
 }
 
-public struct PLEShape {
+package struct PLEShape {
     let layer: Int
     let gram: Int
     let perGram: Int
@@ -129,13 +129,6 @@ struct Qwen4MoE {
         sharedDown = try g.block(il, "ffn_down_shexp.weight")
         sharedRouter = try g.block(il, "ffn_gate_inp_shexp.weight")
     }
-
-    static func slice(_ w: GGUFTensor, _ e: Int) -> GGUFTensor {
-        let k = w.dims[0], m = w.dims[1]
-        let bytes = GGUF.rowByteCount(w.type, k) * m
-        return GGUFTensor(name: w.name, dims: [k, m], type: w.type,
-                          base: w.base + e * bytes, byteCount: bytes)
-    }
 }
 
 struct Qwen4PLE {
@@ -152,7 +145,7 @@ struct Qwen4PLE {
         normKey = try g.block(il, "ple_norm_key.weight")
         normQuery = try g.block(il, "ple_norm_query.weight")
         normConv = try g.block(il, "ple_norm_conv.weight")
-        conv = try g.block(il, "ple_conv1d.weight")
+        conv = try g.typed(g.block(il, "ple_conv1d.weight"), [.f16])
     }
 }
 
@@ -201,6 +194,10 @@ struct Qwen4Weights {
     let table: GGUFTensor?
 
     init(_ g: GGUF, _ cfg: QwenConfig, _ shape: Qwen4Shape) throws {
+        if cfg.nRot > shape.indexDim {
+            throw GGUFErr.parse("the indexer of \(g.file) turns \(cfg.nRot) "
+                + "values of a key of \(shape.indexDim)")
+        }
         layers = try (0..<cfg.nLayer).map { il in
             try Qwen4Layer(g, il, cfg, shape)
         }

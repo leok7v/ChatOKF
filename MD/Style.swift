@@ -10,13 +10,10 @@ public struct MarkdownStyle: Sendable, Equatable {
 
     public var blockSpacing: CGFloat
     public var paragraphSpacing: CGFloat
-    public var listIndent: CGFloat
     public var codePadding: CGFloat
     public var cornerRadius: CGFloat
 
-    public var textColor: Color
     public var secondaryColor: Color
-    public var linkColor: Color
     public var codeBackground: Color
     public var quoteBar: Color
     public var ruleColor: Color
@@ -33,12 +30,9 @@ public struct MarkdownStyle: Sendable, Equatable {
         headingSizes: [CGFloat] = [28, 22, 18, 16, 14, 13],
         blockSpacing: CGFloat = 10,
         paragraphSpacing: CGFloat = 4,
-        listIndent: CGFloat = 20,
         codePadding: CGFloat = 10,
         cornerRadius: CGFloat = 6,
-        textColor: Color = .primary,
         secondaryColor: Color = .secondary,
-        linkColor: Color = .accentColor,
         codeBackground: Color = Color.secondary.opacity(0.12),
         quoteBar: Color = Color.secondary.opacity(0.5),
         ruleColor: Color = Color.secondary.opacity(0.4),
@@ -53,12 +47,9 @@ public struct MarkdownStyle: Sendable, Equatable {
         self.headingSizes = headingSizes
         self.blockSpacing = blockSpacing
         self.paragraphSpacing = paragraphSpacing
-        self.listIndent = listIndent
         self.codePadding = codePadding
         self.cornerRadius = cornerRadius
-        self.textColor = textColor
         self.secondaryColor = secondaryColor
-        self.linkColor = linkColor
         self.codeBackground = codeBackground
         self.quoteBar = quoteBar
         self.ruleColor = ruleColor

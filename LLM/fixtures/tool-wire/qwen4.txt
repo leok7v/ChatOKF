@@ -1,0 +1,33 @@
+go<|im_end|>
+<|im_start|>assistant
+<think></think><tool_call>
+<function=fetch_url>
+<parameter=url>
+a.com/x
+</parameter>
+<parameter=limit>
+500
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+The result.
+<|im_end|>
+<|im_start|>assistant
+<think></think>Done.go<|im_end|>
+<|im_start|>assistant
+<think></think><tool_call>
+<function=wikipedia_query>
+<parameter=simple>
+false
+</parameter>
+<parameter=query>
+a < b & "c"
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+The result.
+<|im_end|>
+<|im_start|>assistant
+<think></think>Done.

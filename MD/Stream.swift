@@ -12,13 +12,35 @@ public final class MarkdownStream {
     private var partial = ""                // trailing line, no newline yet
     private var refs: [String: URL] = [:]   // backward-resolving link defs
     private var fence: String? = nil        // non-nil while inside a fence
+    private var afterReturn = false
+    private var source: [String] = []
+    private var outdated = false
     private let mathEnabled: Bool
 
     // `math` mirrors MarkdownStyle.renderMath: pass the same value the view
     // will render with, since the stream is where blocks are parsed.
     public init(math: Bool = true) { mathEnabled = math }
 
-    public func append(_ text: String) {
+    public static func unixLines(_ text: String,
+                                 afterReturn: inout Bool) -> String {
+        var result = text
+        if afterReturn || text.utf8.contains(13) {
+            var out = String.UnicodeScalarView()
+            for u in text.unicodeScalars {
+                if u == "\r" {
+                    out.append("\n")
+                } else if u != "\n" || !afterReturn {
+                    out.append(u)
+                }
+                afterReturn = u == "\r"
+            }
+            result = String(out)
+        }
+        return result
+    }
+
+    public func append(_ piece: String) {
+        let text = MarkdownStream.unixLines(piece, afterReturn: &afterReturn)
         if let newline = text.lastIndex(of: "\n") {
             let whole = partial + text[..<newline]
             partial = String(text[text.index(after: newline)...])
@@ -53,7 +75,11 @@ public final class MarkdownStream {
             ingest(partial)
             partial = ""
         }
-        let tail = Array(lines[sealedLines...])
+        if outdated {
+            sealed = []
+            open = nil
+        }
+        let tail = outdated ? source : Array(lines[sealedLines...])
         let spans = parsed { Markdown.openSpans(tail, resuming: open) }.spans
         for s in spans {
             // Item ids ARE the sealed positions (count pre-append), so no
@@ -61,6 +87,7 @@ public final class MarkdownStream {
             sealed.append(Markdown.Document.Item(id: sealed.count,
                                                  block: s.block))
         }
+        outdated = false
         sealedLines = lines.count
         openStart = lines.count
         open = nil
@@ -76,6 +103,9 @@ public final class MarkdownStream {
         partial = ""
         refs = [:]
         fence = nil
+        afterReturn = false
+        source = []
+        outdated = false
     }
 
     private func parsed<T>(_ body: () -> T) -> T {
@@ -88,18 +118,25 @@ public final class MarkdownStream {
     // definitions to `refs` exactly as Markdown.parse's first pass does.
     private func ingest(_ line: String) {
         if let open = fence {
-            lines.append(line)
+            keep(line)
             if Markdown.closesFence(line, open) { fence = nil }
         } else if let run = Markdown.openingFence(line) {
             fence = run
-            lines.append(line)
+            keep(line)
         } else if let def = Markdown.parseLinkDefinition(line) {
             refs[def.label] = def.url
             if open != nil { sealedLines = openStart }
             open = nil
+            if !sealed.isEmpty { outdated = true }
         } else {
-            lines.append(line)
+            keep(line)
+            if !sealed.isEmpty, line.contains("-->") { outdated = true }
         }
+    }
+
+    private func keep(_ line: String) {
+        lines.append(line)
+        source.append(line)
     }
 
     // A block is settled once a later block exists after it, so a lazy

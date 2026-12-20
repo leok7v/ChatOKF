@@ -240,8 +240,8 @@ public enum Hub {
             req.setValue("Bearer \(hubToken)",
                          forHTTPHeaderField: "Authorization")
         }
+        defer { session.finishTasksAndInvalidate() }
         let (_, resp) = try await session.data(for: req)
-        session.finishTasksAndInvalidate()
         let http = resp as? HTTPURLResponse
         let code = http?.statusCode ?? 0
         if code < 200 || code >= 400 {

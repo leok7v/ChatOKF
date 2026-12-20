@@ -9,6 +9,36 @@ import LLM
         var total: Int64
         var base: Int64 = -1
         var began = Date()
+
+        var fraction: Double {
+            total > 0 ? Double(done) / Double(total) : 0
+        }
+
+        var counter: String {
+            Words.say("%@ of %@ GB",
+                      String(format: "%.1f", Double(done) / 1_000_000_000),
+                      String(format: "%.1f", Double(total) / 1_000_000_000))
+        }
+
+        var secondsLeft: Double? {
+            var out: Double? = nil
+            if base >= 0 {
+                let span = total - base
+                let share = span > 0 ? Double(done - base) / Double(span) : 0
+                if share > 0.02 {
+                    let elapsed = Date().timeIntervalSince(began)
+                    out = elapsed * (1 - share) / share
+                }
+            }
+            return out
+        }
+
+        func restarted(_ now: Date) -> Item {
+            var out = self
+            out.base = done
+            out.began = now
+            return out
+        }
     }
 
     private(set) var items: [String: Item] = [:]
@@ -46,34 +76,13 @@ import LLM
     func running(_ name: String) -> Bool { items[name] != nil }
 
     func fraction(_ name: String) -> Double {
-        items[name].map { item in
-            item.total > 0 ? Double(item.done) / Double(item.total) : 0
-        } ?? 0
+        items[name]?.fraction ?? 0
     }
 
-    func counter(_ name: String) -> String {
-        items[name].map { item in
-            Words.say("%@ of %@ GB",
-                      String(format: "%.1f",
-                             Double(item.done) / 1_000_000_000),
-                      String(format: "%.1f",
-                             Double(item.total) / 1_000_000_000))
-        } ?? ""
-    }
+    func counter(_ name: String) -> String { items[name]?.counter ?? "" }
 
     func timeLeft(_ name: String) -> String? {
-        var out: String? = nil
-        if let item = items[name], item.base >= 0 {
-            let had = item.base
-            let span = item.total - had
-            let fresh = item.done - had
-            let share = span > 0 ? Double(fresh) / Double(span) : 0
-            if share > 0.02 {
-                let elapsed = Date().timeIntervalSince(item.began)
-                out = Downloads.left(elapsed * (1 - share) / share)
-            }
-        }
-        return out
+        items[name]?.secondsLeft.map { seconds in Downloads.left(seconds) }
     }
 
     static func left(_ seconds: Double) -> String {
@@ -130,21 +139,12 @@ import LLM
 
     func restartClock() {
         let now = Date()
-        items = items.mapValues { item in
-            var fresh = item
-            fresh.base = item.done
-            fresh.began = now
-            return fresh
-        }
+        items = items.mapValues { item in item.restarted(now) }
     }
 
     func cancel(_ name: String) {
         store(name, running: false)
         tasks[name]?.cancel()
-    }
-
-    func forget(_ name: String) {
-        failures[name] = nil
     }
 
     private func observe(_ name: String, _ s: HubFetch.Status) {

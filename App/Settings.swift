@@ -18,18 +18,17 @@ struct SettingsView: View {
     @State private var modelBytes: Int64 = 0
     @ScaledMetric(relativeTo: .body) private var railWidth: CGFloat = 215
     @ScaledMetric(relativeTo: .body) private var railIcon: CGFloat = 20
-    @State private var draftZoom: Int?
+    @State private var draftZoom: Zoom?
     @State private var gateRevision = 0
     @State private var searchRevision = 0
     @State private var path: [Category] = []
     @State private var useEnglish = UserDefaults.standard
         .stringArray(forKey: "AppleLanguages") == ["en"]
 
-    private var notch: Int { draftZoom ?? model.textZoom }
-    private var draftScale: CGFloat { 1 + CGFloat(notch) / 10 }
+    private var zoom: Zoom { draftZoom ?? model.zoom }
 
     private func dismiss() {
-        if let draftZoom { model.textZoom = draftZoom }
+        if let draftZoom { model.zoom = draftZoom }
         onClose()
     }
 
@@ -75,8 +74,11 @@ struct SettingsView: View {
             Button("Proceed", role: .destructive) { model.factoryReset() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text(Words.say("Deletes every model, every conversation and "
-               + "the trash, and all settings, then quits."))
+            Text(Words.say("Deletes everything this app keeps on this "
+               + "device:\n\n- every downloaded model and voice\n- every "
+               + "conversation, with its pictures, and the trash\n- every "
+               + "memory\n- every setting\n\nThen the app quits. This cannot "
+               + "be undone."))
         }
         .alert("Clear all conversations?", isPresented: $confirmClear) {
             Button("Clear", role: .destructive) {
@@ -107,7 +109,9 @@ struct SettingsView: View {
                + "may not carry over. Your conversations are not affected."))
         }
         .alert("Empty the trash?", isPresented: $confirmEmpty) {
-            Button("Empty", role: .destructive) { model.emptyTrash() }
+            Button("Empty", role: .destructive) {
+                model.edit(chats: .emptyTrash)
+            }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("Deletes everything in the trash. This cannot be undone.")
@@ -118,7 +122,7 @@ struct SettingsView: View {
             set: { shown in if !shown { deleteKept = nil } }
         )) {
             Button("Delete", role: .destructive) {
-                if let row = deleteKept { model.deleteConversation(row.id) }
+                if let row = deleteKept { model.edit(chats: .trash(row.id)) }
                 deleteKept = nil
             }
             Button("Cancel", role: .cancel) { deleteKept = nil }
@@ -128,6 +132,8 @@ struct SettingsView: View {
                            SettingsView.bytes(deleteKept?.bytes ?? 0)))
         }
     }
+
+    private var opensModels: Bool { model.screen == .settings(direct: true) }
 
     private var compactBody: some View {
         NavigationStack(path: $path) {
@@ -139,7 +145,7 @@ struct SettingsView: View {
                 }
             }
             .navigationDestination(for: Category.self) { item in
-                let direct = model.settingsDirect && item == .models
+                let direct = opensModels && item == .models
                 paneScroll(item)
                     .navigationTitle(item.label)
                     .navigationBarBackButtonHidden(direct)
@@ -154,7 +160,7 @@ struct SettingsView: View {
             }
         }
         .onChange(of: path) { _, now in
-            if now.isEmpty, model.settingsDirect {
+            if now.isEmpty, opensModels {
                 dismiss()
             } else {
                 model.settingsCategory = now.last ?? .system
@@ -200,7 +206,7 @@ struct SettingsView: View {
             Spacer()
         }
         .padding(12)
-        .frame(width: min(railWidth, 300) * model.textScale)
+        .frame(width: min(railWidth, 300) * model.zoom.scale)
     }
 
     private func railRow(_ item: Category,
@@ -584,7 +590,9 @@ struct SettingsView: View {
 
     private var unlocked: Bool { model.unlocked }
 
-    private var listed: [String] { model.offered(unlocked: unlocked) }
+    private var resettable: Bool { unlocked || model.experimental }
+
+    private var listed: [String] { model.shelf.offered(unlocked: unlocked) }
 
     private var modelsPane: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -600,8 +608,8 @@ struct SettingsView: View {
                     }
                 }
             }
-            .id(model.diskRevision)
-            if model.downloadedModels > 1 {
+            .id(model.shelf.revision)
+            if model.shelf.count > 1 {
                 note("Select another model to delete the one in use.")
             }
             if unlocked {
@@ -646,7 +654,7 @@ struct SettingsView: View {
     private func modelCard(_ name: String) -> some View {
         let running = model.downloads.running(name)
         let usable = name != model.selectedModel && !running
-            && model.isDownloaded(name)
+            && model.shelf.holds(name)
         return ModelCard(name: name, among: listed, note: modelNote(name),
                          fraction: running ? model.downloads.fraction(name)
                                            : nil,
@@ -662,7 +670,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func cardControl(_ name: String, running: Bool) -> some View {
-        let idle = !model.busy && !model.downloading && !model.compiling
+        let idle = !model.busy && !model.fetch.running && !model.compiling
         if name == model.selectedModel {
             Image(systemName: model.compiling ? "hourglass" : "checkmark")
                 .foregroundStyle(Color.accentColor)
@@ -674,10 +682,12 @@ struct SettingsView: View {
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
+            .modifier(Tappable(name: "Cancel " + name,
+                               act: { model.downloads.cancel(name) }))
             .foregroundStyle(.secondary)
             .help("Cancel the download")
             .accessibilityLabel("Cancel the download")
-        } else if model.isDownloaded(name) {
+        } else if model.shelf.holds(name) {
             Button { deleteName = name } label: {
                 Image(systemName: "trash").frame(width: 22, height: 22)
             }
@@ -691,6 +701,8 @@ struct SettingsView: View {
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
+            .modifier(Tappable(name: "Download " + name,
+                               act: { model.download(name) }))
             .foregroundStyle(Color.accentColor)
             .help("Download")
             .accessibilityLabel("Download")
@@ -757,16 +769,15 @@ struct SettingsView: View {
                 Text("a").font(.system(size: 11))
                 VStack(spacing: 3) {
                     Slider(value: zoomNotch,
-                           in: -Double(ChatModel.zoomLimit)
-                               ... Double(ChatModel.zoomLimit),
+                           in: -Double(Zoom.limit) ... Double(Zoom.limit),
                            step: 1)
                     detents
                 }
                 .frame(maxWidth: 260)
                 Text("A").font(.system(size: 21))
                 Spacer()
-                Button("Reset Zoom") { draftZoom = 0 }
-                    .disabled(notch == 0)
+                Button("Reset Zoom") { draftZoom = Zoom() }
+                    .disabled(zoom == Zoom())
             }
             draftSample
         }
@@ -776,17 +787,14 @@ struct SettingsView: View {
     }
 
     private var zoomNotch: Binding<Double> {
-        Binding(get: { Double(notch) },
-                set: { value in
-                    draftZoom = ChatModel.clampZoom(Int(value))
-                })
+        Binding(get: { Double(zoom.notch) },
+                set: { value in draftZoom = Zoom(Int(value)) })
     }
 
     private var detents: some View {
         HStack(spacing: 0) {
-            ForEach(-ChatModel.zoomLimit ... ChatModel.zoomLimit,
-                    id: \.self) { notch in
-                if notch > -ChatModel.zoomLimit { Spacer(minLength: 0) }
+            ForEach(-Zoom.limit ... Zoom.limit, id: \.self) { notch in
+                if notch > -Zoom.limit { Spacer(minLength: 0) }
                 Capsule()
                     .fill(notch == 0 ? Color.accentColor : Color.secondary)
                     .frame(width: notch == 0 ? 2 : 1,
@@ -799,7 +807,7 @@ struct SettingsView: View {
 
     private var draftSample: some View {
         Text("Text and controls size.")
-            .font(appTextFont(.callout, draftScale))
+            .font(appTextFont(.callout, zoom.scale))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -810,7 +818,7 @@ struct SettingsView: View {
             if model.modelSupportsThinking {
                 card { thinkingRows }
             }
-            if model.memoriesSupported {
+            if Memories.supported {
                 card { totalRecallRow }
             }
             card {
@@ -834,10 +842,11 @@ struct SettingsView: View {
     }
 
     private var totalRecallRow: some View {
-        switchRow("Total Recall",
-                  "Takes notes of our conversations and keeps them on this "
-                  + "device.",
-                  $model.totalRecall)
+        @Bindable var memories = model.memories
+        return switchRow("Total Recall",
+                         "Takes notes of our conversations and keeps them on "
+                         + "this device.",
+                         $memories.enabled)
     }
 
     private var thinkingRows: some View {
@@ -874,7 +883,8 @@ struct SettingsView: View {
     }
 
     private var privacyPane: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        @Bindable var memories = model.memories
+        return VStack(alignment: .leading, spacing: 18) {
             title("Privacy")
             note("Answers are made on this device. These are the only "
                 + "places anything leaves it, each only while its switch "
@@ -888,14 +898,26 @@ struct SettingsView: View {
             }
             .id(searchRevision)
             note("With both off there is no web search.")
-            if model.memoriesSupported {
+            if !Sites.allowed.isEmpty {
+                card {
+                    rowLayout("Allowed Sites", Text(verbatim:
+                        Sites.allowed.joined(separator: ", "))) {
+                        Button("Reset") {
+                            Sites.reset()
+                            searchRevision += 1
+                        }
+                    }
+                }
+                .id(searchRevision)
+            }
+            if Memories.supported {
                 heading("Memories")
                 card {
                     switchRow("Backup Memories",
                               "Include memories in iCloud and local backups. "
                               + "Encrypted backups are a device setting, not "
                               + "this app's.",
-                              $model.backupMemories)
+                              $memories.backup)
                 }
             }
             heading("Also reached")
@@ -981,6 +1003,12 @@ struct SettingsView: View {
                           "Speed and memory under the message box, and the "
                           + "chat details. The log starts at the next "
                           + "launch.", $model.statusLine)
+                if model.experimental {
+                    hairline
+                    switchRow("Experimental features",
+                              "Offers models that are still on trial.",
+                              $model.experimental)
+                }
                 if unlocked || model.resumable {
                     hairline
                     resumableRow
@@ -990,7 +1018,7 @@ struct SettingsView: View {
                     englishRow
                 }
             }
-            if model.memoriesSupported, !model.memoryList.isEmpty {
+            if Memories.supported, !model.memories.list.isEmpty {
                 card {
                     wideRow(nil,
                             "Delete every memory. The conversations stay.") {
@@ -1003,7 +1031,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            if !ConversationStore.shared.list.isEmpty || unlocked {
+            if !ConversationStore.shared.list.isEmpty || resettable {
                 card {
                     if !ConversationStore.shared.list.isEmpty {
                         wideRow(nil,
@@ -1018,12 +1046,11 @@ struct SettingsView: View {
                             .disabled(model.busy)
                         }
                     }
-                    if unlocked {
+                    if resettable {
                         if !ConversationStore.shared.list.isEmpty { hairline }
                         wideRow(nil,
-                                "Delete every downloaded model, every "
-                                + "conversation and all settings, then "
-                                + "quit.") {
+                                "Erase everything this app keeps on this "
+                                + "device, then quit.") {
                             Button(role: .destructive) {
                                 confirmReset = true
                             } label: {
@@ -1115,7 +1142,7 @@ struct SettingsView: View {
 
     private var storageKey: StorageKey {
         StorageKey(store: ConversationStore.shared.revision,
-                   disk: model.diskRevision)
+                   disk: model.shelf.revision)
     }
 
     private var storagePane: some View {
@@ -1126,7 +1153,7 @@ struct SettingsView: View {
                 + "that lets one continue, its attachments, and the trash. "
                 + "A delete here trashes the conversation and frees its "
                 + "state at once.")
-            let manyModels = model.downloadedModels > 1
+            let manyModels = model.shelf.count > 1
             let kept = model.storage.total > 0
             if manyModels || kept || model.storage.trash > 0 {
                 card {

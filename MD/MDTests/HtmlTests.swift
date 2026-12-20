@@ -127,6 +127,20 @@ final class HtmlTests: XCTestCase {
                        "one  \ntwo with small and under.\n")
     }
 
+    func testThePlainExportKeepsALinkTargetAndBlankCodeLines() {
+        func plain(_ md: String) -> String {
+            Markdown.plainText(Markdown.parse(md))
+        }
+        XCTAssertEqual(plain("See [the docs](https://x.org/d) and "
+                             + "<https://y.org>."),
+                       "See the docs (https://x.org/d) and https://y.org.\n")
+        XCTAssertEqual(plain("**[bold *link*](https://x.org)** end"),
+                       "bold link (https://x.org) end\n")
+        XCTAssertEqual(plain("- a\n\n  ```\n  l1\n\n  l2\n  ```"),
+                       "\u{2022} a\n  l1\n  \n  l2\n")
+        XCTAssertEqual(plain("- a\n\n  b\n- c"), "\u{2022} a\n  b\n\u{2022} c\n")
+    }
+
     func testInlineTagsCloseInTheReverseOrderOfTheirOpening() {
         let doc = Markdown.parse("***both*** and **[link](https://e.com/)** "
                                  + "and H<sub>2</sub>O")

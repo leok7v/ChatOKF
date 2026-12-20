@@ -2,10 +2,10 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-public struct Gemma4Patchify {
-    public let patchSize: Int
-    public let poolKernel: Int
-    public let maxSoftTokens: Int
+package struct Gemma4Patchify {
+    package let patchSize: Int
+    package let poolKernel: Int
+    package let maxSoftTokens: Int
     private let rescale: Float
     private let normalize: Bool
     private let mean: [Float]
@@ -13,16 +13,15 @@ public struct Gemma4Patchify {
 
     // A still image and a video FRAME get different budgets from the file (280
     // vs 70).
-    public var maxPatches: Int { patchBudget(maxSoftTokens) }
-    public var patchDim: Int { patchSize * patchSize * 3 }
-    public var mergedSide: Int { poolKernel * patchSize }
-    public var mergedDim: Int { mergedSide * mergedSide * 3 }
+    package var maxPatches: Int { patchBudget(maxSoftTokens) }
+    package var patchDim: Int { patchSize * patchSize * 3 }
+    package var mergedSide: Int { poolKernel * patchSize }
 
-    public func patchBudget(_ softTokens: Int) -> Int {
+    package func patchBudget(_ softTokens: Int) -> Int {
         softTokens * poolKernel * poolKernel
     }
 
-    public init(_ model: Gemma4Model) throws {
+    package init(_ model: Gemma4Model) throws {
         let g = model.gguf
         func i(_ k: String) throws -> Int {
             try requireInt(g, "gemma4.vision." + k,
@@ -67,7 +66,7 @@ public struct Gemma4Patchify {
         return (w, h)
     }
 
-    public func patches(_ data: Data)
+    package func patches(_ data: Data)
         -> (pixels: [Float], pos: [(Int, Int)])? {
         var out: (pixels: [Float], pos: [(Int, Int)])? = nil
         if let img = VisionPreprocess.decodeCapped(data) {
@@ -76,7 +75,7 @@ public struct Gemma4Patchify {
         return out
     }
 
-    public func merged(_ data: Data, softTokens: Int)
+    package func merged(_ data: Data, softTokens: Int)
         -> (pixels: [Float], pos: [(Int, Int)])? {
         var out: (pixels: [Float], pos: [(Int, Int)])? = nil
         if let img = VisionPreprocess.decodeCapped(data) {
@@ -87,7 +86,7 @@ public struct Gemma4Patchify {
 
     // A decoded frame at an explicit budget. Video frames all share one size,
     // so every frame yields the same count and none of them pads.
-    public func patches(_ img: CGImage, budget: Int)
+    package func patches(_ img: CGImage, budget: Int)
         -> (pixels: [Float], pos: [(Int, Int)])? {
         var out: (pixels: [Float], pos: [(Int, Int)])? = nil
         if let size = try? target(width: img.width, height: img.height,
@@ -100,7 +99,7 @@ public struct Gemma4Patchify {
 
     // Cutting the block whole is what upstream's merge computes: its permute
     // reassembles each k*k group into one contiguous block in [y][x][c] order.
-    public func merged(_ img: CGImage, softTokens: Int)
+    package func merged(_ img: CGImage, softTokens: Int)
         -> (pixels: [Float], pos: [(Int, Int)])? {
         var out: (pixels: [Float], pos: [(Int, Int)])? = nil
         if let size = try? target(width: img.width, height: img.height,

@@ -28,16 +28,6 @@ func platformBoldItalicFont(of f: PlatformFont, bold: Bool,
     return NSFont(descriptor: d, size: f.pointSize) ?? f
 }
 
-func platformMergeFontTraits(of source: PlatformFont,
-                             into base: PlatformFont,
-                             additionalBold: Bool) -> PlatformFont {
-    var traits = source.fontDescriptor.symbolicTraits
-    traits.formUnion(base.fontDescriptor.symbolicTraits)
-    if additionalBold { traits.insert(.bold) }
-    let d = base.fontDescriptor.withSymbolicTraits(traits)
-    return NSFont(descriptor: d, size: base.pointSize) ?? base
-}
-
 let platformDefaultTextColor: PlatformColor = NSColor.textColor
 let platformSecondaryColor: PlatformColor = NSColor.secondaryLabelColor
 let platformClearColor: PlatformColor = NSColor.clear

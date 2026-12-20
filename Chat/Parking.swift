@@ -52,9 +52,11 @@ extension Session {
             "live." + Session.parkStamp(name), isDirectory: true)
     }
 
+    nonisolated static let noRevision = "local"
+
     static func revision8(_ name: String) -> String {
         let set = ModelCatalog.localSet(name, in: Bundle.modelStore())
-        return String((set?.lastPathComponent ?? "local").prefix(8))
+        return String((set?.lastPathComponent ?? noRevision).prefix(8))
     }
 
     static func parkStamp(_ name: String) -> String {
@@ -75,6 +77,20 @@ extension Session {
                 .isDirectory == true
             && UUID(uuidString: String(
                 url.lastPathComponent.split(separator: ".").first ?? "")) != nil
+        }
+    }
+
+    nonisolated static func states(of name: String) -> [URL] {
+        let all = (try? FileManager.default.contentsOfDirectory(
+            at: Session.parked, includingPropertiesForKeys: nil)) ?? []
+        let stem = "." + name + "."
+        return all.filter { url in
+            let last = url.lastPathComponent
+            let rest = last.firstIndex(of: ".").map { dot in
+                String(last[dot...])
+            } ?? ""
+            return rest.hasPrefix(stem)
+                && !rest.dropFirst(stem.count).contains(".")
         }
     }
 
@@ -131,6 +147,8 @@ extension Session {
             Diag.shared.report(.load, "[park] dropped \(dropped) state(s) "
                                + "of conversations that are gone")
         }
+        let binned = ConversationStore.shared.trashed.map { c in c.id }
+        sweepRunners(keeping: ids.union(binned))
     }
 
     nonisolated static let replayCeiling = 10.0
@@ -195,6 +213,7 @@ extension Session {
                 Diag.shared.report("[park] FAILED \(label): \(error)")
             }
         }
+        await tell(id, .parked)
     }
 
     public func parkCurrent(_ id: UUID, opening: UUID? = nil) async {
@@ -203,10 +222,11 @@ extension Session {
 
     @discardableResult
     func parked(_ id: UUID, opening: UUID? = nil) -> Task<Void, Never> {
-        cutMeta()
+        leaveMeta()
         return inLane {
             if let session = self.session {
                 await session.quiesce()
+                await self.payOwed(session)
                 await self.park(session, as: id, model: self.modelName,
                                 opening: opening)
                 self.refreshStorage()
@@ -214,34 +234,51 @@ extension Session {
         }
     }
 
-    public func resumeParked(_ id: UUID, _ config: SessionConfig,
+    public enum Resumed: Sendable { case live, torn, unavailable }
+
+    nonisolated static func answered(_ messages: [Message]) -> Int {
+        messages.indices.filter { i in
+            messages[i].fromUser && i + 1 < messages.count
+                && !messages[i + 1].fromUser
+                && !messages[i + 1].replied.isEmpty
+        }.count
+    }
+
+    public func resumeParked(_ id: UUID, _ messages: [Message],
+                             _ config: SessionConfig,
                              onEvent: @escaping @MainActor (TraceEvent) -> Void
-    ) async -> Bool {
-        cutMeta()
+    ) async -> Resumed {
+        leaveMeta()
+        let answers = Session.answered(messages)
         return await inLane {
-            await self.resumed(id, config, onEvent: onEvent)
+            await self.resumed(id, answers, config, onEvent: onEvent)
         }.value
     }
 
-    private func resumed(_ id: UUID, _ config: SessionConfig,
+    private func resumed(_ id: UUID, _ answers: Int, _ config: SessionConfig,
                          onEvent: @escaping @MainActor (TraceEvent) -> Void
-    ) async -> Bool {
-        var out = false
+    ) async -> Resumed {
+        var out = Resumed.unavailable
         let url = Session.parkURL(id, modelName)
         if ggufBackend != nil,
            FileManager.default.fileExists(atPath: url.path) {
             await session?.quiesce()
             await session?.endPriming()
+            await payOwed(session)
             Footprint.report(.load, "resume outgoing released")
             forgetRecalled()
             await memories.awaitOpen()
-            makeSession(config, onEvent: onEvent)
+            makeSession(config, as: id, onEvent: onEvent)
             if let session {
                 let t0 = Date()
-                out = (try? await session.resume(
-                    from: url, stamp: Session.parkStamp(modelName))) == true
+                let live = (try? await session.resume(
+                    from: url, stamp: Session.parkStamp(modelName),
+                    answers: answers)) == true
+                out = live ? .live : .torn
                 let label = String(id.uuidString.prefix(8))
-                if out {
+                begun = live
+                if live {
+                    await tellBegun(.resumed)
                     Diag.shared.report(.load, String(
                         format: "[park] resumed %@ at %d tokens in %.2fs",
                         label, await session.committedCount,

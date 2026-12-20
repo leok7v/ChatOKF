@@ -215,6 +215,20 @@ struct HadamardTests {
         }
     }
 
+    @Test func aBlockWithNoKernelIsRefusedByAMetalLoad() throws {
+        var h = Header()
+        h.block = 2048
+        h.widths = [2048]
+        h.tensorWidth = 2048
+        let wide = try GGUF(path: try write(h))
+        let fold = try #require(try HadamardFold.read(wide, nV: 4, nK: 2))
+        #expect(fold.block == 2048, "the reader takes each power of two")
+        #expect(throws: HadamardErr.self) { try MetalEnc.folds(fold) }
+        let plain = try GGUF(path: try write(Header()))
+        try MetalEnc.folds(try HadamardFold.read(plain, nV: 4, nK: 2))
+        try MetalEnc.folds(nil)
+    }
+
     @Test(needsBonsai2Smoke) func theBonsai22BNamesTheCapitalOfFrance()
         async throws {
         let path = try #require(bonsai2SmokePath)

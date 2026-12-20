@@ -1,31 +1,30 @@
 import Foundation
 
-public struct InklingChat {
-    public let engine: InklingMetal
-    public let tokenizer: Tokenizer
-    public let chatTemplate: String
-    public let samplingPresets: SamplingPresets
-    public let drafting: Bool
-    public let headed: Bool
+package struct InklingChat: Fronted {
+    package let engine: InklingMetal
+    package let tokenizer: Tokenizer
+    package let chatTemplate: String
+    package let samplingPresets: SamplingPresets
+    package let headed: Bool
 
-    public static let margin = 64
-    public static let drafts = 30
-    public static let headDrafts = 3
-    public static let headFloor: Float = 0.7
-    public static let halfBelow = 32 << 30
+    package static let margin = 64
+    package static let drafts = 30
+    package static let headDrafts = 3
+    package static let headFloor: Float = 0.7
+    package static let halfBelow = 32 << 30
 
-    public static func half(ram: Int) -> Bool { ram <= InklingChat.halfBelow }
+    package static func half(ram: Int) -> Bool { ram <= InklingChat.halfBelow }
 
-    public static var half: Bool { half(ram: Machine.memory) }
+    package static var half: Bool { half(ram: Machine.memory) }
 
-    public static func room(_ path: String) throws -> Int {
+    package static func room(_ path: String) throws -> Int {
         let key = InklingModel.architecture + ".context_length"
         return try HeaderKey.need(GGUF(path: path), key) + InklingChat.margin
     }
 
-    public var vocabCount: Int { tokenizer.vocabCount }
+    package var vocabCount: Int { tokenizer.vocabCount }
 
-    public var shape: ModelShape {
+    package var shape: ModelShape {
         let base = ModelShape(gguf: engine.model.gguf)
         return ModelShape(
             towers: base.towers,
@@ -34,11 +33,7 @@ public struct InklingChat {
             textWeights: base.textWeights)
     }
 
-    public func weightWarm(drafting: Bool) -> WeightWarm {
-        WeightWarm(engine.model.gguf, drafting: drafting)
-    }
-
-    public init(ggufPath: String, capacity: Int? = nil) throws {
+    package init(ggufPath: String, capacity: Int? = nil) throws {
         engine = try InklingMetal(
             path: ggufPath,
             capacity: try capacity ?? InklingChat.room(ggufPath),
@@ -50,7 +45,8 @@ public struct InklingChat {
             throw GGUFErr.parse("\(ggufPath) has no chat template")
         }
         chatTemplate = template!
-        samplingPresets = SamplingPresets.require(gguf: g, path: ggufPath)
+        samplingPresets = try SamplingPresets.require(gguf: g,
+                                                      path: ggufPath)
         let looks = Flags.on("lookup") && engine.ctx.inklingLookup
         if looks {
             engine.loadLookup(NgramLookup(longest: InklingChat.drafts),
@@ -62,7 +58,6 @@ public struct InklingChat {
         headed = try head.map { file in
             try InklingChat.armed(made, head: file, own: file == ggufPath)
         } ?? false
-        drafting = looks || headed
     }
 
     static func armed(_ engine: InklingMetal, head file: String,
@@ -81,11 +76,11 @@ public struct InklingChat {
         return out
     }
 
-    public static func head(of path: String) -> String? {
+    package static func head(of path: String) -> String? {
         InklingDraft.holdsHead(path: path) ? path : head(beside: path)
     }
 
-    public static func head(beside path: String) -> String? {
+    package static func head(beside path: String) -> String? {
         let dir = (path as NSString).deletingLastPathComponent
         let names = (try? FileManager.default.contentsOfDirectory(
             atPath: dir)) ?? []
@@ -99,19 +94,32 @@ public struct InklingChat {
         return found.first
     }
 
-    public func backend() -> Lane {
+    package func backend() -> Lane {
         Lane(engine: engine, tokenizer: tokenizer)
     }
 
-    public func media() throws -> InklingMedia? {
+    var file: GGUF { engine.model.gguf }
+
+    var shared: Front {
+        Front(tokens: tokenizer, template: chatTemplate,
+              presets: samplingPresets, vocab: vocabCount, shape: shape)
+    }
+
+    var headCount: Int { headed ? InklingChat.headDrafts : 0 }
+
+    func senses() throws -> (any Senses)? { try media() }
+
+    package func media() throws -> InklingMedia? {
         let g = engine.model.gguf
         let pads = tokenizer.encode(InklingMedia.pad, addSpecial: true)
         var out: InklingMedia? = nil
         if g.string("clip.vision.projector_type") == InklingMedia.projector,
            engine.ctx.matrixUnits, pads.count == 1 {
             let last = try g.tensor("mm.2.weight")
-            precondition(last.dims[1] == engine.cfg.nEmbd,
-                         "the projector does not end at the text width")
+            if last.dims[1] != engine.cfg.nEmbd {
+                throw GGUFErr.parse("the projector \(last.name) of \(g.file) "
+                    + "does not end at the text width")
+            }
             out = InklingMedia(engine: engine, pad: pads[0])
         }
         return out

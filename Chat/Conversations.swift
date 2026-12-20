@@ -20,18 +20,24 @@ extension Session {
                               extracted: Date? = nil,
                               followup: String? = nil)
         -> UUID? {
-        let chars = messages.reduce(0) { sum, m in sum + m.text.count }
-        let worth = !readOnly && messages.count >= 2 && chars > 200
         var result = currentConversationId
-        if worth {
-            let id = currentConversationId ?? UUID()
-            ConversationStore.shared.commit(
-                id: id, title: generatedTitle, fallbackTitle: fallbackTitle,
-                messages: messages, trace: traceEvents, extracted: extracted,
-                followup: followup)
+        if !readOnly, messages.count >= 2 {
+            let id = currentConversationId ?? conversation
+            if Session.worthAFile(messages) {
+                ConversationStore.shared.commit(
+                    id: id, title: generatedTitle,
+                    fallbackTitle: fallbackTitle, messages: messages,
+                    trace: traceEvents, extracted: extracted,
+                    followup: followup)
+            }
             result = id
         }
         return result
+    }
+
+    public static func worthAFile(_ messages: [Message]) -> Bool {
+        let chars = messages.reduce(0) { sum, m in sum + m.text.count }
+        return messages.count >= 2 && chars > 200
     }
 
     public struct Opened: Sendable {
@@ -50,6 +56,31 @@ extension Session {
         return result
     }
 
+    public func trashed(_ id: UUID) async {
+        dropParked(id)
+        await memories.trash(ConversationNote.id(id))
+        inLane { await self.tell(id, .trashed) }
+    }
+
+    public func restored(_ id: UUID) async {
+        await memories.restore(ConversationNote.id(id))
+        inLane { await self.tell(id, .restored) }
+        refreshStorage()
+    }
+
+    public func deleted(_ id: UUID) async {
+        dropParked(id)
+        await memories.deleteForever(ConversationNote.id(id))
+        inLane { await self.tell(id, .deleted) }
+    }
+
+    public func forgetMemories(begun: Bool, current: UUID?) {
+        let store = ConversationStore.shared
+        let saved = (store.list + store.trashed).map { convo in convo.id }
+        let live = begun ? [current ?? conversation] : []
+        memories.forgetAll(chats: live + saved)
+    }
+
     public func sweepAttachments(liveMessages: [Message],
                                  liveDocURLs: [URL]) async {
         var cited = Set<String>()
@@ -57,21 +88,12 @@ extension Session {
         let store = ConversationStore.shared
         for convo in store.list + store.trashed {
             for m in convo.messages {
-                for doc in m.docs ?? [] {
-                    if let name = ConversationFiles.keptDocName(
-                        ConversationFiles.restoredURL(doc.path)) {
-                        cited.insert(name)
-                    }
-                }
+                cited.formUnion(ConversationFiles.keptNames(m))
                 if let name = m.soft { soft.insert(name) }
             }
         }
         for m in liveMessages {
-            for doc in m.docs {
-                if let name = ConversationFiles.keptDocName(doc.url) {
-                    cited.insert(name)
-                }
-            }
+            cited.formUnion(ConversationFiles.keptNames(m))
             if let name = m.soft?.lastPathComponent { soft.insert(name) }
         }
         for url in liveDocURLs {

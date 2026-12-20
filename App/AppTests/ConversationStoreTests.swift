@@ -23,6 +23,7 @@ import LLM
 
     private func exchange(_ image: CGImage?) -> [Message] {
         var asked = Message(fromUser: true, text: "look at this red square")
+        asked.web = false
         if let image { asked.images = [image] }
         var answer = Message(fromUser: false, text: "A small red **square**.")
         answer.reasoning = "It is red."
@@ -53,6 +54,8 @@ import LLM
         let opened = try XCTUnwrap(restored)
         XCTAssertEqual(opened.followup, "How big is it?")
         XCTAssertEqual(opened.messages.count, 2)
+        XCTAssertEqual(opened.messages[0].web, false)
+        XCTAssertNil(opened.messages[1].web)
         XCTAssertEqual(opened.messages[0].images.count, 1)
         XCTAssertEqual(opened.messages[0].images[0].width, 8)
         XCTAssertFalse(opened.messages[1].answerDoc.items.isEmpty)
@@ -116,14 +119,55 @@ import LLM
         try? FileManager.default.removeItem(at: root)
     }
 
-    func testAnOlderOpenIsSupersededByANewerOne() async throws {
-        let root = temporaryRoot()
+    private func oneChat(_ root: URL) async -> (ConversationStore, UUID) {
         let store = ConversationStore(root: root)
         await store.loaded()
         let id = UUID()
         store.commit(id: id, title: "A", fallbackTitle: "",
                      messages: exchange(nil), trace: [], extracted: nil)
         await store.settled()
+        return (store, id)
+    }
+
+    func testASecondCommitInARowSeesTheFirst() async throws {
+        let root = temporaryRoot()
+        let store = ConversationStore(root: root)
+        await store.loaded()
+        let id = UUID()
+        let noted = Date(timeIntervalSince1970: 1000)
+        for extracted in [noted, nil] {
+            store.commit(id: id, title: "A", fallbackTitle: "",
+                         messages: exchange(nil), trace: [],
+                         extracted: extracted)
+        }
+        await store.settled()
+        XCTAssertEqual(store.list.first?.extracted, noted,
+                       "the second commit read the list before the first")
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func testAChatInBothFoldersIsSettledAndSavesAgain() async throws {
+        let root = temporaryRoot()
+        let (_, id) = await oneChat(root)
+        let name = id.uuidString + ".json"
+        try FileManager.default.copyItem(
+            at: root.appendingPathComponent(name),
+            to: root.appendingPathComponent("trash/" + name))
+        let again = ConversationStore(root: root)
+        await again.loaded()
+        XCTAssertEqual(again.list.count + again.trashed.count, 1,
+                       "both lists name one chat")
+        again.commit(id: id, title: "B", fallbackTitle: "",
+                     messages: exchange(nil), trace: [], extracted: nil)
+        await again.settled()
+        XCTAssertEqual(again.list.first?.title, "B",
+                       "the chat on screen stopped saving")
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func testAnOlderOpenIsSupersededByANewerOne() async throws {
+        let root = temporaryRoot()
+        let (store, id) = await oneChat(root)
         let older = store.files.opens.take()
         let newer = store.files.opens.take()
         let skipped = await store.files.open(id, ticket: older)

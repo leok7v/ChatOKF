@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public final class InklingMedia: Senses, @unchecked Sendable {
+package final class InklingMedia: Senses, @unchecked Sendable {
     static let pad = "<|unused_200054|>"
     static let projector = "inkling2v"
 
@@ -14,12 +14,12 @@ public final class InklingMedia: Senses, @unchecked Sendable {
         self.pad = pad
     }
 
-    public var modalities: Modalities {
+    package var modalities: Modalities {
         Modalities(images: true, audio: false, video: false)
     }
 
-    public var audioSampleRate: Double { 0 }
-    public var maxAudioSeconds: Double { 0 }
+    package var audioSampleRate: Double { 0 }
+    package var maxAudioSeconds: Double { 0 }
 
     func tower() throws -> InklingMetalViT {
         if vit == nil {
@@ -28,7 +28,7 @@ public final class InklingMedia: Senses, @unchecked Sendable {
         return vit!
     }
 
-    public func image(_ data: Data, budget: Int) throws -> Attached {
+    package func image(_ data: Data, budget: Int) throws -> Attached {
         let t = try tower()
         let c = t.cfg
         let most = min(max(1, budget), InklingImage.defaultTokens)
@@ -44,15 +44,15 @@ public final class InklingMedia: Senses, @unchecked Sendable {
             features: rows)])
     }
 
-    public func audio(_ pcm: [Float]) throws -> [SoftSpan] {
+    package func audio(_ pcm: [Float]) throws -> [SoftSpan] {
         throw MediaError("This model cannot hear.")
     }
 
-    public func audio(url: URL) async throws -> [SoftSpan] {
+    package func audio(url: URL) async throws -> [SoftSpan] {
         throw MediaError("This model cannot hear.")
     }
 
-    public func video(url: URL, budget: Int,
+    package func video(url: URL, budget: Int,
                       onFrame: ((CGImage, Double) -> Void)?)
         async throws -> Attached {
         throw MediaError("This model cannot watch a video.")

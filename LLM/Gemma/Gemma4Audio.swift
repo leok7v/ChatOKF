@@ -4,14 +4,14 @@ import Foundation
 // `relative_k_proj(pos_emb)` is computed ONCE at load, since the encoding is
 // sinusoidal and constant; the reference's 1e10 clamps are no-ops in f32.
 
-public struct Gemma4AudioConfig {
-    public let embd: Int
-    public let layers: Int
-    public let chunk: Int
-    public let contextLeft: Int
-    public let contextRight: Int
-    public let logitCap: Float
-    public let residualWeight: Float
+package struct Gemma4AudioConfig {
+    package let embd: Int
+    package let layers: Int
+    package let chunk: Int
+    package let contextLeft: Int
+    package let contextRight: Int
+    package let logitCap: Float
+    package let residualWeight: Float
     let heads: Int
     let headDim: Int
     let ff: Int
@@ -42,14 +42,14 @@ public struct Gemma4AudioConfig {
     }
 }
 
-public struct Gemma4AudioWire: Sendable {
-    public let boa: Int32
-    public let eoa: Int32
-    public let token: Int32
-    public let msPerToken: Int
-    public let maxSoftTokens: Int
+package struct Gemma4AudioWire: Sendable {
+    package let boa: Int32
+    package let eoa: Int32
+    package let token: Int32
+    package let msPerToken: Int
+    package let maxSoftTokens: Int
 
-    public var maxSeconds: Double {
+    package var maxSeconds: Double {
         Double(maxSoftTokens * msPerToken) / 1000
     }
 
@@ -68,8 +68,8 @@ public struct Gemma4AudioWire: Sendable {
     }
 }
 
-public final class Gemma4Audio {
-    public let cfg: Gemma4AudioConfig
+package final class Gemma4Audio {
+    package let cfg: Gemma4AudioConfig
     let gguf: GGUF
     let relKey: [Float]
     private let srq: [String: SRQ]
@@ -95,7 +95,7 @@ public final class Gemma4Audio {
         } + ends
     }
 
-    public init(_ model: Gemma4Model) throws {
+    package init(_ model: Gemma4Model) throws {
         gguf = model.gguf
         cfg = try Gemma4AudioConfig(model.gguf)
         _ = try model.gguf.all(Gemma4Audio.names(cfg.layers))
@@ -138,7 +138,7 @@ public final class Gemma4Audio {
         return out
     }
 
-    public func forward(mel: [Float], frames: Int, bins: Int,
+    package func forward(mel: [Float], frames: Int, bins: Int,
                         tap: ((String, [Float]) -> Void)? = nil)
         -> (tower: [Float], proj: [Float], count: Int) {
         var (x, n) = subsample(mel, frames, bins)
@@ -153,7 +153,7 @@ public final class Gemma4Audio {
 
     // Feeding the reference's own activation isolates a layer's arithmetic from
     // the error its input already carries.
-    public func runLayers(_ x: [Float], _ n: Int, from: Int,
+    package func runLayers(_ x: [Float], _ n: Int, from: Int,
                           through: Int) -> [Float] {
         var h = x
         for il in from...through { layer(il, &h, n) }
@@ -440,6 +440,4 @@ extension Gemma4Audio {
         let span = rows * cfg.embd
         return Array(relKey[(il * span)..<((il + 1) * span)])
     }
-
-    var ggufHandle: GGUF { gguf }
 }

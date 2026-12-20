@@ -160,6 +160,23 @@ struct MetalGraphTests {
         #expect(Verify.faults(forced, frame).isEmpty)
     }
 
+    @Test func anAttentionInsideAGroupIsAFault() throws {
+        let dev = try #require(MTLCreateSystemDefaultDevice())
+        let frame = MetalGraphTests.small(dev, slots: 3)
+        let shape = AttendShape(headDim: 16, heads: 1, kvHeads: 1, scale: 1,
+                                gated: 0, window: 0)
+        let whole = { (slot: Int) in Operand(slot: slot, len: .rows(64)) }
+        for (grouped, want) in [(false, 0), (true, 1)] {
+            var g = Graph()
+            if grouped { g.open() }
+            g.attend(pool: 0, shape, q: whole(0), gate: whole(1),
+                     out: whole(2))
+            g.shut()
+            #expect(Verify.faults(g, frame).count == want,
+                    "an attention in a group: \(grouped)")
+        }
+    }
+
     @Test func anOperandPastItsBufferIsAFault() throws {
         let dev = try #require(MTLCreateSystemDefaultDevice())
         let frame = MetalGraphTests.small(dev, slots: 2)
@@ -397,6 +414,47 @@ struct MetalGraphTests {
                 + (n ..< 2 * n).map { i in Float(i) })
     }
 
+    private static func numbers<S: GraphSlot>(_ kind: S.Type) -> [Int] {
+        kind.allCases.map { slot in slot.rawValue }
+    }
+
+    @Test func eachSlotOfAGraphHasANumberOfItsOwnAndNoNumberIsFree() {
+        let shared = MetalGraphTests.numbers(GemmaSlot.self)
+        let layers = (0 ..< 2).flatMap { k in
+            MetalGraphTests.numbers(Q4LayerSlot.self).map { slot in
+                Q4LayerSlot.first(k) + slot
+            }
+        }
+        let graphs = [
+            ("gemma", shared + MetalGraphTests.numbers(GemmaTrunkSlot.self)),
+            ("gemma-experts",
+             shared + MetalGraphTests.numbers(GemmaTrunkSlot.self)
+                 + MetalGraphTests.numbers(GemmaExpertSlot.self)),
+            ("gemma head",
+             shared + MetalGraphTests.numbers(GemmaDraftSlot.self)),
+            ("gemma vision",
+             shared + MetalGraphTests.numbers(GemmaVisionSlot.self)),
+            ("gemma audio",
+             shared + MetalGraphTests.numbers(GemmaAudioSlot.self)),
+            ("qwen4", MetalGraphTests.numbers(Q4Slot.self) + layers),
+        ]
+        for (name, slots) in graphs {
+            #expect(slots == Array(0 ..< slots.count), "the graph of \(name)")
+        }
+    }
+
+    @Test func aTableHoldsEachBufferAtTheNumberOfItsSlot() throws {
+        let ctx = try MetalKVPoolTests.context()
+        let made = (0 ..< 5).map { k in ctx.makeF32(k + 1) }
+        var table = SlotTable(Q4LayerSlot.end + 1)
+        table.put(Q4LayerSlot.self, at: 1, [
+            .next: made[4], .stage: made[1], .held: made[3],
+            .pooled: made[2],
+        ])
+        table.idle([GemmaSlot.x], made[0])
+        #expect(table.list.map { b in b.length } == made.map { b in b.length })
+    }
+
     static let gemma = TestWeights.find("gemma-4-E4B")
 
     @Test(.enabled(if: MetalGraphTests.gemma != nil), arguments: [true, false])
@@ -404,7 +462,7 @@ struct MetalGraphTests {
         let e = try Gemma4MetalEngine(
             Gemma4Model(path: MetalGraphTests.gemma!))
         for ffn in [true, false] {
-            var w = Wires(ctx: e.ctx, scratch: GemmaSlot.count)
+            var w = Wires(ctx: e.ctx, scratch: GemmaTrunkSlot.end)
             let spare = e.ctx.makeF32(1)
             let g = GemmaBuilder.build(
                 GemmaParts(model: e.model, pools: e.stores, srqs: [:],
@@ -413,7 +471,7 @@ struct MetalGraphTests {
                 GemmaRegime(one: one, blocked: false), &w)
             let found = MetalGraphTests.oldReads(
                 g, MetalGraphTests.bare(w, one ? 1 : 8),
-                slot: GemmaSlot.contrib)
+                slot: GemmaSlot.contrib.rawValue)
             #expect(found.reads >= 2 * e.cfg.nLayer)
             #expect(found.old == 0, "\(found.old) old rows, ffn \(ffn)")
         }

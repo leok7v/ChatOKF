@@ -34,33 +34,7 @@ enum GemmaActivation: String {
     }
 }
 
-enum GK {
-
-    // normed * weight with NO `1 + w`: gemma 1/2/3 used (1 + w) and llama.cpp's
-    // converter bakes the +1 in; gemma 4 does not, so neither may add it.
-    static func rmsnorm(_ x: [Float], _ w: [Float], _ eps: Float) -> [Float] {
-        let d = x.count
-        var ss: Float = 0
-        for v in x { ss += v * v }
-        let scale = 1 / (ss / Float(d) + eps).squareRoot()
-        var o = [Float](repeating: 0, count: d)
-        for i in 0..<d { o[i] = x[i] * scale * w[i] }
-        return o
-    }
-
-    static func rmsnormRows(_ x: inout [Float], d: Int, rows: Int,
-                            w: [Float], eps: Float) {
-        x.withUnsafeMutableBufferPointer { b in
-            let p = b.baseAddress!
-            for r in 0..<rows {
-                let off = r * d
-                var ss: Float = 0
-                for i in 0..<d { ss += p[off + i] * p[off + i] }
-                let s = 1 / (ss / Float(d) + eps).squareRoot()
-                for i in 0..<d { p[off + i] = p[off + i] * s * w[i] }
-            }
-        }
-    }
+extension GK {
 
     // with_scale=False: V goes through this on every non-shared layer.
     static func rmsnormRowsNoWeight(_ x: inout [Float], d: Int, rows: Int,

@@ -11,9 +11,18 @@ import LLM
         public let symbol: String
         public let args: String
         public let result: String?
+        public let status: ToolStatus?
+        public let artifacts: [StoredArtifact]?
+        public let call: RoundCall?
 
         public init(emitted: String, label: String, symbol: String,
-                    args: String, result: String?) {
+                    args: String, result: String?,
+                    status: ToolStatus? = nil,
+                    artifacts: [StoredArtifact]? = nil,
+                    call: RoundCall? = nil) {
+            self.call = call
+            self.status = status
+            self.artifacts = artifacts
             self.emitted = emitted
             self.label = label
             self.symbol = symbol
@@ -37,12 +46,17 @@ import LLM
         public let soft: String?
         public let prompt: String?
         public let cut: String?
+        public let sound: Bool?
+        public let web: Bool?
 
         public init(fromUser: Bool, text: String, reasoning: String,
                     rounds: [Round], images: [Data], loopStopped: Bool,
                     clips: [String]?, docs: [StoredDoc]?,
                     posters: [Data]?, soft: String? = nil,
-                    prompt: String? = nil, cut: String? = nil) {
+                    prompt: String? = nil, cut: String? = nil,
+                    sound: Bool? = nil, web: Bool? = nil) {
+            self.web = web
+            self.sound = sound
             self.fromUser = fromUser
             self.text = text
             self.reasoning = reasoning
@@ -56,6 +70,14 @@ import LLM
             self.prompt = prompt
             self.cut = cut
         }
+    }
+
+    public struct StoredArtifact: Codable, Sendable {
+        public let id: String
+        public let kind: String
+        public let title: String
+        public let data: Data?
+        public let path: String?
     }
 
     public struct StoredDoc: Codable, Sendable {
@@ -108,11 +130,16 @@ import LLM
         public var trashedAt: Date? = nil
         public var extracted: Date? = nil
         public var followup: String? = nil
+        public var fallback: Bool? = nil
+
+        public var generatedTitle: String? {
+            fallback == true ? nil : title
+        }
 
         public init(id: UUID, title: String, created: Date, updated: Date,
                     messages: [Msg], trace: [Trace]? = nil,
                     trashedAt: Date? = nil, extracted: Date? = nil,
-                    followup: String? = nil) {
+                    followup: String? = nil, fallback: Bool? = nil) {
             self.id = id
             self.title = title
             self.created = created
@@ -122,6 +149,7 @@ import LLM
             self.trashedAt = trashedAt
             self.extracted = extracted
             self.followup = followup
+            self.fallback = fallback
         }
     }
 
@@ -176,11 +204,14 @@ import LLM
                        extracted: Date?,
                        followup: String? = nil) -> Task<Void, Never> {
         let files = self.files
+        let before = lastCommit
         let task = Task { [weak self] in
+            await before?.value
             await self?.loaded()
             let prior = self?.list.first { convo in convo.id == id }
             let indexed = await files.commit(
                 id: id, title: title ?? prior?.title ?? fallbackTitle,
+                fallback: title == nil && prior?.generatedTitle == nil,
                 created: prior?.created,
                 extracted: extracted ?? prior?.extracted,
                 messages: messages, trace: trace, followup: followup)

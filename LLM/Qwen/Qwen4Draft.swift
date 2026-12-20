@@ -22,7 +22,7 @@ struct DraftLayer {
     }
 }
 
-public struct DraftShape {
+package struct DraftShape {
     let layers, embd, heads, kv, hd, block, kernel, group, rank, top,
         window: Int
     let base, eps: Float

@@ -9,11 +9,15 @@ private struct Q4Scratch {
     let picks, weights, ids, cells, count: MTLBuffer
     let emb, key, value, kn, qn, gated, normed: MTLBuffer
 
-    var table: [MTLBuffer] {
-        [x, r, xn, li, lo, gate, cur, out, qkv, z, beta, alpha, betaG, g,
-         convOut, o, qFull, q, aGate, k1, v1, attnOut, logits, moe, sg, su,
-         sy, ss, picks, weights, ids, cells, count, emb, key, value, kn, qn,
-         gated, normed]
+    var held: KeyValuePairs<Q4Slot, MTLBuffer> {
+        [.x: x, .r: r, .xn: xn, .li: li, .lo: lo, .gate: gate, .cur: cur,
+         .out: out, .qkv: qkv, .z: z, .beta: beta, .alpha: alpha,
+         .betaG: betaG, .g: g, .convOut: convOut, .o: o, .qFull: qFull,
+         .q: q, .aGate: aGate, .k1: k1, .v1: v1, .attnOut: attnOut,
+         .logits: logits, .moe: moe, .sg: sg, .su: su, .sy: sy, .ss: ss,
+         .picks: picks, .weights: weights, .ids: ids, .cells: cells,
+         .count: count, .emb: emb, .key: key, .value: value, .kn: kn,
+         .qn: qn, .gated: gated, .normed: normed]
     }
 
     init(_ ctx: MetalContext, _ c: QwenConfig, _ s: Qwen4Shape, N: Int) {
@@ -42,33 +46,30 @@ private struct Q4Scratch {
     }
 }
 
-public final class Qwen4MetalEngine {
+package final class Qwen4MetalEngine {
     let model: QwenModel
     let cfg: QwenConfig
     let shape: Qwen4Shape
     let w: Qwen4Weights
     let ctx: MetalContext
     private let map: UnsafeRawPointer
-    public private(set) var pos = 0
-    public var sampler: Sampler?
-    public var spool = Spool()
-    private let stopSignal = MetalStopSignal()
-    private var conv: [Int: MTLBuffer] = [:]
-    private var rec: [Int: MTLBuffer] = [:]
+    package private(set) var pos = 0
+    package var sampler: Sampler?
+    package var spool = Spool()
+    package let work: GPUWork
+    private var states: RecurrentRing
     private var kv: [Int: MetalKVPool] = [:]
     private let hist: MTLBuffer
     private let bLogits: MTLBuffer
     private let routeArgs, dEg, dEu, dEy: MTLBuffer
     private var prev: [Int32] = []
-    public var table = true
+    package var table = true
     private var scratch: Q4Scratch?
     private var scratchRows = 0
-    private var gpuFault = false
     private(set) var drafter: Qwen4MetalDraft?
     private var vLogits: MTLBuffer?
     private let savedHist: MTLBuffer
     private var cycle: Cycle?
-    private var recSlot = 0
     private var ring = StateRing.inPlace
     static let slots = MetalEnc.narrowMax + 1
 
@@ -80,7 +81,7 @@ public final class Qwen4MetalEngine {
         let slot0: Int
     }
 
-    public init(_ model: QwenModel) throws {
+    package init(_ model: QwenModel) throws {
         self.model = model
         cfg = model.cfg
         if let shape = model.cfg.q4, let w = model.q4 {
@@ -90,23 +91,25 @@ public final class Qwen4MetalEngine {
             throw EngineError.missingModel(
                 "the hyper-connection keys of a qwen4exp file")
         }
+        let c = cfg
+        if !c.recurring.isEmpty, let why = Emit.ringFault(state: c.dState) {
+            throw GGUFErr.parse(why)
+        }
+        try MetalEnc.folds(model.hadamard)
         map = model.gguf.map
         ctx = try MetalContext(model.gguf)
-        try ctx.prewarm(KernelFamily.qwen4 | KernelFamily.gdn)
-        let c = cfg
+        work = GPUWork(ctx)
+        try ctx.prewarm(KernelFamily.qwen4 | KernelFamily.gdn
+                        | KernelFamily.moe)
         let pages = MetalKVPool.pagesFor(model.gguf, P: 512)
-        for il in 0..<c.nLayer {
-            if c.isRecurrent(il) {
-                let k = Qwen4MetalEngine.slots
-                conv[il] = ctx.makeF32(k * c.convDim * (c.dConv - 1))
-                rec[il] = ctx.makeF32(k * c.nVHead * c.dState * c.dState)
-            } else {
-                let pool = MetalKVPool(device: ctx.device, P: 512,
-                                       kvDim: c.headDim * c.nHeadKV,
-                                       capacity: pages)
-                pool.starved = { [stopSignal] in stopSignal.raise() }
-                kv[il] = pool
-            }
+        states = RecurrentRing(ctx, c.recurrent, layers: c.recurring,
+                               slots: Qwen4MetalEngine.slots)
+        for il in 0..<c.nLayer where !c.isRecurrent(il) {
+            let pool = MetalKVPool(device: ctx.device, P: 512,
+                                   kvDim: c.headDim * c.nHeadKV,
+                                   capacity: pages)
+            pool.starved = { [stop = work.stop] in stop.raise() }
+            kv[il] = pool
         }
         let cols = shape.ple?.history ?? 1
         hist = ctx.makeF32(cols * shape.streams * c.nEmbd)
@@ -129,17 +132,12 @@ public final class Qwen4MetalEngine {
         reset()
     }
 
-    public func requestStop() { stopSignal.raise() }
-    public func shouldStop() -> Bool { stopSignal.raisedNow }
-
-    public func reset() {
+    package func reset() {
         pos = 0
-        recSlot = 0
+        states.clear()
         prev = []
-        stopSignal.clear()
-        for (_, b) in conv { memset(b.contents(), 0, b.length) }
-        for (_, b) in rec { memset(b.contents(), 0, b.length) }
-        for (_, p) in kv { p.truncate(to: 0) }
+        work.stop.clear()
+        PagedStore.cut(kv, to: 0)
         for il in carries.keys { carryAt[il] = 0 }
         memset(hist.contents(), 0, hist.length)
         spool.queue = []
@@ -148,10 +146,8 @@ public final class Qwen4MetalEngine {
         ropeShift = 0
         firsts = []
         uploaded = 0
+        slots.cut(to: 0)
     }
-
-    public var gpuSeconds: Double { ctx.clock.elapsed }
-    public func drainGPUSeconds() -> Double { ctx.clock.drain() }
 
     private func off(_ t: GGUFTensor) -> WeightRef {
         ctx.window(UInt64(t.base - map))
@@ -165,14 +161,9 @@ public final class Qwen4MetalEngine {
         return scratch!
     }
 
-    private var inflight: [MTLCommandBuffer] = []
-
     private func commit(_ cb: MTLCommandBuffer, _ tag: String) {
-        cb.commit()
-        let ok = GPUGate.shared.settled(inflight + [cb], tag, ctx,
-                                        touching: stores)
-        inflight = []
-        if !ok { gpuFault = true }
+        work.send(cb)
+        work.settle(tag, touching: stores)
     }
 
     static let flushEvery = 10
@@ -182,8 +173,7 @@ public final class Qwen4MetalEngine {
         let every = Qwen4MetalEngine.flushEvery
         if profiler == nil && il % every == every - 1 {
             p.e.endEncoding()
-            p.cb.commit()
-            inflight.append(p.cb)
+            work.send(p.cb)
             out = open()
         }
         return out
@@ -196,9 +186,9 @@ public final class Qwen4MetalEngine {
     }
 
     private var profiler: GPUProfile?
-    public private(set) var hostMs: [String: Double] = [:]
+    package private(set) var hostMs: [String: Double] = [:]
 
-    public func clearHost() { hostMs = [:] }
+    package func clearHost() { hostMs = [:] }
 
     private func timed<T>(_ tag: String, _ body: () -> T) -> T {
         let t0 = Date()
@@ -207,15 +197,12 @@ public final class Qwen4MetalEngine {
         return out
     }
 
-    public func profiled(_ ids: [Int32]) -> [ProfileRow] {
+    package func profiled(_ ids: [Int32]) -> [ProfileRow] {
         let prof = GPUProfile(ctx: ctx)
         profiler = prof
         chunk(ids)
         profiler = nil
-        return prof.rows.map { r in
-            ProfileRow(kernel: r.kernel, tensor: r.tensor, bytes: r.bytes,
-                       ms: r.ms)
-        }
+        return prof.rows
     }
 
     private func open() -> Pass {
@@ -249,7 +236,7 @@ public final class Qwen4MetalEngine {
     }
 
     private func settle(_ c: Cycle, _ m: Int) {
-        GPUGate.shared.pace()
+        work.pace()
         let p = plain(), wide = cfg.nEmbd * shape.streams
         let d = shape.indexDim, pool = shape.pool
         var s = Sheet.loose(ctx)
@@ -269,17 +256,17 @@ public final class Qwen4MetalEngine {
         s.run(p.f, area, owner: "the settle of Qwen4", serial: serial)
         p.e.endEncoding()
         commit(p.cb, "q4.settle")
-        for (_, pool) in kv { pool.truncate(to: c.p0 + m) }
+        PagedStore.cut(kv, to: c.p0 + m)
         drafter?.truncate(to: c.p0 + m)
         pos = c.p0 + m
         prev = Array((c.prev + c.fed.prefix(m))
             .suffix(max(1, shape.ple?.gram ?? 1)))
-        recSlot = (c.slot0 + m) % Qwen4MetalEngine.slots
+        states.live = states.after(m, from: c.slot0)
         cutFirsts(pos)
     }
 
-    public var visionMerge: Int?
-    public var softTokens: Bool { visionMerge != nil }
+    package var visionMerge: Int?
+    package var softTokens: Bool { visionMerge != nil }
     private var ropeShift = 0
     private var feed: SoftPlan?
     private var firsts: [Int32] = []
@@ -319,7 +306,7 @@ public final class Qwen4MetalEngine {
     private func softRows(_ N: Int, at: Int?) -> [ArraySlice<Float>?] {
         var out: [ArraySlice<Float>?] = []
         if let f = feed, let at {
-            out = (0..<N).map { k in f.feature(at + k, width: cfg.nEmbd) }
+            out = f.rows(from: at, count: N, width: cfg.nEmbd)
         }
         return out
     }
@@ -327,28 +314,18 @@ public final class Qwen4MetalEngine {
     private func embedSoft(_ ids: [Int32], _ rows: [ArraySlice<Float>?],
                            _ b: Q4Scratch) {
         let n = cfg.nEmbd
-        let xp = b.x.contents().assumingMemoryBound(to: Float.self)
-        for (k, row) in rows.enumerated() {
-            if let row {
-                row.withUnsafeBufferPointer { r in
-                    _ = memcpy(xp + k * n, r.baseAddress!, n * 4)
-                }
-            } else {
-                QB.dequant(model.tokEmbd, row: Int(ids[k]), count: n,
-                           into: xp + k * n)
-            }
+        SoftPlan.lay(rows, width: n,
+                     into: b.x.contents().assumingMemoryBound(to: Float.self)) {
+            k, out in
+            QB.dequant(model.tokEmbd, row: Int(ids[k]), count: n, into: out)
         }
     }
 
     private func pos3(_ triples: [(Int32, Int32, Int32)],
                       _ held: inout MTLBuffer?) -> MTLBuffer {
         let out = grown(held, triples.count * 3)
-        let dst = out.contents().assumingMemoryBound(to: Int32.self)
-        for (k, t) in triples.enumerated() {
-            dst[k * 3] = t.0
-            dst[k * 3 + 1] = t.1
-            dst[k * 3 + 2] = t.2
-        }
+        SoftPlan.put(triples,
+                     into: out.contents().assumingMemoryBound(to: Int32.self))
         held = out
         return out
     }
@@ -356,7 +333,7 @@ public final class Qwen4MetalEngine {
     private func chunk(_ ids: [Int32], all: Bool = false,
                        keep: Bool = false, at: Int? = nil) {
         let N = ids.count
-        GPUGate.shared.pace()
+        work.pace()
         let b = rows(N)
         let soft = softRows(N, at: at)
         let image = shape.ple?.image ?? 0
@@ -374,12 +351,8 @@ public final class Qwen4MetalEngine {
         }
         if !soft.isEmpty { embedSoft(ids, soft, b) }
         var p = open()
-        ring = StateRing(slot0: recSlot,
-                         slots: keep ? Qwen4MetalEngine.slots : 1)
-        if keep {
-            Runner.run(aside.g, 0 ..< aside.g.ops.count, p.f,
-                       aside.frame(area), serial: serial)
-        }
+        ring = keep ? states.all : StateRing(slot0: states.live, slots: 1)
+        if keep { memcpy(savedHist.contents(), hist.contents(), hist.length) }
         if all { vLogits = grown(vLogits, N * cfg.nVocab) }
         p = timed("layers") {
             layers(p, b, N: N, ple: pleRows, rope: rope, all: all)
@@ -401,23 +374,15 @@ public final class Qwen4MetalEngine {
             pos += N
             prev = Array((prev + heard)
                 .suffix(max(1, shape.ple?.gram ?? 1)))
-            if !keep { recSlot = 0 }
+            if !keep { states.live = 0 }
         }
     }
 
     var serial = false
     private lazy var area = ArgArea(ctx)
-    private lazy var aside: Sheet = {
-        var s = Sheet.loose(ctx)
-        let n = Val.k(hist.length / 4)
-        s.g.kernel(.q4Copy, [s.w.whole(hist), s.w.whole(savedHist)], [n],
-                   grid: n)
-        Verify.clean(s.g, s.frame(area), "the history of Qwen4")
-        return s
-    }()
-    private var graphs: [Int: Graph] = [:]
-    private lazy var wires = Wires(
-        ctx: ctx, scratch: Q4Slot.layers + Q4Slot.each * kv.count)
+    private(set) var graphs: [Int: Graph] = [:]
+    private(set) lazy var wires = Wires(
+        ctx: ctx, scratch: Q4LayerSlot.first(kv.count))
     private var run: (g: Graph, frame: GraphFrame)?
 
     private func indexerKeys(rows: Int)
@@ -464,6 +429,31 @@ public final class Qwen4MetalEngine {
         }
     }
 
+    private func scratchTable(_ b: Q4Scratch,
+                              rope: MTLBuffer?) -> [MTLBuffer] {
+        let spare = hist
+        var out = SlotTable(Q4LayerSlot.first(kv.count))
+        out.put(Q4Slot.self, b.held)
+        out.put(Q4Slot.self, [
+            .hist: hist, .routeArgs: routeArgs, .dEg: dEg, .dEu: dEu,
+            .dEy: dEy, .firsts: bFirsts ?? spare, .pos3: rope ?? spare,
+            .qIdx: qIdx ?? spare, .scores: scores ?? spare,
+            .bits: bits ?? spare, .seat: bSeat ?? spare,
+            .share: bShare ?? spare, .tiles: bTiles ?? spare,
+            .grid: bGrid ?? spare, .inv: bInv ?? spare, .bXe: bXe ?? spare,
+            .bEg: bEg ?? spare, .bEu: bEu ?? spare, .bEy: bEy ?? spare,
+            .wide: vLogits ?? spare, .feats: feats ?? spare,
+        ])
+        for (k, il) in kv.keys.sorted().enumerated() {
+            let pair = carries[il]!, at = carryAt[il]!
+            out.put(Q4LayerSlot.self, at: Q4LayerSlot.first(k), [
+                .stage: stage[il]!, .pooled: pooled[il]!, .held: pair[at],
+                .next: pair[1 - at],
+            ])
+        }
+        return out.list
+    }
+
     private func prepare(_ b: Q4Scratch, N: Int, ple pleRows: Bool,
                          rope: MTLBuffer?, all: Bool) {
         let narrow = N <= Qwen4MetalEngine.narrow ? N : 0
@@ -477,26 +467,14 @@ public final class Qwen4MetalEngine {
         let fresh = graphs[regime.key] == nil
         if fresh {
             graphs[regime.key] = Q4Builder.build(
-                Q4Parts(model: model, shape: shape, w: w, conv: conv,
-                        rec: rec, pools: kv,
+                Q4Parts(model: model, shape: shape, w: w, conv: states.conv,
+                        rec: states.rec, pools: kv,
                         wide: indexerKeys(rows: narrow), logits: bLogits,
                         taps: tapLayers),
                 regime, &wires)
         }
-        let spare = hist
-        var bufs = b.table + [
-            hist, routeArgs, dEg, dEu, dEy, bFirsts ?? spare, rope ?? spare,
-            qIdx ?? spare, scores ?? spare, bits ?? spare, bSeat ?? spare,
-            bShare ?? spare, bTiles ?? spare, bGrid ?? spare, bInv ?? spare,
-            bXe ?? spare, bEg ?? spare, bEu ?? spare, bEy ?? spare,
-            vLogits ?? spare, feats ?? spare,
-        ]
-        for il in kv.keys.sorted() {
-            let at = carryAt[il]!
-            bufs += [stage[il]!, pooled[il]!, carries[il]![at],
-                     carries[il]![1 - at]]
-            carryAt[il] = 1 - at
-        }
+        let bufs = scratchTable(b, rope: rope)
+        for il in kv.keys { carryAt[il] = 1 - carryAt[il]! }
         let masked = sparse && N > MetalEnc.narrowMax
         let frame = GraphFrame(
             bufs: bufs + wires.fixed, tensors: wires.tensors,
@@ -676,7 +654,7 @@ public final class Qwen4MetalEngine {
         return out
     }
 
-    public func checkRouter(_ ids: [Int32]) -> (rows: Int, sets: Int,
+    package func checkRouter(_ ids: [Int32]) -> (rows: Int, sets: Int,
                                                 orders: Int) {
         var out = (rows: 0, sets: 0, orders: 0)
         var at = 0
@@ -702,9 +680,9 @@ public final class Qwen4MetalEngine {
 
     private var bTiles, bInv, bXe, bEg, bEu, bEy: MTLBuffer?
     private var bSeat, bShare, bGrid: MTLBuffer?
-    var groups = true
+    package var groups = true
 
-    public func checkGroups(_ ids: [Int32]) -> (looped: Double,
+    package func checkGroups(_ ids: [Int32]) -> (looped: Double,
                                                grouped: Double) {
         var out: [Double] = []
         for on in [false, true] {
@@ -728,11 +706,10 @@ public final class Qwen4MetalEngine {
         return (out[0], out[1])
     }
 
-    public struct Bookmark: @unchecked Sendable {
+    package struct Bookmark: @unchecked Sendable {
         let pos: Int
-        let conv: [Int: [Float]]
-        let rec: [Int: [Float]]
-        let kv: [Int: MetalKVPool.Snapshot]
+        let state: RecurrentRing.Mark
+        let kv: PagedStore.Held
         let hist: [Float]
         let prev: [Int32]
         let carry: [Int: [Float]]
@@ -750,24 +727,16 @@ public final class Qwen4MetalEngine {
         }
     }
 
-    private func slotOut(_ b: MTLBuffer) -> [Float] {
-        let per = b.length / 4 / Qwen4MetalEngine.slots
-        let at = b.contents().assumingMemoryBound(to: Float.self)
-            + recSlot * per
-        return Array(UnsafeBufferPointer(start: at, count: per))
-    }
-
-    public func bookmark() -> Bookmark {
-        Bookmark(pos: pos, conv: conv.mapValues(slotOut),
-                 rec: rec.mapValues(slotOut),
-                 kv: kv.mapValues { pool in pool.snapshot() },
+    package func bookmark() -> Bookmark {
+        Bookmark(pos: pos, state: states.mark(),
+                 kv: PagedStore.snapshot(kv),
                  hist: copyOut(hist), prev: prev,
                  carry: carries.mapValues { pair in
                      copyOut(pair[0]) + copyOut(pair[1])
                  }, carryAt: carryAt, ropeShift: ropeShift)
     }
 
-    public func restore(_ b: Bookmark) {
+    package func restore(_ b: Bookmark) {
         pos = b.pos
         prev = b.prev
         carryAt = carries.mapValues { _ in 0 }
@@ -778,11 +747,9 @@ public final class Qwen4MetalEngine {
             copyIn(Array(both[half...]), carries[il]![1])
         }
         spool.queue = []
-        for (il, a) in b.conv { copyIn(a, conv[il]!) }
-        for (il, a) in b.rec { copyIn(a, rec[il]!) }
-        for (il, s) in b.kv { kv[il]!.restore(s) }
+        states.restore(b.state)
+        PagedStore.restore(kv, b.kv, at: b.pos)
         copyIn(b.hist, hist)
-        recSlot = 0
         drafter?.truncate(to: b.pos)
         cycle = nil
         ropeShift = b.ropeShift
@@ -792,26 +759,29 @@ public final class Qwen4MetalEngine {
 
     private var slots = Slots<Bookmark>()
 
-    public func mark() -> Int { slots.put(bookmark()) }
+    package func mark() -> Int { slots.put(bookmark(), at: pos) }
 
-    public func back(_ slot: Int) {
-        if let b = slots.get(slot) { restore(b) }
+    package func back(_ slot: Int) {
+        if let b = slots.get(slot) {
+            restore(b)
+            slots.cut(to: pos)
+        }
     }
 
-    public func hold(_ kept: [Int]) { slots.keep(kept) }
+    package func hold(_ kept: [Int]) { slots.keep(kept) }
 
-    public func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
+    package func restorable(_ slot: Int) -> Bool {
+        slots.get(slot).map { b in PagedStore.holds(kv, b.kv) } ?? false
+    }
 
-    public func drop(_ slot: Int) { slots.drop(slot) }
+    package func drop(_ slot: Int) { slots.drop(slot) }
 
     static let span = 1024
 
-    public var span: Int { Qwen4MetalEngine.span }
-    public var recovery: Recovery { .marksWhenHot }
+    package var span: Int { Qwen4MetalEngine.span }
+    package var recovery: Recovery { .marksWhenHot }
 
-    public func resume() { stopSignal.clear() }
-
-    public func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
+    package func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
         gpuFault = false
         feed = nil
         if let merge = visionMerge, !soft.isEmpty {
@@ -823,7 +793,7 @@ public final class Qwen4MetalEngine {
         return soft.isEmpty || feed != nil
     }
 
-    public func lay(_ ids: [Int32], at i: Int, most: Int,
+    package func lay(_ ids: [Int32], at i: Int, most: Int,
                     row: (Int, Int32) -> [Float]?) -> Int {
         gpuFault = false
         let count = min(most, span, ids.count - i)
@@ -831,7 +801,7 @@ public final class Qwen4MetalEngine {
         return gpuFault ? 0 : count
     }
 
-    public func close(_ laid: ArraySlice<Int32>, at position: Int) {
+    package func close(_ laid: ArraySlice<Int32>, at position: Int) {
         if let plan = feed {
             ropeShift = plan.shift(after: laid.count)
             Lookup.clear(&spool.look, at: pos)
@@ -839,23 +809,23 @@ public final class Qwen4MetalEngine {
         feed = nil
     }
 
-    public func extend(_ ids: [Int32], soft: [SoftSpan]) -> Int32 {
+    package func extend(_ ids: [Int32], soft: [SoftSpan]) -> Int32 {
         Feed.run(self, ids, soft: soft) { _ in nil }
     }
 
-    public func read() -> [Float]? {
+    package func read() -> [Float]? {
         gpuFault ? nil : Array(bLogits.f32(cfg.nVocab))
     }
 
-    public func single(_ token: Int32) -> [Float]? {
+    package func single(_ token: Int32) -> [Float]? {
         gpuFault = false
         let c = Cycle(p0: pos, fed: [token], prev: prev, carryAt: carryAt,
-                      slot0: recSlot)
+                      slot0: states.live)
         chunk([token], keep: true)
         if gpuFault {
             settle(c, 0)
         } else {
-            recSlot = (c.slot0 + 1) % Qwen4MetalEngine.slots
+            states.live = states.after(1, from: c.slot0)
         }
         return read()
     }
@@ -873,8 +843,7 @@ public final class Qwen4MetalEngine {
         StateBytes.putHeader(&out)
         StateBytes.putInt(&out, Qwen4MetalEngine.layout)
         StateBytes.putInt(&out, pos)
-        PagedStore.putSlots(&out, [conv, rec], slot: recSlot,
-                            slots: Qwen4MetalEngine.slots)
+        states.put(&out)
         PagedStore.putLens(&out, stores)
         StateBytes.putRaw(&out, hist.contents(), hist.length)
         StateBytes.putInt(&out, prev.count)
@@ -948,8 +917,7 @@ public final class Qwen4MetalEngine {
 
     private func laid(_ r: inout StateBytes.Reader) -> ParkRows? {
         let at = r.int()
-        var whole = PagedStore.readSlots(&r, [conv, rec],
-                                         slots: Qwen4MetalEngine.slots)
+        var whole = states.read(&r)
         let rows = PagedStore.readLens(&r)
         whole = PagedStore.fill(hist, r.bytes()) && whole
         prev = (0..<r.count()).map { _ in
@@ -972,61 +940,59 @@ public final class Qwen4MetalEngine {
         r.int() == Qwen4MetalEngine.layout ? laid(&r) : nil
     }
 
-    public func attach(_ dir: URL) throws { try Park.attach(self, dir) }
+    package func attach(_ dir: URL) throws { try Park.attach(self, dir) }
 
     func adopt(_ parked: ParkRows?) {
         let at = parked?.pos ?? 0
         if at == 0 { reset() }
-        stopSignal.clear()
+        work.stop.clear()
         spool.queue = []
         cycle = nil
-        recSlot = 0
+        states.live = 0
         pos = at
         ropeShift = parked?.marks.first ?? 0
         Lookup.clear(&spool.look, at: pos)
+        slots.keep([])
     }
 
-    public func export(_ dir: URL) throws { try Park.export(self, dir) }
+    package func export(_ dir: URL) throws { try Park.export(self, dir) }
 
-    public func flush(_ dir: URL) throws { try Park.flush(self, dir) }
+    package func flush(_ dir: URL) throws { try Park.flush(self, dir) }
 
-    public func detach() { Park.detach(self) }
+    package func detach() { Park.detach(self) }
 
     func detached() { reset() }
 
-    public var stateBytes: Int {
-        let fixed = (Array(conv.values) + Array(rec.values))
-            .reduce(0) { sum, b in sum + b.length / Qwen4MetalEngine.slots }
+    package var stateBytes: Int {
         let keys = pooled.values.reduce(0) { sum, b in sum + b.length }
-        return fixed + hist.length + keys + PagedStore.bytes(stores)
+        return states.bytes / states.slots + hist.length + keys + PagedStore.bytes(stores)
     }
 
-    public var headed: Bool { drafter != nil }
-    public var heads = true
+    package var headed: Bool { drafter != nil }
+    package var heads = true
 
-    public func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
-        spool.look.lookup = l
-        spool.look.stops = stops
-        Lookup.clear(&spool.look, at: pos)
+    package func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
+        Lookup.load(&spool.look, l, stops: stops, at: pos)
     }
 
-    public func draft(_ token: Int32) -> [Int32] {
+    package func draft(_ token: Int32) -> [Int32] {
         var out: [Int32] = []
         if let d = drafter, heads, d.len == pos {
             out = timed("draft") {
-                Array(d.draft(token, pos0: pos + ropeShift, serial: serial)
+                Array(d.draft(token, pos0: pos + ropeShift, work,
+                              serial: serial)
                     .prefix(MetalEnc.narrowMax - 1))
             }
         }
         return out
     }
 
-    public func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
+    package func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
         gpuFault = false
         let taken = Array(drafts.prefix(Qwen4MetalEngine.slots - 2))
         let fed = [token] + taken
         let c = Cycle(p0: pos, fed: fed, prev: prev, carryAt: carryAt,
-                      slot0: recSlot)
+                      slot0: states.live)
         timed("verify") { chunk(fed, all: true, keep: true) }
         cycle = c
         if gpuFault {
@@ -1036,7 +1002,7 @@ public final class Qwen4MetalEngine {
         return gpuFault ? nil : taken
     }
 
-    public func picked(_ row: Int) -> Int32 {
+    package func picked(_ row: Int) -> Int32 {
         let at = vLogits!.contents().assumingMemoryBound(to: Float.self)
             + row * cfg.nVocab
         return sampled(Array(UnsafeBufferPointer(start: at,
@@ -1049,13 +1015,13 @@ public final class Qwen4MetalEngine {
         return !gpuFault
     }
 
-    public func keep(_ rows: Int) -> Bool {
+    package func keep(_ rows: Int) -> Bool {
         var whole = true
         if let c = cycle {
             if rows < c.fed.count {
                 whole = settled(c, rows)
             } else {
-                recSlot = (c.slot0 + rows) % Qwen4MetalEngine.slots
+                states.live = states.after(rows, from: c.slot0)
             }
             if !whole { settle(c, 0) }
         }
@@ -1066,19 +1032,16 @@ public final class Qwen4MetalEngine {
         return whole
     }
 
-    public func retract(queued: Int, taken: Int) -> Dropped {
-        var left = Dropped.kept
-        if let c = cycle, queued > 0, queued < c.fed.count,
-           c.p0 + c.fed.count == pos {
-            left = settled(c, c.fed.count - queued) ? .cleared : .torn
-            Lookup.rewind(&spool.look,
-                          to: max(spool.look.base, spool.look.end - queued))
+    package func cut(to position: Int) -> Bool {
+        var whole = false
+        if let c = cycle, position > c.p0, c.p0 + c.fed.count == pos {
+            whole = settled(c, position - c.p0)
         }
         cycle = nil
-        return left
+        return whole
     }
 
-    public func checkPick() -> String {
+    package func checkPick() -> String {
         let il = w.layers.firstIndex { L in L.indexer != nil }!
         let ix = w.layers[il].indexer!
         let d = shape.indexDim, pool = shape.pool, n = 4100
@@ -1167,6 +1130,44 @@ public final class Qwen4MetalEngine {
     }
 }
 
-extension Qwen4MetalEngine: Steps {}
+extension Qwen4MetalEngine: MetalSteps {}
+
+extension Qwen4MetalEngine: Costed {
+
+    private var chunkFloats: Int {
+        let n = cfg.nEmbd, d = shape.indexDim, ff = shape.expertFF
+        let pairs = span * shape.used
+        let table = (pairs / 32 + shape.experts) * 3 + 6
+        let experts = max(span * shape.experts / 4 + 1, pairs) + table
+            + 2 * pairs * (1 + n + ff)
+        return experts + span * (
+            (kv.count + shape.indexHeads) * d + tapLayers.count * n
+                + (drafter?.chunkFloats ?? 0) + 6)
+    }
+
+    private var widenedFloats: Int {
+        w.layers.reduce(0) { sum, L in
+            sum + [L.indexer?.k, L.indexer?.q].reduce(0) { part, t in
+                part + (t.map { t in t.dims[0] * t.dims[1] } ?? 0)
+            }
+        }
+    }
+
+    var costParts: CostParts {
+        let d = shape.indexDim, pool = shape.pool, page = PagedStore.page(stores)
+        let one = Q4Scratch(ctx, cfg, shape, N: 1).held
+            .reduce(0) { sum, pair in sum + pair.value.length }
+        let carry = 2 * kv.count * pool * d
+        let grows = kv.count * d + span + span / 32 + 4
+        let fixed = chunkFloats + widenedFloats + carry
+            + Qwen4MetalEngine.slots * cfg.nVocab
+        return CostParts(
+            keys: PagedStore.cost(stores),
+            later: MemoryCost(row: grows * 6 / pool + 1,
+                              fixed: one * span + fixed * 4 + 2 * page),
+            mark: states.bytes / states.slots + page + hist.length
+                + carry * 4)
+    }
+}
 
 extension Qwen4MetalEngine: Parked {}

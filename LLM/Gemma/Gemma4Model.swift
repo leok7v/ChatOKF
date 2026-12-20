@@ -4,9 +4,9 @@ func requireInt(_ g: GGUF, _ key: String, _ why: String) throws -> Int {
     try HeaderKey.found(g.int(key), "\(key); \(why)", g)
 }
 
-public struct Gemma4Config {
-    public let nEmbd: Int
-    public let nLayer: Int
+package struct Gemma4Config {
+    package let nEmbd: Int
+    package let nLayer: Int
     let nHead: Int
     let nHeadKV: Int
     let nHeadKVFull: Int
@@ -16,9 +16,9 @@ public struct Gemma4Config {
     let headDimSliding: Int
     let headDimFull: Int
     let eps: Float
-    public let nVocab: Int
+    package let nVocab: Int
     let perLayerDim: Int
-    public let slidingWindow: Int
+    package let slidingWindow: Int
     let kvSharedLayers: Int
     let logitSoftcap: Float
     let embedScale: Float
@@ -37,14 +37,16 @@ public struct Gemma4Config {
     // video.
     let visionTokens: Set<Int32>
     let activation: GemmaActivation
+    let experts: Int
+    let expertsUsed: Int
     // Every multimodal position gathers THIS row, not the placeholder's.
     let padTokenId: Int
 
     var firstShared: Int { nLayer - kvSharedLayers }
-    public var fullLayers: Int {
+    package var fullLayers: Int {
         layerFull.filter { full in full }.count
     }
-    public var slidingLayers: Int {
+    package var slidingLayers: Int {
         layerFull.filter { full in !full }.count
     }
     func isFull(_ il: Int) -> Bool { layerFull[il] }
@@ -149,6 +151,8 @@ public struct Gemma4Config {
         layerFull = try HeaderKey.ints(g, "gemma4.layer_types")
             .map { t in t == 1 }
         activation = try GemmaActivation.read(g, "gemma4.activation")
+        experts = g.int("gemma4.expert_count") ?? 0
+        expertsUsed = try experts == 0 ? 0 : i("expert_used_count")
         // The dedicated key wins; a file emitted before it existed still
         // carries its origin config.json verbatim and answers from there.
         let mode = g.string("gemma4.attention.bidirectional")
@@ -188,6 +192,7 @@ struct Gemma4Layer {
     let ffnUp: GGUFTensor
     let ffnDown: GGUFTensor
     let nFF: Int
+    let experts: Gemma4Experts?
 
     let perLayerGate: GGUFTensor?
     let perLayerProj: GGUFTensor?
@@ -196,7 +201,7 @@ struct Gemma4Layer {
         func t(_ s: String) throws -> GGUFTensor {
             try g.tensor("blk.\(il).\(s)")
         }
-        func v(_ s: String) throws -> [Float] { Dense.floats(try t(s)) }
+        func v(_ s: String) throws -> [Float] { try g.floats(t(s)) }
         func m(_ s: String) -> GGUFTensor? { g.maybe("blk.\(il).\(s)") }
         func per(_ s: String) throws -> GGUFTensor? {
             try cfg.hasPerLayerInputs ? t(s) : m(s)
@@ -206,7 +211,7 @@ struct Gemma4Layer {
         ffnNorm = try v("ffn_norm.weight")
         postFfnNorm = try v("post_ffn_norm.weight")
         perLayerPostNorm = try per("per_layer_post_norm.weight")
-            .map(Dense.floats) ?? []
+            .map(g.floats) ?? []
         layerScalar = try v("layer_scalar").first ?? 1
         wq = try t("attn_q.weight")
         wo = try t("attn_output.weight")
@@ -221,6 +226,7 @@ struct Gemma4Layer {
         ffnUp = try t("ffn_up.weight")
         ffnDown = try t("ffn_down.weight")
         nFF = ffnGate.dims[1]
+        experts = try cfg.experts > 0 ? Gemma4Experts(g, il) : nil
         perLayerGate = try per("per_layer_gate.weight")
         perLayerProj = try per("per_layer_proj.weight")
     }
@@ -249,7 +255,7 @@ struct Gemma4AssistLayer {
         ffnNorm = try t("ffn_norm.weight")
         postFfnNorm = try t("post_ffn_norm.weight")
         qNorm = try t("attn_q_norm.weight")
-        layerScalar = Dense.floats(try t("layer_scalar")).first ?? 1
+        layerScalar = try g.floats(t("layer_scalar")).first ?? 1
         wq = try t("attn_q.weight")
         wo = try t("attn_output.weight")
         ffnGate = try t("ffn_gate.weight")
@@ -259,7 +265,7 @@ struct Gemma4AssistLayer {
     }
 }
 
-public struct Gemma4Assist {
+package struct Gemma4Assist {
     let nLayer: Int
     let nEmbd: Int
     let backbone: Int
@@ -328,9 +334,9 @@ public struct Gemma4Assist {
     }
 }
 
-public final class Gemma4Model {
+package final class Gemma4Model {
     let gguf: GGUF
-    public let cfg: Gemma4Config
+    package let cfg: Gemma4Config
     let layers: [Gemma4Layer]
     let tokEmbd: GGUFTensor
     let perLayerEmbd: GGUFTensor?
@@ -340,7 +346,7 @@ public final class Gemma4Model {
     let output: GGUFTensor
     let assist: Gemma4Assist?
 
-    public init(path: String) throws {
+    package init(path: String) throws {
         gguf = try GGUF(path: path)
         cfg = try Gemma4Config(gguf)
         let g = gguf, c = cfg
@@ -351,8 +357,8 @@ public final class Gemma4Model {
         perLayerEmbd = try per("per_layer_token_embd.weight")
         perLayerModelProj = try per("per_layer_model_proj.weight")
         perLayerProjNorm = try per("per_layer_proj_norm.weight")
-            .map(Dense.floats) ?? []
-        outputNorm = Dense.floats(try g.tensor("output_norm.weight"))
+            .map(g.floats) ?? []
+        outputNorm = try g.floats(g.tensor("output_norm.weight"))
         output = g.maybe("output.weight") ?? tokEmbd
         layers = try (0..<c.nLayer).map { il in try Gemma4Layer(g, il, c) }
         assist = try Gemma4Assist.read(g, c)
@@ -360,16 +366,20 @@ public final class Gemma4Model {
 
     // A UNIFIED checkpoint records zero and means it: its images and audio go
     // through a projection with no encoder behind it.
-    public var hasVisionTower: Bool {
+    package var hasVisionTower: Bool {
         (gguf.int("gemma4.vision.block_count") ?? 0) > 0
     }
-    public var hasAudioTower: Bool {
+    package var hasAudioTower: Bool {
         (gguf.int("gemma4.audio.block_count") ?? 0) > 0
+    }
+
+    var hears: Bool {
+        hasAudioTower || gguf.int("gemma4.audio.samples_per_token") != nil
     }
 
     static let architecture = "gemma4"
 
-    public static func isGemma4(path: String) -> Bool {
+    package static func isGemma4(path: String) -> Bool {
         var result = false
         if let g = try? GGUF(path: path) {
             result = g.string("general.architecture") == architecture
@@ -378,70 +388,85 @@ public final class Gemma4Model {
     }
 }
 
-public struct GemmaChat {
-    public let model: Gemma4Model
-    public let engine: Gemma4Engine
+package struct GemmaChat {
+    package let model: Gemma4Model
+    package let engine: Gemma4Engine
     let tokenizer: GemmaTokenizer
-    public let chatTemplate: String
-    public let samplingPresets: SamplingPresets
+    package let chatTemplate: String
+    package let samplingPresets: SamplingPresets
 
-    public init(ggufPath: String) throws {
+    package init(ggufPath: String) throws {
         model = try Gemma4Model(path: ggufPath)
         engine = Gemma4Engine(model)
         tokenizer = try GemmaTokenizer(gguf: model.gguf)
         chatTemplate = try HeaderKey.text(model.gguf,
                                           "tokenizer.chat_template")
-        samplingPresets = SamplingPresets.require(gguf: model.gguf,
-                                                  path: ggufPath)
+        samplingPresets = try SamplingPresets.require(gguf: model.gguf,
+                                                      path: ggufPath)
     }
 
     // eosIds is the SET: gemma stops on three ids.
-    public func encode(_ text: String) -> [Int32] {
+    package func encode(_ text: String) -> [Int32] {
         tokenizer.encode(text, addSpecial: true)
     }
-    public func decode(_ ids: [Int32]) -> String { tokenizer.decode(ids) }
+    package func decode(_ ids: [Int32]) -> String { tokenizer.decode(ids) }
 
-    public func encodeRaw(_ text: String) -> [Int32] {
+    package func encodeRaw(_ text: String) -> [Int32] {
         tokenizer.encode(text, addSpecial: false)
     }
-    public var eosIds: Set<Int32> { tokenizer.eosIds }
-    public var vocabCount: Int { tokenizer.vocabCount }
-    public var shape: ModelShape { ModelShape(gguf: model.gguf) }
-    public var bosToken: String { tokenizer.bosToken }
+    package var eosIds: Set<Int32> { tokenizer.eosIds }
+    package var vocabCount: Int { tokenizer.vocabCount }
+    package var shape: ModelShape { ModelShape(gguf: model.gguf) }
+    package var bosToken: String { tokenizer.bosToken }
 
-    public func weightWarm(drafting: Bool) -> WeightWarm {
-        WeightWarm(model.gguf, drafting: drafting)
-    }
-
-    public func backend() -> Lane {
+    package func backend() -> Lane {
         Lane(engine: engine, tokenizer: tokenizer)
     }
 
-    public func audioWire() throws -> Gemma4AudioWire {
+    package func audioWire() throws -> Gemma4AudioWire {
         try Gemma4AudioWire(model.gguf)
     }
 
-    public func visionWire() throws -> Gemma4VisionWire {
+    package func visionWire() throws -> Gemma4VisionWire {
         try Gemma4VisionWire(model.gguf)
     }
 
-    public func videoWire() throws -> Gemma4VideoWire {
+    package func videoWire() throws -> Gemma4VideoWire {
         try Gemma4VideoWire(model.gguf)
     }
 
-    public var melConfig: Gemma4MelConfig {
+    package var melConfig: Gemma4MelConfig {
         Gemma4MelConfig(model.gguf) ?? .processorDefault
     }
 
-    public func media(ctx: MetalContext? = nil) -> Gemma4Media {
+    package func media(ctx: MetalContext? = nil) -> Gemma4Media {
         Gemma4Media(self, ctx: ctx)
     }
 
-    public func metalBackend() throws -> Lane {
+    package func metalBackend() throws -> Lane {
         backend(try Gemma4MetalEngine(model))
     }
 
-    public func backend(_ gpu: Gemma4MetalEngine) -> Lane {
+    package func backend(_ gpu: Gemma4MetalEngine) -> Lane {
         Lane(engine: gpu, tokenizer: tokenizer)
+    }
+}
+
+struct GemmaMetalChat: Fronted {
+    let chat: GemmaChat
+    let engine: Gemma4MetalEngine
+
+    var file: GGUF { chat.model.gguf }
+
+    var shared: Front {
+        Front(tokens: chat.tokenizer, template: chat.chatTemplate,
+              presets: chat.samplingPresets, vocab: chat.vocabCount,
+              shape: chat.shape)
+    }
+
+    var headCount: Int { engine.hasAssist ? engine.specN - 1 : 0 }
+
+    func senses() -> (any Senses)? {
+        engine.ctx.matrixUnits ? chat.media(ctx: engine.ctx) : nil
     }
 }

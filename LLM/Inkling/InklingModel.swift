@@ -1,39 +1,39 @@
 import Foundation
 
-public struct InklingConfig: Sendable {
-    public let nLayer: Int
-    public let nEmbd: Int
-    public let nHead: Int
-    public let nHeadKV: Int
-    public let headDim: Int
-    public let nExpert: Int
-    public let nExpertUsed: Int
-    public let nFFExp: Int
-    public let loopStart: Int
-    public let loopEnd: Int
-    public let loopCount: Int
-    public let gateRank: Int
-    public let block: Int
-    public let taps: Int
-    public let window: Int
-    public let nRel: Int
-    public let relExtent: Int
-    public let full: [Bool]
-    public let eps: Float
-    public let qkClip: Float
-    public let relClip: Float
-    public let logFloor: Float
-    public let logAlpha: Float
-    public let expertScale: Float
-    public let situBeta: Float
-    public let situLinear: Float
-    public let softcap: Float
-    public let nVocab: Int
-    public let nVocabPadded: Int
+package struct InklingConfig: Sendable {
+    package let nLayer: Int
+    package let nEmbd: Int
+    package let nHead: Int
+    package let nHeadKV: Int
+    package let headDim: Int
+    package let nExpert: Int
+    package let nExpertUsed: Int
+    package let nFFExp: Int
+    package let loopStart: Int
+    package let loopEnd: Int
+    package let loopCount: Int
+    package let gateRank: Int
+    package let block: Int
+    package let taps: Int
+    package let window: Int
+    package let nRel: Int
+    package let relExtent: Int
+    package let full: [Bool]
+    package let eps: Float
+    package let qkClip: Float
+    package let relClip: Float
+    package let logFloor: Float
+    package let logAlpha: Float
+    package let expertScale: Float
+    package let situBeta: Float
+    package let situLinear: Float
+    package let softcap: Float
+    package let nVocab: Int
+    package let nVocabPadded: Int
 
-    public var core: Int { loopEnd - loopStart }
-    public var slots: Int { nLayer + (loopCount - 1) * core }
-    public var kvDim: Int { nHeadKV * headDim }
+    package var core: Int { loopEnd - loopStart }
+    package var slots: Int { nLayer + (loopCount - 1) * core }
+    package var kvDim: Int { nHeadKV * headDim }
 
     var banked: Int {
         (loopStart..<loopEnd).filter { layer in layer % block == 0 }.count - 1
@@ -43,6 +43,30 @@ public struct InklingConfig: Sendable {
 
     func slot(pass: Int, layer: Int) -> Int {
         pass == 0 ? layer : nLayer + (pass - 1) * core + (layer - loopStart)
+    }
+
+    func visit(_ v: Int) -> (pass: Int, layer: Int) {
+        let looped = loopCount * core
+        var out = (pass: 0, layer: v)
+        if v >= loopStart + looped {
+            out = (0, v - looped + core)
+        } else if v >= loopStart {
+            out = ((v - loopStart) / core, loopStart + (v - loopStart) % core)
+        }
+        return out
+    }
+
+    func source(of target: Int) -> Int {
+        precondition(target > 0 && target <= slots,
+                     "tap \(target) has no layer output before it")
+        var out = -1
+        if target < slots {
+            let at = visit(target), before = visit(target - 1)
+            let prelude = at.pass > 0 && at.layer == loopStart
+            out = prelude ? loopStart - 1
+                          : slot(pass: before.pass, layer: before.layer)
+        }
+        return out
     }
 }
 
@@ -107,23 +131,16 @@ final class InklingModel {
         embedNorm = InklingModel.floats(
             try g.tensor("token_embd_norm.weight"))
         output = try g.tensor("output.weight")
-        outputNorm = InklingModel.floats(try g.tensor("output_norm.weight"))
+        outputNorm = InklingModel.floats(
+            try g.typed(g.tensor("output_norm.weight"), [.f32]))
         outputQuery = InklingModel.floats(
-            try g.tensor("output_res_query.weight"))
+            try g.typed(g.tensor("output_res_query.weight"), [.f32]))
         layers = try (0..<c.nLayer).map { i in
             try InklingModel.layer(g, c, i)
         }
         loops = try (c.loopStart..<c.loopEnd).map { i in
             try InklingModel.loop(g, c, i)
         }
-    }
-
-    public static func isInkling(path: String) -> Bool {
-        var out = false
-        if let g = try? GGUF(path: path) {
-            out = g.string("general.architecture") == architecture
-        }
-        return out
     }
 
     private static func first(_ g: GGUF, _ key: String) -> Int? {
@@ -133,20 +150,21 @@ final class InklingModel {
     static func config(_ g: GGUF) throws -> InklingConfig {
         let a = architecture + "."
         func need(_ key: String) throws -> Int {
-            let v = first(g, a + key)
-            if v == nil { throw GGUFErr.parse("missing \(a + key)") }
-            return v!
+            try HeaderKey.found(first(g, a + key), a + key, g)
         }
         func real(_ key: String) throws -> Float {
-            let v = g.double(a + key)
-            if v == nil { throw GGUFErr.parse("missing \(a + key)") }
-            return Float(v!)
+            try HeaderKey.real(g, a + key)
         }
         let pattern = g.ints(a + "attention.sliding_window_pattern") ?? []
         let layers = try need("block_count")
         if pattern.count != layers {
             throw GGUFErr.parse("the window pattern has \(pattern.count) "
                                 + "entries for \(layers) layers")
+        }
+        let taps = try need("shortconv.l_cache")
+        if taps < 2 {
+            throw GGUFErr.parse("the convolution keeps \(taps) taps, and "
+                                + "the engine needs 2 or more")
         }
         return InklingConfig(
             nLayer: layers,
@@ -162,7 +180,7 @@ final class InklingModel {
             loopCount: try need("loop.count"),
             gateRank: try need("loop.gate_rank"),
             block: try need("attn_res.block_size"),
-            taps: try need("shortconv.l_cache"),
+            taps: taps,
             window: try need("attention.sliding_window"),
             nRel: try need("attention.relative_length"),
             relExtent: try need("attention.relative_extent"),
@@ -206,35 +224,41 @@ final class InklingModel {
         func t(_ name: String) throws -> GGUFTensor {
             try g.tensor("blk.\(i).\(name).weight")
         }
-        func f(_ name: String) throws -> [Float] { floats(try t(name)) }
-        func scale(_ name: String) -> [Float]? {
-            g.maybe("blk.\(i).\(name).scale").map { s in floats(s) }
+        func flat(_ t: GGUFTensor) throws -> [Float] {
+            floats(try g.typed(t, [.f32]))
+        }
+        func f(_ name: String) throws -> [Float] { try flat(t(name)) }
+        func scale(_ name: String) throws -> [Float]? {
+            try g.maybe("blk.\(i).\(name).scale").map(flat)
+        }
+        func dense(_ name: String) throws -> GGUFTensor {
+            try g.typed(t(name), [.f32, .bf16])
         }
         let full = c.full[i]
         let norms = try full
             ? [f("attn_q_inp_norm"), f("attn_k_inp_norm"),
                f("attn_v_inp_norm")]
             : [f("attn_norm")]
-        let query = g.maybe("blk.\(i).attn_res_query.weight")
-        let rise = scale("ffn_gate_up_exps")
+        let query = try g.maybe("blk.\(i).attn_res_query.weight").map { q in
+            try g.typed(q, [.f32])
+        }
+        let rise = try scale("ffn_gate_up_exps")
         let fall = try rise == nil ? scale("ffn_down_exps")
-            : floats(g.tensor("blk.\(i).ffn_down_exps.scale"))
+            : flat(g.tensor("blk.\(i).ffn_down_exps.scale"))
         return try Layer(
             full: full, wq: t("attn_q"), wk: t("attn_k"), wv: t("attn_v"),
             wo: t("attn_output"), gate: t("attn_gate"), rel: t("attn_rel"),
-            sink: t("attn_sink_proj"), qClip: f("attn_q_clip"),
+            sink: dense("attn_sink_proj"), qClip: f("attn_q_clip"),
             relBias: f("attn_rel_bias"), relClip: f("attn_rel_clip"),
             kConv: f("attn_k_conv"), vConv: f("attn_v_conv"),
             postConv: f("attn_post_conv"), ffnPostConv: f("ffn_post_conv"),
             norms: norms,
-            kTaps: full ? t("attn_k_conv_proj") : nil,
-            vTaps: full ? t("attn_v_conv_proj") : nil,
+            kTaps: full ? dense("attn_k_conv_proj") : nil,
+            vTaps: full ? dense("attn_v_conv_proj") : nil,
             queries: query.map { q in columns(q) } ?? [],
             ffnQuery: f("ffn_res_query"), ffnNorm: f("ffn_norm"),
-            router: t("ffn_gate_inp"),
-            routerBias: g.maybe("blk.\(i).exp_probs_b.bias").map { b in
-                floats(b)
-            },
+            router: dense("ffn_gate_inp"),
+            routerBias: g.maybe("blk.\(i).exp_probs_b.bias").map(flat),
             gateUp: t("ffn_gate_up_exps"), down: t("ffn_down_exps"),
             gateUpScale: rise, downScale: fall)
     }
@@ -242,20 +266,12 @@ final class InklingModel {
     private static func loop(_ g: GGUF, _ c: InklingConfig,
                              _ i: Int) throws -> Loop {
         func t(_ name: String) throws -> GGUFTensor {
-            try g.tensor("blk.\(i).loop_\(name).weight")
+            try g.typed(g.tensor("blk.\(i).loop_\(name).weight"), [.f32])
         }
         return try Loop(
             messages: columns(t("msg_query")),
             down: controls.map { k in try t(k + "_ctrl_down") },
             gain: controls.map { k in try t(k + "_ctrl_gain") },
             forget: controls.map { k in try t(k + "_ctrl_forget") })
-    }
-
-    static func expert(_ t: GGUFTensor, _ e: Int) -> GGUFTensor {
-        let rows = t.dims[1]
-        let bytes = rows * GGUF.rowByteCount(t.type, t.dims[0])
-        return GGUFTensor(name: t.name, dims: [t.dims[0], rows],
-                          type: t.type, base: t.base + e * bytes,
-                          byteCount: bytes)
     }
 }

@@ -3,7 +3,7 @@ import Foundation
 
 // A CLASS with cached towers: building one reads its config and, on the GPU
 // arm, a CPU twin; every send is serialized behind `busy`, so never concurrent.
-public final class Gemma4Media: Senses, @unchecked Sendable {
+package final class Gemma4Media: Senses, @unchecked Sendable {
     let model: Gemma4Model
     let tokenizer: GemmaTokenizer
     // A context IS the arm choice: the GPU arm needs one and cannot make its
@@ -14,7 +14,7 @@ public final class Gemma4Media: Senses, @unchecked Sendable {
 
     // Image and video come BEFORE the text and audio AFTER it, per gemma's own
     // guidance; audio placed first answers a different question.
-    public static func ordered(_ parts: [ContentPart],
+    package static func ordered(_ parts: [ContentPart],
                                around text: ContentPart) -> [ContentPart] {
         var lead: [ContentPart] = []
         var trail: [ContentPart] = []
@@ -26,23 +26,23 @@ public final class Gemma4Media: Senses, @unchecked Sendable {
         return lead + [text] + trail
     }
 
-    public init(_ chat: GemmaChat, ctx: MetalContext? = nil) {
+    package init(_ chat: GemmaChat, ctx: MetalContext? = nil) {
         model = chat.model
         tokenizer = chat.tokenizer
         self.ctx = ctx
     }
 
-    public var modalities: Modalities {
-        Modalities(images: true, audio: true, video: true)
+    package var modalities: Modalities {
+        Modalities(images: true, audio: model.hears, video: true)
     }
 
-    public func image(_ data: Data, budget: Int) throws -> Attached {
+    package func image(_ data: Data, budget: Int) throws -> Attached {
         Attached(parts: [.image], spans: [try image(data, softTokens: budget)])
     }
 
     // A smaller budget is what a MULTI-image turn wants: 28 of 35 layers window
     // at 512, so two images at the full ceiling push the first out of view.
-    public func image(_ data: Data,
+    package func image(_ data: Data,
                       softTokens: Int? = nil) throws -> SoftSpan {
         let wire = try Gemma4VisionWire(model.gguf)
         let patch = try Gemma4Patchify(model)
@@ -76,7 +76,7 @@ public final class Gemma4Media: Senses, @unchecked Sendable {
 
     // SEVERAL spans: the tower hears `maxSeconds` at a time, so the clip is cut
     // at its own pauses and each piece becomes a span.
-    public func audio(_ pcm: [Float]) throws -> [SoftSpan] {
+    package func audio(_ pcm: [Float]) throws -> [SoftSpan] {
         let wire = try Gemma4AudioWire(model.gguf)
         if !model.hasAudioTower {
             // Encoder-free: a token is the next frame of raw samples, the
@@ -110,7 +110,8 @@ public final class Gemma4Media: Senses, @unchecked Sendable {
 
     // The vision tower per frame, since there are no video weights; each frame
     // carries its own mm:ss stamp and begin/end pair, telling the model when.
-    public func video(frames: [CGImage], seconds: [Double]) throws -> SoftSpan {
+    package func video(frames: [CGImage],
+                       seconds: [Double]) throws -> SoftSpan {
         let film = try Gemma4VideoWire(model.gguf)
         let encode = try frameEncoder(film)
         var strip = try videoStrip(film)
@@ -166,7 +167,7 @@ public final class Gemma4Media: Senses, @unchecked Sendable {
         tokenizer.encode(VideoFrames.stamp(seconds) + " ", addSpecial: false)
     }
 
-    public func audio(url: URL) async throws -> [SoftSpan] {
+    package func audio(url: URL) async throws -> [SoftSpan] {
         let rate = Double((Gemma4MelConfig(model.gguf)
             ?? .processorDefault).sampleRate)
         return try audio(await AudioFile.samples(url: url, sampleRate: rate))
@@ -174,7 +175,7 @@ public final class Gemma4Media: Senses, @unchecked Sendable {
 
     // STREAMED one frame at a time (a 4K frame decodes to about 33 MB);
     // `onFrame` runs off the main actor; its frame is released on return.
-    public func video(url: URL, budget: Int,
+    package func video(url: URL, budget: Int,
                       onFrame: ((CGImage, Double) -> Void)?)
         async throws -> Attached {
         let film = try Gemma4VideoWire(model.gguf)
@@ -194,11 +195,11 @@ public final class Gemma4Media: Senses, @unchecked Sendable {
         return Attached(parts: [.video], spans: [try strip.span(bracket: .template)])
     }
 
-    public var audioSampleRate: Double {
+    package var audioSampleRate: Double {
         Double((Gemma4MelConfig(model.gguf) ?? .processorDefault).sampleRate)
     }
 
-    public var maxAudioSeconds: Double {
+    package var maxAudioSeconds: Double {
         ((try? Gemma4AudioWire(model.gguf))?.maxSeconds) ?? 0
     }
 

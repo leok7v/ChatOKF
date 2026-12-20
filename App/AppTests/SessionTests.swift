@@ -158,19 +158,20 @@ private final class MockBackend: Loom, Tokenizing, @unchecked Sendable {
 }
 
 private final class TestRunner: ToolRunner, @unchecked Sendable {
-    let tools: [ToolSpec]
-    private let reply: String
+    let tools: [Tool]
 
     init(reply: String) {
+        let spec = ToolSpec(
+            name: "calculator", description: "evaluate math.",
+            parametersJSON: "{\"type\":\"object\",\"properties\":"
+                + "{\"expression\":{\"type\":\"string\"}}}")
         self.tools = [
-            ToolSpec(name: "calculator", description: "evaluate math.",
-                     parametersJSON: "{\"type\":\"object\",\"properties\":"
-                        + "{\"expression\":{\"type\":\"string\"}}}"),
+            Tool(spec, look: ToolLook(label: "Calculator",
+                                      symbol: "function")) { _, _ in
+                ToolResult(reply)
+            },
         ]
-        self.reply = reply
     }
-
-    func execute(_ name: String, _ args: [ToolArg]) async -> String { reply }
 }
 
 func systemFirstTemplate(gen: String = "") -> String {
@@ -394,15 +395,21 @@ func systemFirstTemplate(gen: String = "") -> String {
     }
 
     func testVoiceRulesNameEveryToolOnceAndNoToolsWhenThereAreNone() {
-        let rules = Session.voiceRules(tools: [
-            "web_search", "fetch_url", "calculator", "get_current_time",
-            "get_news", "get_weather", "wikipedia_query", MemoryTools.search])
+        let on = SearchProvider.parallel.on
+        SearchProvider.parallel.set(true)
+        let set = ToolSet.standard(network: true, with: [NoteTools(
+            memories: Memories(root: FileManager.default.temporaryDirectory),
+            writes: false)])
+        let rules = Session.voiceRules(
+            tools: set.tools.map { tool in tool.look.label })
+        SearchProvider.parallel.set(on)
         for label in ["Web Search", "URL Fetch", "Calculator", "Current Time",
                       "News", "Weather", "Wikipedia", "Note Search"] {
             XCTAssertEqual(rules.components(separatedBy: label).count, 2,
                            label)
         }
-        XCTAssertTrue(rules.contains("Web Search, URL Fetch, Calculator"))
+        XCTAssertTrue(rules.contains("Calculator, Web Search, Wikipedia, "
+                                     + "URL Fetch"))
         XCTAssertFalse(Session.voiceRules(tools: []).contains("Your tools"))
         XCTAssertTrue(Session.voiceRules(tools: ["unknown_tool"])
             .contains("unknown_tool"))
@@ -414,9 +421,7 @@ func systemFirstTemplate(gen: String = "") -> String {
         _ = await drain(try XCTUnwrap(session.sendText(
             prompt: "hi", display: "hi", docs: [],
             thinkTokenCap: 200, thinkingActive: false)).events)
-        session.runMetaTurns(titled: true, wantsFollowup: false,
-                             onTitle: { _ in }, onFollowup: { _ in },
-                             onNoted: {})
+        session.runMetaTurns([.title]) { _ in }
         XCTAssertTrue(session.metaTaskRunning)
         await withCheckedContinuation {
             (k: CheckedContinuation<Void, Never>) in
@@ -556,10 +561,43 @@ func systemFirstTemplate(gen: String = "") -> String {
         XCTAssertFalse(ok, "a cancelled replay laid every turn and resumed")
     }
 
+    func testAStampOfAModelWithNoCatalogSetNamesItsModel() {
+        XCTAssertEqual(Session.stampModel("park-test.local"), "park-test")
+        XCTAssertEqual(Session.stampModel("Qwen3.5-2B.2e65cddd"), "Qwen3.5-2B")
+        XCTAssertEqual(Session.stampModel("Qwen3.5-2B"), "Qwen3.5-2B")
+    }
+
+    func testACancelledReplayEncodesNoFurtherPicture() async throws {
+        let eyes = Ears()
+        let picture = try ReplayTests.square()
+        let turns = (0 ..< 3).map { _ in
+            PlannedTurn(prompt: "look", answer: "A.", soft: nil,
+                        images: [picture])
+        }
+        let job = Task.detached {
+            try Session.materialized(turns, eyes, 280)
+        }
+        while eyes.looks.count == 0 { await Task.yield() }
+        job.cancel()
+        for _ in turns { eyes.gate.signal() }
+        _ = await job.result
+        XCTAssertEqual(eyes.looks.count, 1,
+                       "a cancelled replay encoded each picture")
+    }
+
     func testAProcessWithNoMemoryLimitHasNoHeadroom() {
         XCTAssertNil(Footprint.headroom(0),
                      "0 is no limit, not 0 bytes left")
         XCTAssertEqual(Footprint.headroom(300 << 20), 300 << 20)
+    }
+
+    func testATypedMessageThatBeginsAsASpokenOneReplays() {
+        let typed = Session.plan(
+            [user("Spoken, like a true poet."), answer("Yes.")],
+            loaded: "gemma-4-E4B", sees: true, stamps: [:])
+        if case .replay = typed {} else {
+            XCTFail("a typed message reads as a spoken one, with no replay")
+        }
     }
 
     func testWhatWasNotKeptReadsOnly() {
@@ -758,6 +796,34 @@ final class LaneBackend: Loom, Tokenizing, @unchecked Sendable {
     func detach() { guarded {} }
 }
 
+final class Ears: Senses, @unchecked Sendable {
+    let modalities: Modalities
+    let audioSampleRate = 16000.0
+    let maxAudioSeconds = 30.0
+    let looks = Calls()
+    let gate = DispatchSemaphore(value: 0)
+
+    init(seeing: Bool = false) {
+        modalities = Modalities(images: seeing, audio: true, video: seeing)
+    }
+
+    func image(_ data: Data, budget: Int) throws -> Attached {
+        looks.bump()
+        gate.wait()
+        return Attached()
+    }
+
+    func audio(_ pcm: [Float]) throws -> [SoftSpan] { [] }
+
+    func audio(url: URL) async throws -> [SoftSpan] { [] }
+
+    func video(url: URL, budget: Int,
+               onFrame: ((CGImage, Double) -> Void)?) async throws
+        -> Attached { Attached() }
+
+    @MainActor static func give(_ session: Session) { session.media = Ears() }
+}
+
 private struct SplitMix {
     private var state: UInt64
 
@@ -775,7 +841,7 @@ private struct SplitMix {
 @MainActor final class SessionLaneTests: XCTestCase {
 
     private let template = systemFirstTemplate(
-        gen: "{%- if enable_thinking -%}[T]{%- endif -%}")
+        gen: "{%- if enable_thinking -%}<think>{%- endif -%}")
 
     private func config(_ thinking: Bool) -> Session.SessionConfig {
         Session.SessionConfig(thinking: thinking, reasoningEffortRaw: "medium",
@@ -792,9 +858,10 @@ private struct SplitMix {
         return session
     }
 
-    private func turn(_ session: Session) -> Task<Void, Never> {
+    private func turn(_ session: Session, thinks: Bool = false)
+        -> Task<Void, Never> {
         let sent = session.sendText(prompt: "hi", display: "hi", docs: [],
-                                    thinkTokenCap: 200, thinkingActive: false)
+                                    thinkTokenCap: 200, thinkingActive: thinks)
         let events = sent?.events ?? AsyncStream { k in k.finish() }
         return Task { @MainActor in
             for await _ in events {}
@@ -813,24 +880,26 @@ private struct SplitMix {
             want = asked && session.modelSupportsThinking
         case 1:
             want = rng.below(2) == 1
-            session.pushThinking(want, resetIfFresh: rng.below(2) == 1)
+            session.apply(config(want))
         case 2:
-            session.pushReasoningEffort(rng.below(2) == 1 ? "high" : "low")
+            var other = config(want)
+            other.reasoningEffortRaw = rng.below(2) == 1 ? "high" : "low"
+            session.apply(other)
         case 3:
-            session.pushTools()
+            session.webAccess.toggle()
+            session.apply(config(want))
         case 4:
             session.primeSession(resetFirst: true)
         case 5:
-            waits.append(turn(session))
+            waits.append(turn(session, thinks: want))
         case 6:
-            session.runMetaTurns(titled: true, wantsFollowup: true,
-                                 onTitle: { _ in }, onFollowup: { _ in },
-                                 onNoted: {})
+            session.runMetaTurns([.title, .followup]) { _ in }
         case 7:
             session.stop()
         case 8:
-            let on = rng.below(2) == 1
-            waits.append(Task { await session.pushSpeculation(on) })
+            var other = config(want)
+            other.drafts = rng.below(2) == 1
+            waits.append(session.apply(other))
         default:
             let id = UUID()
             waits.append(Task { await session.parkCurrent(id) })
@@ -841,6 +910,7 @@ private struct SplitMix {
         let backend = LaneBackend()
         let session = laned(backend)
         session.primeSession()
+        XCTAssertTrue(session.modelSupportsThinking)
         var rng = SplitMix(seed)
         var want = false
         var waits: [Task<Void, Never>] = []
@@ -852,10 +922,12 @@ private struct SplitMix {
         await session.awaitPrimed()
         await session.awaitMeta()
         backend.forget()
-        await turn(session).value
+        let set = await session.session?.settings.thinking
+        XCTAssertEqual(set, want, "seed \(seed): a setting was lost")
+        await turn(session, thinks: want).value
         XCTAssertEqual(backend.crossed, 0, "seed \(seed): the engine was "
             + "driven by two operations at once")
-        XCTAssertEqual(backend.fedText.contains("[T]"), want,
+        XCTAssertEqual(backend.fedText.contains("<think>"), want,
                        "seed \(seed): the last thinking setting lost")
     }
 
@@ -865,7 +937,28 @@ private struct SplitMix {
         }
     }
 
-    func testAMessageThatWaitsForATitleSkipsTheNoteAfterIt() async throws {
+    func testTheWebSwitchReachesAnEmptyChatAndWaitsInAStartedOne() async {
+        let backend = LaneBackend()
+        let session = laned(backend)
+        session.primeSession()
+        await session.awaitPrimed()
+        let online = session.systemText
+        session.webAccess.toggle()
+        await session.apply(config(false)).value
+        let offline = session.systemText
+        XCTAssertNotEqual(online, offline,
+                          "an empty chat kept the text of the old switch")
+        XCTAssertFalse(session.priming)
+        await turn(session).value
+        XCTAssertTrue(backend.fedText.contains(offline))
+        session.webAccess.toggle()
+        await session.apply(config(false)).value
+        XCTAssertEqual(session.systemText, offline,
+                       "a chat with a message was made again")
+        XCTAssertEqual(backend.crossed, 0)
+    }
+
+    private func answered() async throws -> (LaneBackend, Session) {
         let backend = LaneBackend()
         let session = laned(backend)
         backend.answer()
@@ -873,13 +966,15 @@ private struct SplitMix {
         await turn(session).value
         await session.memories.awaitOpen()
         try XCTSkipUnless(session.memories.isOpen, "no encoder pack")
+        return (backend, session)
+    }
+
+    func testAMessageThatWaitsForATitleSkipsTheNoteAfterIt() async throws {
+        let (backend, session) = try await answered()
         for hurries in [false, true] {
             backend.forget()
             backend.holdNextExtend()
-            session.runMetaTurns(titled: true, wantsFollowup: false,
-                                 conversation: LaneBackend.note,
-                                 onTitle: { _ in }, onFollowup: { _ in },
-                                 onNoted: {})
+            session.runMetaTurns([.title, .note(LaneBackend.note)]) { _ in }
             let reached = await backend.reached()
             XCTAssertTrue(reached, "no title was asked")
             if hurries { session.hurryMeta() }
@@ -888,6 +983,45 @@ private struct SplitMix {
             XCTAssertEqual(backend.fedText.contains("episode note"), !hurries)
         }
         XCTAssertEqual(backend.crossed, 0)
+    }
+
+    func testANoteCutByAMessageIsWrittenBeforeTheChatIsLeft() async throws {
+        let (backend, session) = try await answered()
+        backend.holdNextExtend()
+        session.runMetaTurns([.note(LaneBackend.note)]) { _ in }
+        let reached = await backend.reached()
+        XCTAssertTrue(reached, "no note was asked")
+        session.hurryMeta()
+        backend.release()
+        await session.awaitPrimed()
+        backend.forget()
+        await session.newChat(parking: nil, config(false)) { _ in }.value
+        await session.awaitPrimed()
+        XCTAssertTrue(backend.fedText.contains("episode note"),
+                      "the chat was left and the cut note was not written")
+        await session.memories.deleteForever(
+            ConversationNote.id(LaneBackend.note.conversation))
+        XCTAssertEqual(backend.crossed, 0)
+    }
+
+    func testATurnWithASoundFileDoesNotReplayAsText() async throws {
+        let session = laned(LaneBackend())
+        Ears.give(session)
+        let clip = ClipAttachment(
+            name: "Audio1", file: "a.wav",
+            url: URL(fileURLWithPath: "/tmp/lane-test-a.wav"),
+            isVideo: false, thumbnail: nil)
+        let sent = try XCTUnwrap(session.sendSoft(
+            typed: "what is this", display: "what is this", images: [],
+            clips: [clip], docs: [], budget: 280, labelled: true,
+            placeholder: false, thinkTokenCap: 200, thinkingActive: false))
+        for await _ in sent.events {}
+        let plan = Session.plan(
+            [sent.asked, Message(fromUser: false, text: "A song.")],
+            loaded: "lane-test", sees: true, stamps: [:])
+        if case .readOnly = plan {} else {
+            XCTFail("a turn with a sound file replays as a text turn")
+        }
     }
 
     func testATurnStoppedBeforeItEntersTheEngineNeverEntersIt() async throws {

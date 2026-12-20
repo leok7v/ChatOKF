@@ -2010,6 +2010,8 @@ GEMM_MM_ID_KERNEL(q5_k_gemm_mm_id_h, block_q5_K, half, 16, 256, dq_q5_k_h)
 GEMM_MM_ID_KERNEL(q6_k_gemm_mm_id_h, block_q6_K, half, 16, 256, dq_q6_k_h)
 GEMM_MM_ID_KERNEL(iq4_xs_gemm_mm_id_h, block_iq4_XS, half, 16, 256,
                   dq_iq4_xs_h)
+GEMM_MM_ID_KERNEL(q4_0_gemm_mm_id_h, block_q4_0, half, 2, 32, dq_q4_0_h)
+GEMM_MM_ID_KERNEL(q8_0_gemm_mm_id_h, block_q8_0, half, 2, 32, dq_q8_0_h)
 
 // The codebook types decode a whole sub-block and keep the staged half.
 template <typename D, typename Block>

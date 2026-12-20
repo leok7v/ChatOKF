@@ -7,9 +7,11 @@ public struct PlannedTurn: Sendable {
     public let answer: String
     public let soft: URL?
     public let images: [CGImage]
+    public let rounds: [LaidRound]
 
     public init(prompt: String, answer: String, soft: URL?,
-                images: [CGImage]) {
+                images: [CGImage], rounds: [LaidRound] = []) {
+        self.rounds = rounds
         self.prompt = prompt
         self.answer = answer
         self.soft = soft
@@ -29,7 +31,7 @@ extension Session {
     public func resumePlan(_ id: UUID, _ messages: [Message]) async
         -> ResumePlan {
         var out = ResumePlan.readOnly("no model is loaded")
-        if hasParked(id) {
+        if ggufBackend != nil, hasParked(id) {
             out = .parked
         } else if ggufBackend != nil {
             let urls = messages.compactMap { m in m.soft }
@@ -59,18 +61,22 @@ extension Session {
 
     nonisolated static func stampModel(_ stamp: String) -> String {
         var out = stamp
-        if let dot = stamp.range(of: ".", options: .backwards),
-           stamp.distance(from: dot.upperBound, to: stamp.endIndex) == 8 {
-            out = String(stamp[..<dot.lowerBound])
+        if let dot = stamp.range(of: ".", options: .backwards) {
+            let tail = stamp[dot.upperBound...]
+            if tail.count == 8 || tail == Session.noRevision {
+                out = String(stamp[..<dot.lowerBound])
+            }
         }
         return out
     }
 
     nonisolated public static func towerFamily(_ name: String) -> String {
-        var out = name
-        if name.hasPrefix("Qwen3.8-27B") { out = "Qwen3.8-27B" }
-        if out.hasSuffix("-MTP") { out = String(out.dropLast(4)) }
-        return out
+        Models.family(name)
+    }
+
+    nonisolated static func spokenMark(_ text: String) -> Bool {
+        text.range(of: "^Spoken, [0-9]+\\.[0-9]s$",
+                   options: .regularExpression) != nil
     }
 
     nonisolated static func plan(_ messages: [Message], loaded: String,
@@ -83,7 +89,8 @@ extension Session {
         while i < messages.count && why == nil && needs == nil {
             let m = messages[i]
             let next = i + 1 < messages.count ? messages[i + 1] : nil
-            let answer = next.map { n in n.fromUser ? "" : n.text } ?? ""
+            let answer = next.map { n in n.fromUser ? "" : n.replied } ?? ""
+            let rounds = next?.laidRounds ?? []
             if m.fromUser && !answer.isEmpty {
                 if let soft = m.soft {
                     if let stamp = stamps[soft] {
@@ -92,22 +99,25 @@ extension Session {
                             == Session.towerFamily(loaded) {
                             turns.append(PlannedTurn(
                                 prompt: m.laid, answer: answer, soft: soft,
-                                images: []))
+                                images: [], rounds: rounds))
                         } else {
                             needs = model
                         }
                     } else {
                         why = "its attachments were not kept"
                     }
-                } else if m.text.hasPrefix("Spoken,") {
+                } else if Session.spokenMark(m.text) {
                     why = "what was spoken was not kept"
+                } else if m.sound {
+                    why = "its attachments were not kept"
                 } else if !m.clips.isEmpty || !m.posters.isEmpty {
                     why = "its video was not kept"
                 } else if !m.images.isEmpty && !sees {
                     why = "needs a model that sees pictures"
                 } else {
                     turns.append(PlannedTurn(prompt: m.laid, answer: answer,
-                                             soft: nil, images: m.images))
+                                             soft: nil, images: m.images,
+                                             rounds: rounds))
                 }
             }
             i += 1
@@ -125,13 +135,14 @@ extension Session {
         return out
     }
 
-    public func replay(_ turns: [PlannedTurn], budget: Int,
-                       _ config: SessionConfig,
+    public func replay(_ turns: [PlannedTurn], of id: UUID? = nil,
+                       budget: Int, _ config: SessionConfig,
                        onEvent: @escaping @MainActor (TraceEvent) -> Void)
         async -> Bool {
         var out = false
         if ggufBackend != nil {
-            await newChatEngine(config, onEvent: onEvent)
+            await newChatEngine(config, as: id, onEvent: onEvent)
+            begun = true
             let chat = session
             let lane = inLane { await self.replayed(turns, budget) }
             out = await withTaskCancellationHandler {
@@ -177,6 +188,7 @@ extension Session {
         _ budget: Int) throws -> [ChatSession.ReplayTurn] {
         var out: [ChatSession.ReplayTurn] = []
         for turn in turns {
+            try Task.checkCancellation()
             var parts: [ContentPart] = []
             var spans: [SoftSpan] = []
             var labelled = true
@@ -188,6 +200,7 @@ extension Session {
                 labelled = file.labelled
             } else if let media {
                 for cg in turn.images {
+                    try Task.checkCancellation()
                     if let data = VisionPreprocess.jpeg(cg) {
                         let got = try media.image(data, budget: budget)
                         parts += got.parts
@@ -201,7 +214,7 @@ extension Session {
             }
             out.append(ChatSession.ReplayTurn(
                 prompt: prompt, answer: turn.answer, parts: parts,
-                spans: spans, labelled: labelled))
+                spans: spans, labelled: labelled, rounds: turn.rounds))
         }
         return out
     }

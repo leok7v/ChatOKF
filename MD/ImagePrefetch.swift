@@ -137,10 +137,3 @@ enum ImagePrefetch {
         await fetch(urls).compactMapValues(decode)
     }
 }
-
-public enum MarkdownImages {
-    public static func fetch(_ document: Markdown.Document)
-        async -> [URL: Data] {
-        await ImagePrefetch.fetch(document)
-    }
-}

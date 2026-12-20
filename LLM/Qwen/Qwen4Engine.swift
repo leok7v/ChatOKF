@@ -1,6 +1,6 @@
 import Foundation
 
-public final class Qwen4Engine {
+package final class Qwen4Engine {
     let model: QwenModel
     let cfg: QwenConfig
     let shape: Qwen4Shape
@@ -10,12 +10,12 @@ public final class Qwen4Engine {
     var history: [Float] = []
     var prev: [Int32] = []
     var index: [Int: Qwen4Math.IndexCache] = [:]
-    public private(set) var pos = 0
-    public var sampler: Sampler?
+    package private(set) var pos = 0
+    package var sampler: Sampler?
     var tapLayers: [Int] = []
     var taps: [Float] = []
 
-    public init(_ model: QwenModel) {
+    package init(_ model: QwenModel) {
         self.model = model
         cfg = model.cfg
         shape = model.cfg.q4!
@@ -23,7 +23,7 @@ public final class Qwen4Engine {
         reset()
     }
 
-    public func reset() {
+    package func reset() {
         pos = 0
         prev = []
         for il in 0..<cfg.nLayer {
@@ -39,13 +39,13 @@ public final class Qwen4Engine {
                           count: cols * shape.streams * cfg.nEmbd)
     }
 
-    public func extend(_ ids: [Int32]) -> Int32 {
+    package func extend(_ ids: [Int32]) -> Int32 {
         var hidden = [Float]()
         for id in ids { hidden = step(id) }
         return sampled(logits(hidden))
     }
 
-    public func decode(_ token: Int32) -> Int32 {
+    package func decode(_ token: Int32) -> Int32 {
         sampled(logits(step(token)))
     }
 
@@ -139,11 +139,11 @@ public final class Qwen4Engine {
                              nRot: cfg.nRot, base: cfg.ropeBase, eps: cfg.eps)
     }
 
-    public func logits(_ hidden: [Float]) -> [Float] {
+    package func logits(_ hidden: [Float]) -> [Float] {
         Qwen4Math.matvec(model.output, hidden)
     }
 
-    public struct Bookmark: @unchecked Sendable {
+    package struct Bookmark: @unchecked Sendable {
         let pos: Int
         let gdn: [Int: (conv: [Float], rec: [Float])]
         let kv: [Int: KVCache.Snapshot]
@@ -152,7 +152,7 @@ public final class Qwen4Engine {
         let index: [Int: Qwen4Math.IndexCache]
     }
 
-    public func bookmark() -> Bookmark {
+    package func bookmark() -> Bookmark {
         var g: [Int: (conv: [Float], rec: [Float])] = [:]
         for (il, s) in gdn { g[il] = (s.conv, s.rec) }
         var k: [Int: KVCache.Snapshot] = [:]
@@ -161,7 +161,7 @@ public final class Qwen4Engine {
                         prev: prev, index: index)
     }
 
-    public func restore(_ b: Bookmark) {
+    package func restore(_ b: Bookmark) {
         pos = b.pos
         history = b.history
         prev = b.prev
@@ -175,17 +175,17 @@ public final class Qwen4Engine {
 
     private var slots = Slots<Bookmark>()
 
-    public func mark() -> Int { slots.put(bookmark()) }
+    package func mark() -> Int { slots.put(bookmark()) }
 
-    public func back(_ slot: Int) {
+    package func back(_ slot: Int) {
         if let b = slots.get(slot) { restore(b) }
     }
 
-    public func hold(_ kept: [Int]) { slots.keep(kept) }
+    package func hold(_ kept: [Int]) { slots.keep(kept) }
 
-    public func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
+    package func restorable(_ slot: Int) -> Bool { slots.get(slot) != nil }
 
-    public func drop(_ slot: Int) { slots.drop(slot) }
+    package func drop(_ slot: Int) { slots.drop(slot) }
 }
 
 extension Qwen4Engine: Loom {}

@@ -36,6 +36,25 @@ import Testing
         #expect(Speech.defaultVoice.name == "Sarah")
     }
 
+    @Test func aTextWithNoSpacesBetweenWordsTakesTheShortChunk() {
+        let korean = "\u{C548}\u{B155}\u{D558}\u{C138}\u{C694}"
+        let japanese = "\u{4ECA}\u{65E5}\u{306F}"
+        #expect(chunkLimitOf(korean, "na") == koreanChunkLimit)
+        #expect(chunkLimitOf(japanese, "na") == koreanChunkLimit)
+        #expect(chunkLimitOf("Hello", "ko") == koreanChunkLimit)
+        #expect(chunkLimitOf("Hello", "ja") == koreanChunkLimit)
+        #expect(chunkLimitOf("Hello", "na") == chunkLimit)
+        #expect(chunkLimitOf("\u{041F}\u{0440}\u{0438}", "ru") == chunkLimit)
+    }
+
+    @Test func aDurationThatIsNotANumberGivesNoTrap() {
+        #expect(frameCount(.infinity, 3072) == frameLimit)
+        #expect(frameCount(.nan, 3072) == 0)
+        #expect(frameCount(-.infinity, 3072) == 0)
+        #expect(frameCount(1.0, 3072) == 15)
+        #expect(frameCount(1.0e9, 3072) == frameLimit)
+    }
+
     private static func tone(_ seconds: Double, _ level: Float) -> [Float] {
         [Float](repeating: level, count: Int(seconds * 44100))
     }

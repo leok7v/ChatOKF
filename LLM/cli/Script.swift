@@ -32,6 +32,7 @@ func scriptChats(_ path: String) -> [[ScriptLine]] {
 
 @MainActor func laid(_ session: ChatSession, _ line: ScriptLine,
                      _ answer: String, _ index: Int) async {
+    memoryDrill?.heard(line.prompt)
     let turn = ChatSession.ReplayTurn(
         prompt: dated(line.prompt, index), answer: answer, parts: [],
         spans: [], labelled: false)
@@ -47,7 +48,7 @@ func scriptChats(_ path: String) -> [[ScriptLine]] {
     let told = chat.contains { line in line.answer != nil }
     if told, let drill = memoryDrill {
         traceWrite(["chat": chat[0].chat, "today": chat[0].today,
-                    "kept": await drill.after(session)])
+                    "kept": await drill.after(session, whole: true)])
     }
 }
 
@@ -72,7 +73,7 @@ func scriptChats(_ path: String) -> [[ScriptLine]] {
     for (number, chat) in chats.enumerated() {
         Flags.moveToday(to: Flags.day(chat[0].today) ?? Flags.now())
         memoryDrill?.newChat()
-        let session = await makeSession(loaded)
+        let session = makeSession(loaded)
         for (index, line) in chat.enumerated() {
             await scriptStep(session, loaded, line, index)
         }

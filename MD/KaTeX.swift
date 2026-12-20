@@ -17,19 +17,13 @@ public enum MathError: Error, CustomStringConvertible {
 
 
 public struct MathSettings {
-    public enum TagSide { case left, right }
-
     /// Display style (`$$`) vs inline/text style (`$`).
     public var displayMode: Bool = true
     /// Base font size in points.
     public var fontSize: CGFloat = 20
     public var color: CGColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
-    /// Where `\tag{...}` is placed. `.left` reproduces LaTeX's `leqno`.
-    public var tagSide: TagSide = .right
     /// Minimum gap between the body and a `\tag`.
     public var tagGap: CGFloat = 32
-    /// If set, `\tag`s are pushed out to this total width.
-    public var tagColumnWidth: CGFloat? = nil
 
     public init() {}
 }
@@ -936,7 +930,6 @@ indirect enum Node {
 public enum TeXStyle: Int {
     case display = 0, text = 1, script = 2, scriptScript = 3
 
-    var isCramped: Bool { false }
     func sup() -> TeXStyle {
         self == .display || self == .text ? .script : .scriptScript
     }
@@ -1019,10 +1012,6 @@ final class Parser {
         return .array(rows: rows, gaps: gaps,
                       style: aligned ? .aligned : .gathered)
     }
-
-    private static let stoppers: Set<String> = [
-        "}", "&", "\\\\", "\\right", "\\end", "]",
-    ]
 
     private func atStop(_ stop: Set<String>) -> Bool {
         var result = true
@@ -1164,6 +1153,8 @@ final class Parser {
         return result
     }
 
+    static let maxDimension: CGFloat = 4096
+
     static func dimension(_ s: String) -> CGFloat? {
         var num = ""
         var unit = ""
@@ -1189,7 +1180,7 @@ final class Parser {
             case "mu": f = 10.0 / 18
             default: f = 1
             }
-            result = CGFloat(v) * f
+            result = min(max(CGFloat(v) * f, -maxDimension), maxDimension)
         }
         return result
     }
@@ -3019,20 +3010,29 @@ public struct MathLayout: @unchecked Sendable {
         ctx.restoreGState()
     }
 
-    /// Draw with `origin` on the baseline, at the left edge.
-    public func draw(in ctx: CGContext, baseline origin: CGPoint,
-                     color ink: CGColor? = nil, flipped: Bool = false) {
-        let y = flipped ? origin.y - ascent : origin.y + ascent
-        draw(in: ctx, at: CGPoint(x: origin.x, y: y),
-             color: ink, flipped: flipped)
+    static let maxRasterSide: CGFloat = 16384
+    static let maxRasterArea: CGFloat = 16_777_216
+
+    static func rasterSize(_ size: CGSize) -> (width: Int, height: Int) {
+        let w = size.width.rounded(.up)
+        let h = size.height.rounded(.up)
+        var result = (width: 0, height: 0)
+        if w > 0, h > 0, w <= maxRasterSide, h <= maxRasterSide,
+           w * h <= maxRasterArea {
+            result = (Int(w), Int(h))
+        }
+        return result
     }
 
     public func cgImage(scale: CGFloat = 2, padding: CGFloat = 8,
                         background: CGColor? = nil,
                         color ink: CGColor? = nil) -> CGImage? {
         var result: CGImage? = nil
-        let w = Int(((width + padding * 2) * scale).rounded(.up))
-        let h = Int(((height + padding * 2) * scale).rounded(.up))
+        let pixels = MathLayout.rasterSize(
+            CGSize(width: (width + padding * 2) * scale,
+                   height: (height + padding * 2) * scale))
+        let w = pixels.width
+        let h = pixels.height
         if w > 0, h > 0,
            let ctx = CGContext(
                data: nil, width: w, height: h, bitsPerComponent: 8,
@@ -3061,53 +3061,47 @@ public enum KaTeX {
         MathFontFile.lock.lock()
         defer { MathFontFile.lock.unlock() }
         let font = try MathFontFile.sharedLocked()
+        let size = try fontSize(settings)
         let nodes = try Parser.parse(tex)
         let layouter = Layouter(font: font)
         let opts = Opts(font: font,
                         style: settings.displayMode ? .display : .text,
                         cramped: false,
                         variant: .italic,
-                        base: settings.fontSize)
+                        base: size)
         let body = layouter.build(nodes, opts)
 
         var final = body
-        var bodyOrigin: CGFloat = 0
         if let tag = layouter.tagBox {
-            let gap = settings.tagGap
-            switch settings.tagSide {
-            case .right:
-                let natural = body.width + gap + tag.width
-                let total = settings.tagColumnWidth ?? natural
-                let pad = max(gap, total - body.width - tag.width)
-                final = Box.hbox([body, Box.kern(pad), tag])
-            case .left:
-                bodyOrigin = tag.width + gap
-                final = Box.hbox([tag, Box.kern(gap), body])
-            }
+            final = Box.hbox([body, Box.kern(settings.tagGap), tag])
         }
 
+        try refuseOversize(final)
         return MathLayout(width: final.width,
                           ascent: final.height,
                           descent: final.depth,
-                          bodyOrigin: bodyOrigin,
+                          bodyOrigin: 0,
                           box: final,
                           font: font,
                           color: settings.color)
     }
 
-    public static func cgImage(
-        _ tex: String, settings: MathSettings = MathSettings(),
-        scale: CGFloat = 2, padding: CGFloat = 8,
-        background: CGColor? = nil
-    ) throws -> CGImage? {
-        try layout(tex, settings: settings).cgImage(scale: scale,
-                                                    padding: padding,
-                                                    background: background)
+    static let maxFontSize: CGFloat = 1024
+    static let maxExtent: CGFloat = 4096
+
+    private static func fontSize(_ settings: MathSettings) throws -> CGFloat {
+        let size = settings.fontSize
+        if !(size > 0 && size <= maxFontSize) {
+            throw MathError.syntax("font size out of range", at: 0)
+        }
+        return size
     }
 
-    public static func measure(
-        _ tex: String, settings: MathSettings = MathSettings()
-    ) throws -> CGSize {
-        try layout(tex, settings: settings).size
+    private static func refuseOversize(_ box: Box) throws {
+        let extents = [box.width, box.height + box.depth]
+        if !extents.allSatisfy({ e in e.isFinite && abs(e) <= maxExtent }) {
+            throw MathError.syntax("formula larger than a page", at: 0)
+        }
     }
+
 }

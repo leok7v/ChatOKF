@@ -41,11 +41,18 @@ public enum Models {
         }.map { row in row.name }
     }
 
-    public static func band(gb: Int, phone: Bool) -> Set<String> {
+    public static func band(gb: Int, phone: Bool,
+                            trials: Bool = false) -> Set<String> {
         Set(rows.filter { row in
-            phone ? row.phone?.contains(gb) ?? false
-                  : row.mac.map { least in gb >= least } ?? false
+            (trials || !row.trial)
+                && (phone ? row.phone?.contains(gb) ?? false
+                          : row.mac.map { least in gb >= least } ?? false)
         }.map { row in row.name })
+    }
+
+    public static var trials: Bool {
+        get { UserDefaults.standard.bool(forKey: "experimental") }
+        set { UserDefaults.standard.set(newValue, forKey: "experimental") }
     }
 
     public static var every: [String] { known(phone: isOS) }
@@ -62,7 +69,8 @@ public enum Models {
     }
 
     public static var all: [String] {
-        let keep = band(gb: installedGB, phone: isOS).union(downloaded)
+        let keep = band(gb: installedGB, phone: isOS, trials: trials)
+            .union(downloaded)
         return every.filter { name in keep.contains(name) }
     }
 
@@ -80,12 +88,14 @@ public enum Models {
         let name: String
         let display: String
         var variant: String? = nil
+        var kin: String? = nil
         var blurb = Models.earlier
         var shift = ChatSession.ShiftMode.off
         var judges = true
         var simple = false
         var brief = false
         var thinks = false
+        var trial = false
         var phone: ClosedRange<Int>? = nil
         var mac: Int? = nil
         var keptPhone = false
@@ -113,6 +123,16 @@ public enum Models {
         Card(name: "Qwen4-35B-A3B", display: "Qwen4 35B",
              blurb: "Reads text, pictures and video. The largest, for a "
                  + "Mac with much memory.", mac: 48),
+        Card(name: "Qwen4-35B-A3B-Q8", display: "Qwen4 35B",
+             variant: "8-bit", kin: "Qwen4-35B-A3B",
+             blurb: "An experiment. Needs almost all the memory and slows "
+                 + "down in long conversations.", trial: true, mac: 48),
+        Card(name: "gemma-4-31B", display: "Gemma 31B",
+             blurb: "Understands pictures and video. Careful and slow.",
+             mac: 32),
+        Card(name: "gemma-4-26B-A4B", display: "Gemma 26B",
+             blurb: "Understands pictures and video. Quick for its size.",
+             mac: 24),
         Card(name: "gemma-4-12B", display: "Gemma 12B",
              blurb: "Understands pictures, sound and video. The most "
                  + "thorough.", mac: 16),
@@ -129,24 +149,25 @@ public enum Models {
         Card(name: "Qwen3.5-9B", display: "Qwen3.5 9B", shift: .soft,
              keptMac: true),
         Card(name: "Qwen3.8-27B-IQ1_S", display: "Qwen3.8 27B",
-             variant: "1-bit", keptMac: true),
+             variant: "1-bit", kin: qwen38, keptMac: true),
         Card(name: "Qwen3.8-27B-IQ2_XXS", display: "Qwen3.8 27B",
-             variant: "2-bit", keptMac: true),
+             variant: "2-bit", kin: qwen38, keptMac: true),
         Card(name: "Qwen3.8-27B-IQ3_XXS", display: "Qwen3.8 27B",
-             variant: "3-bit", keptMac: true),
+             variant: "3-bit", kin: qwen38, keptMac: true),
         Card(name: "Qwen3.8-27B-IQ4_XS", display: "Qwen3.8 27B",
-             variant: "4-bit IQ", keptMac: true),
+             variant: "4-bit IQ", kin: qwen38, keptMac: true),
         Card(name: "Qwen3.8-27B-Q4_K_S", display: "Qwen3.8 27B",
-             variant: "4-bit K", keptMac: true),
+             variant: "4-bit K", kin: qwen38, keptMac: true),
         Card(name: "Ternary-Bonsai-27B", display: "Bonsai 27B",
              keptMac: true),
         Card(name: "Ternary-Bonsai-1.7B", display: "Bonsai 1.7B",
              judges: false, simple: true, keptPhone: true, keptMac: true),
         Card(name: "Ternary-Bonsai-2-27B", display: "Bonsai2 27B",
              shift: .soft, keptMac: true),
-        Card(name: "gemma-4-E2B-MTP", display: "Gemma E2B"),
-        Card(name: "gemma-4-E4B-MTP", display: "Gemma E4B"),
-        Card(name: "gemma-4-12B-MTP", display: "Gemma 12B"),
+        Card(name: "gemma-4-E2B-MTP", display: "Gemma E2B", kin: e2b),
+        Card(name: "gemma-4-E4B-MTP", display: "Gemma E4B", kin: e4b),
+        Card(name: "gemma-4-12B-MTP", display: "Gemma 12B",
+             kin: "gemma-4-12B"),
     ]
 
     static let cards: [String: Card] = Dictionary(
@@ -196,6 +217,7 @@ public enum Models {
     public static func beyond(_ offered: [String]) -> [String] {
         shown.filter { name in
             !offered.contains(name) && (isOS || name != e2b)
+                && (trials || cards[name]?.trial != true)
         }.sorted { a, b in
             (ModelCatalog.source(a)?.bytes ?? 0)
                 < (ModelCatalog.source(b)?.bytes ?? 0)
@@ -210,11 +232,10 @@ public enum Models {
     private static let e2b = "gemma-4-E2B"
     private static let e4b = "gemma-4-E4B"
 
-    private static func family(_ name: String) -> String {
-        var out = name
-        if name.hasPrefix("Qwen3.8-27B") { out = "Qwen3.8-27B" }
-        if name.hasSuffix(mtp) { out = String(name.dropLast(mtp.count)) }
-        return out
+    private static let qwen38 = "Qwen3.8-27B"
+
+    public static func family(_ name: String) -> String {
+        cards[name]?.kin ?? name
     }
 
     private static let mtp = "-MTP"

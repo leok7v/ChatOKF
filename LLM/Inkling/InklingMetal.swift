@@ -1,9 +1,9 @@
 import Foundation
 import Metal
 
-public final class InklingMetal {
+package final class InklingMetal {
 
-    public struct Bookmark: @unchecked Sendable {
+    package struct Bookmark: @unchecked Sendable {
         let pos: Int
         let past: [[[Float]]]
         let mark: [Float]?
@@ -17,33 +17,35 @@ public final class InklingMetal {
     }
 
     let model: InklingModel
-    public let cfg: InklingConfig
+    package let cfg: InklingConfig
     let ctx: MetalContext
     var serial = false
     lazy var area = ArgArea(ctx)
-    private lazy var wires = Wires(ctx: ctx, scratch: InkSlot.count(cfg))
+    private(set) lazy var wires = Wires(
+        ctx: ctx, scratch: InkSlot.count(cfg))
     private lazy var steps = InkBuilder.steps(cfg)
     private lazy var lasting = past.flatMap { slot in slot }
-    private var graphs: [Int: Graph] = [:]
+    private(set) var graphs: [Int: Graph] = [:]
     private var ran: Graph?
     private var blocks: [Int: Int] = [:]
     private var frame: GraphFrame?
     private var argued = 0
     private var cb: MTLCommandBuffer?
     private var e: MTLComputeCommandEncoder?
-    public private(set) var pos = 0
-    public private(set) var refusal: EngineError?
-    public var sampler: Sampler?
+    package private(set) var pos = 0
+    private var refused: EngineError?
+    package var refusal: EngineError? { spool.faulted ? .fault : refused }
+    package var sampler: Sampler?
     var tap: ((String, Int, [Float]) -> Void)?
-    private let stopSignal = MetalStopSignal()
+    package let work: GPUWork
     let capacity: Int
     let batch: Int
     let half: Bool
     var width: Int
     private var count = 1
 
-    public static let widest = 512
-    public static let start = 4096
+    package static let widest = 512
+    package static let start = 4096
     private var size: Int
     private let grows: [Bool]
     static let chunk = 128
@@ -64,7 +66,7 @@ public final class InklingMetal {
         }
     }
 
-    public static func cost(_ c: InklingConfig,
+    package static func cost(_ c: InklingConfig,
                             batch: Int = InklingMetal.widest,
                             half: Bool) -> MemoryCost {
         let each = half ? 2 : 4
@@ -108,9 +110,10 @@ public final class InklingMetal {
     private var reached = 0
     private(set) var head: InklingDraftMetal?
     private var armed = 0
-    public var spool = Spool()
-    public var recovery: Recovery { .marksWhenHot }
-    public var room: Int { capacity - pos }
+    private var owed: Int?
+    package var spool = Spool()
+    package var recovery: Recovery { .marksWhenHot }
+    package var room: Int { capacity - pos }
     private var cycleMark: Bookmark?
     private var pending: (mark: Bookmark, width: Int)?
     private var verifyRows: [[Float]] = []
@@ -123,7 +126,6 @@ public final class InklingMetal {
     private var held: [Pin] = []
     private var pins: [Pin] = []
     private var fresh: [Pin] = []
-    private var gpuFault = false
     private var lost = false
     private var spare: [[MTLBuffer?]] = []
     private let attn: MTLBuffer
@@ -151,7 +153,7 @@ public final class InklingMetal {
     private let hidden: MTLBuffer
     private let logitsBuf: MTLBuffer
 
-    public init(path: String, capacity: Int = 2048,
+    package init(path: String, capacity: Int = 2048,
                 batch: Int = InklingMetal.widest,
                 half: Bool = false,
                 start: Int = InklingMetal.start) throws {
@@ -173,6 +175,7 @@ public final class InklingMetal {
         let c = m.cfg
         let context = try MetalContext(m.gguf)
         ctx = context
+        work = GPUWork(context)
         try context.prewarm(KernelFamily.inkling)
         let n = c.nEmbd
         let f = { (count: Int) in context.makeF32(count) }
@@ -254,12 +257,9 @@ public final class InklingMetal {
         return b
     }
 
-    public func requestStop() { stopSignal.raise() }
-    public func shouldStop() -> Bool { stopSignal.raisedNow }
+    package var softTokens: Bool { ctx.matrixUnits }
 
-    public var softTokens: Bool { ctx.matrixUnits }
-
-    public func reset() {
+    package func reset() {
         pos = 0
         reached = 0
         low = 0
@@ -268,13 +268,14 @@ public final class InklingMetal {
         marked = nil
         held = []
         head?.truncate(to: 0)
+        slots.cut(to: 0)
         recycle()
         forget()
-        stopSignal.clear()
+        work.stop.clear()
         for slot in past { for b in slot { _ = InklingMetal.zeroed(b) } }
     }
 
-    public func bookmark() -> Bookmark {
+    package func bookmark() -> Bookmark {
         flush()
         return snapshot(mark: head?.markRow(at: pos))
     }
@@ -372,22 +373,25 @@ public final class InklingMetal {
         }
     }
 
-    public func retain(from at: Int) {
+    package func retain(from at: Int) {
         marked = pin(at)
         recycle()
     }
 
     private var slots = Slots<Bookmark>()
 
-    public func mark() -> Int { slots.put(bookmark()) }
+    package func mark() -> Int { slots.put(bookmark(), at: pos) }
 
-    public func back(_ slot: Int) {
-        if let b = slots.get(slot) { restore(b) }
+    package func back(_ slot: Int) {
+        if let b = slots.get(slot) {
+            restore(b)
+            slots.cut(to: pos)
+        }
     }
 
-    public func drop(_ slot: Int) { slots.drop(slot) }
+    package func drop(_ slot: Int) { slots.drop(slot) }
 
-    public func hold(_ kept: [Int]) {
+    package func hold(_ kept: [Int]) {
         slots.keep(kept)
         held = slots.values(kept).reduce(into: [Pin]()) { out, b in
             let p = pin(b.pos)
@@ -396,17 +400,17 @@ public final class InklingMetal {
         recycle()
     }
 
-    public func restorable(_ slot: Int) -> Bool {
+    package func restorable(_ slot: Int) -> Bool {
         slots.get(slot).map { b in restorable(b) } ?? false
     }
 
-    public func restorable(_ b: Bookmark) -> Bool {
+    package func restorable(_ b: Bookmark) -> Bool {
         intact(b.pos) || pins.contains { p in
             p.at == b.pos && !p.dead && p.saved != nil && b.pos <= top
         }
     }
 
-    public func restore(_ b: Bookmark) {
+    package func restore(_ b: Bookmark) {
         spool.queue = []
         cycleMark = nil
         Lookup.rewind(&spool.look, to: b.pos)
@@ -507,13 +511,10 @@ public final class InklingMetal {
         top = pos
     }
 
-    public func fail() {
-        refusal = .stopped
-        stopSignal.raise()
+    package func fail() {
+        refused = .stopped
+        work.stop.raise()
     }
-
-    public func drainGPUSeconds() -> Double { ctx.clock.drain() }
-    public var gpuSeconds: Double { ctx.clock.elapsed }
 
     private var enc: MetalEnc?
 
@@ -534,11 +535,9 @@ public final class InklingMetal {
         if let e, let cb {
             e.endEncoding()
             let began = Date()
-            cb.commit()
-            if !GPUGate.shared.settled([cb], what ?? "inkling", ctx,
-                                       touching: [:]) {
-                gpuFault = true
-            }
+            work.send(cb)
+            let ok = work.settle(what ?? "inkling", touching: [:])
+            if !ok, let owed { head?.truncate(to: owed) }
             split?["wait", default: 0] += Date().timeIntervalSince(began)
             split?["gpu", default: 0] += cb.gpuEndTime - cb.gpuStartTime
             if let what {
@@ -549,6 +548,7 @@ public final class InklingMetal {
         cb = nil
         enc = nil
         argued = 0
+        owed = nil
     }
 
     private func peek(_ name: String, _ slot: Int, _ b: MTLBuffer,
@@ -595,7 +595,7 @@ public final class InklingMetal {
         grow(pos + count)
         precondition(pos + count <= size,
                      "the keys did not grow to \(pos + count) rows")
-        GPUGate.shared.pace()
+        work.pace()
         secure(count)
         timed("embed") {
             for (t, token) in tokens.enumerated() {
@@ -798,7 +798,7 @@ public final class InklingMetal {
         if let head, !trailed { head.commit(rows: count, at: pos) }
     }
 
-    public func logits() -> [Float] { logits(row: count - 1) }
+    package func logits() -> [Float] { logits(row: count - 1) }
 
     var rows: Int { count }
 
@@ -819,19 +819,17 @@ public final class InklingMetal {
         return timed("read") { Array(logitsBuf.f32(cfg.nVocab)) }
     }
 
-    public var span: Int {
+    package var span: Int {
         max(1, min(width, batch,
                    ctx.matrixUnits ? width : MetalEnc.narrowMax))
     }
 
-    public func resume() { stopSignal.clear() }
-
-    public func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
+    package func begin(_ ids: [Int32], soft: [SoftSpan]) -> Bool {
         flush()
         return admit(ids.count)
     }
 
-    public func lay(_ ids: [Int32], at i: Int, most: Int,
+    package func lay(_ ids: [Int32], at i: Int, most: Int,
                     row: (Int, Int32) -> [Float]?) -> Int {
         let n = min(most, ids.count - i)
         let soft = (0..<n).map { j in row(i + j, ids[i + j]) }
@@ -850,31 +848,31 @@ public final class InklingMetal {
         return placed
     }
 
-    public func close(_ laid: ArraySlice<Int32>, at position: Int) {
+    package func close(_ laid: ArraySlice<Int32>, at position: Int) {
         cycleMark = nil
     }
 
-    public func admit(_ rows: Int) -> Bool {
-        refusal = lost ? .stopped : nil
-        if pos + rows > capacity { refusal = .contextFull }
-        return refusal == nil
+    package func admit(_ rows: Int) -> Bool {
+        refused = lost ? .stopped : nil
+        if pos + rows > capacity { refused = .contextFull }
+        return refused == nil
     }
 
-    public func pick(_ logits: [Float]) -> Int32 {
+    package func pick(_ logits: [Float]) -> Int32 {
         timed("pick") { sampled(logits) }
     }
 
-    public func read() -> [Float]? {
+    package func read() -> [Float]? {
         gpuFault = false
         let all = logits()
         return gpuFault ? nil : all
     }
 
-    public func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
+    package func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
         arm(l.longest)
-        spool.look.lookup = l
-        spool.look.stops = stops
-        forget()
+        Lookup.load(&spool.look, l, stops: stops, at: pos)
+        spool.queue = []
+        cycleMark = nil
     }
 
     private func arm(_ longest: Int) {
@@ -893,7 +891,7 @@ public final class InklingMetal {
         }
     }
 
-    public func loadHead(path: String, drafts: Int,
+    package func loadHead(path: String, drafts: Int,
                          slack: Int? = nil) throws {
         flush()
         head = try InklingDraftMetal(
@@ -909,7 +907,7 @@ public final class InklingMetal {
         cycleMark = nil
     }
 
-    public func draft(_ token: Int32) -> [Int32] {
+    package func draft(_ token: Int32) -> [Int32] {
         var out: [Int32] = []
         if let head, head.ready(at: pos), pos + head.most + 1 < capacity {
             out = head.draft(anchor: token, count: head.most)
@@ -949,7 +947,7 @@ public final class InklingMetal {
         head?.remark(tap: tokens - 1, at: pos)
     }
 
-    public func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
+    package func verify(_ token: Int32, _ drafts: [Int32]) -> [Int32]? {
         let mark = snapshot()
         let fed = [token] + drafts
         var out: [Int32]? = nil
@@ -969,13 +967,14 @@ public final class InklingMetal {
         return out
     }
 
-    public func picked(_ k: Int) -> Int32 { sampled(verifyRows[k]) }
+    package func picked(_ k: Int) -> Int32 { sampled(verifyRows[k]) }
 
     var verified: [[Float]] { verifyRows }
 
-    public func keep(_ rows: Int) -> Bool {
+    package func keep(_ rows: Int) -> Bool {
         if let p = pending {
             if rows < p.width { keep(rows, after: p.mark) }
+            owed = owed ?? p.mark.pos
             head?.commit(rows: rows, at: p.mark.pos)
             cycleMark = p.mark
         }
@@ -983,18 +982,17 @@ public final class InklingMetal {
         return true
     }
 
-    public func retract(queued: Int, taken: Int) -> Dropped {
-        if let mark = cycleMark, queued > 0, pos > mark.pos + taken {
-            keep(taken, after: mark)
-            if spool.look.end > pos {
-                Lookup.rewind(&spool.look, to: max(spool.look.base, pos))
-            }
+    package func cut(to position: Int) -> Bool {
+        var whole = false
+        if let mark = cycleMark, position > mark.pos {
+            keep(position - mark.pos, after: mark)
+            whole = true
         }
         cycleMark = nil
-        return .cleared
+        return whole
     }
 
-    public func single(_ token: Int32) -> [Float]? {
+    package func single(_ token: Int32) -> [Float]? {
         var out: [Float]? = nil
         cycleMark = nil
         if grown(1) {
@@ -1021,98 +1019,41 @@ extension InklingMetal {
         (wraps(slot) ? max(0, pos - cfg.window) : 0)..<pos
     }
 
-    private func runs(_ rows: Range<Int>,
-                      ring: Int) -> [(at: Int, count: Int)] {
-        let first = rows.isEmpty ? 0 : rows.lowerBound % ring
-        let head = min(rows.count, ring - first)
-        return [(first, head), (0, rows.count - head)].filter { r in
-            r.count > 0
-        }
+    private func pieces(_ slot: Int) -> (keys: [ByteRun], values: [ByteRun]) {
+        let c = cfg, rows = live(slot), ring = rings[slot]
+        return (LiveRows.bytes(rows, ring: ring, bands: c.nHeadKV,
+                               each: c.headDim * wide),
+                LiveRows.bytes(rows, ring: ring, bands: c.kvDim, each: wide))
     }
 
-    private func pieces(_ slot: Int) -> (keys: [(at: Int, count: Int)],
-                                         values: [(at: Int, count: Int)]) {
-        let c = cfg
-        let ring = rings[slot]
-        let parts = runs(live(slot), ring: ring)
-        var k: [(at: Int, count: Int)] = []
-        var v: [(at: Int, count: Int)] = []
-        for head in 0..<c.nHeadKV {
-            for part in parts {
-                k.append(((head * ring + part.at) * c.headDim * wide,
-                          part.count * c.headDim * wide))
-            }
-        }
-        for row in 0..<c.kvDim {
-            for part in parts {
-                v.append(((row * ring + part.at) * wide, part.count * wide))
-            }
-        }
-        return (k, v)
-    }
-
-    private func block(_ b: MTLBuffer,
-                       _ parts: [(at: Int, count: Int)]) -> Data {
-        var out = Data()
-        let total = parts.reduce(0) { sum, part in sum + part.count }
-        StateBytes.putInt(&out, total)
-        out.reserveCapacity(total + 8)
-        for part in parts {
-            out.append((b.contents() + part.at)
-                .assumingMemoryBound(to: UInt8.self), count: part.count)
-        }
-        return out
+    private var stateNumbers: [Int] {
+        [cfg.slots, cfg.kvDim, cfg.window, cfg.taps, wide]
     }
 
     private func write(_ dir: URL) throws {
         flush()
-        let c = cfg
-        let url = dir.appendingPathComponent("state")
-        let part = dir.appendingPathComponent("state.part")
-        FileManager.default.createFile(atPath: part.path, contents: nil)
-        let file = try FileHandle(forWritingTo: part)
-        var head = Data()
-        StateBytes.putHeader(&head)
-        for v in [InklingMetal.stateTag, c.slots, c.kvDim, c.window, c.taps,
-                  wide, pos] {
-            StateBytes.putInt(&head, v)
-        }
-        for slot in past {
-            for b in slot { StateBytes.putRaw(&head, b.contents(), b.length) }
-        }
-        try file.write(contentsOf: head)
-        for slot in 0..<c.slots {
-            let parts = pieces(slot)
-            try file.write(contentsOf: block(keys[slot], parts.keys))
-            try file.write(contentsOf: block(values[slot], parts.values))
-        }
-        try file.close()
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: part)
-        try self.head?.write(dir, at: pos)
-    }
-
-    private func fill(_ b: MTLBuffer, _ parts: [(at: Int, count: Int)],
-                      from r: inout StateBytes.Reader) -> Bool {
-        let src = r.bytes()
-        let total = parts.reduce(0) { sum, part in sum + part.count }
-        var at = 0
-        if src.count == total {
-            for part in parts {
-                _ = memcpy(b.contents() + part.at, src.baseAddress! + at,
-                           part.count)
-                at += part.count
+        try LiveRows.save("state", in: dir, tag: InklingMetal.stateTag,
+                          stateNumbers + [pos]) { file in
+            for b in lasting {
+                var out = Data()
+                StateBytes.putRaw(&out, b.contents(), b.length)
+                try file.write(contentsOf: out)
+            }
+            for slot in 0..<cfg.slots {
+                let parts = pieces(slot)
+                try file.write(contentsOf: LiveRows.block(
+                    keys[slot].contents(), parts.keys))
+                try file.write(contentsOf: LiveRows.block(
+                    values[slot].contents(), parts.values))
             }
         }
-        return src.count == total
+        try head?.write(dir, at: pos)
     }
 
     private func load(_ r: inout StateBytes.Reader) -> Bool {
         let c = cfg
-        var same = true
-        for v in [InklingMetal.stateTag, c.slots, c.kvDim, c.window, c.taps,
-                  wide] {
-            same = r.int() == v && same
-        }
+        var same = LiveRows.matches(&r, tag: InklingMetal.stateTag,
+                                    stateNumbers)
         let at = r.int()
         same = same && at >= 0 && at <= capacity
         if same {
@@ -1127,16 +1068,19 @@ extension InklingMetal {
             }
             for slot in 0..<c.slots where same {
                 let parts = pieces(slot)
-                same = fill(keys[slot], parts.keys, from: &r)
-                    && fill(values[slot], parts.values, from: &r)
+                same = LiveRows.fill(keys[slot].contents(), parts.keys,
+                                     from: &r)
+                    && LiveRows.fill(values[slot].contents(), parts.values,
+                                     from: &r)
             }
         }
         return same
     }
 
-    public func attach(_ dir: URL) throws {
+    package func attach(_ dir: URL) throws {
         flush()
         reset()
+        slots.keep([])
         let url = dir.appendingPathComponent("state")
         if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
             let whole = StateBytes.read(data) { r in load(&r) }
@@ -1152,20 +1096,20 @@ extension InklingMetal {
         }
     }
 
-    public func flush(_ dir: URL) throws { try write(dir) }
+    package func flush(_ dir: URL) throws { try write(dir) }
 
-    public func export(_ dir: URL) throws {
+    package func export(_ dir: URL) throws {
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
         try write(dir)
     }
 
-    public func detach() {
+    package func detach() {
         flush()
         reset()
     }
 
-    public var stateBytes: Int {
+    package var stateBytes: Int {
         let fixed = past.reduce(0) { sum, slot in
             sum + slot.reduce(0) { part, b in part + b.length }
         }
@@ -1175,4 +1119,21 @@ extension InklingMetal {
     }
 }
 
-extension InklingMetal: Steps {}
+extension InklingMetal: MetalSteps {}
+
+extension InklingMetal: Costed {
+
+    var costParts: CostParts {
+        let c = cfg, row = 2 * c.kvDim * wide
+        let windowed = (0..<c.slots).filter { slot in !grows[slot] }
+        let made = windowed.reduce(0) { sum, slot in sum + rings[slot] } * row
+        let saved = windowed.count * c.window * row
+        return CostParts(
+            keys: InklingMetal.cost(c, batch: batch, half: half),
+            later: MemoryCost(
+                row: head?.grownRow ?? 0,
+                fixed: (MemoryCost.marks - InklingMetal.windows) * saved
+                    - made),
+            mark: lasting.reduce(c.nEmbd * 4) { sum, b in sum + b.length })
+    }
+}

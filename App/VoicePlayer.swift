@@ -20,17 +20,22 @@ final class VoicePlayer: @unchecked Sendable {
     private let nodeQueue = DispatchQueue(label: "chatokf.tts.node",
                                           qos: .default)
     private var speech: Speech?
-    private var unsynthesized: [(text: String, tag: Int)] = []
+    private var unsynthesized: [Entry] = []
     private var bufferedTags: [Int] = []
     private var pending: [Scheduled] = []
     private var nextSerial = 0
+
+    private struct Entry {
+        let text: String
+        let tag: Int
+        let voice: String
+        let speed: Float
+    }
 
     private struct Scheduled {
         let serial: Int
         let buffer: AVAudioPCMBuffer
         let mark: Int
-        let voice: String
-        let speed: Float
     }
     private var synthesizing = 0
     private var buffered = 0
@@ -49,12 +54,17 @@ final class VoicePlayer: @unchecked Sendable {
     private var demoHost: UInt64 = 0
     private var demoWritten = 0.0
     private var demoConverter: AVAudioConverter?
+    private var watch: Microphone.Watch?
 
     static let speechFloorDefault = 3
     static let speechFloorGB = Flags.int("speech-floor")
         ?? VoicePlayer.speechFloorDefault
 
-    init?() {
+    typealias Synth = @Sendable (String, String, Float) -> [Float]
+    private let synth: Synth?
+
+    init?(synth: Synth? = nil) {
+        self.synth = synth
         let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                 sampleRate: Double(Speech.sampleRate),
                                 channels: 1, interleaved: false)
@@ -62,18 +72,39 @@ final class VoicePlayer: @unchecked Sendable {
             format = fmt
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: fmt)
-            NotificationCenter.default.addObserver(
-                forName: .AVAudioEngineConfigurationChange, object: engine,
-                queue: nil) { [weak self] _ in self?.recover() }
-            AudioSession.onInterruption { [weak self] in
-                if self?.duplex == true {
-                    self?.log("audio interrupted in duplex, the "
-                              + "conversation ends")
-                    self?.onDuplexLost?()
-                }
+            watch = Microphone.Watch(engine) { [weak self] in
+                self?.recover()
+            }
+            AudioSession.onInterruption { [weak self] began in
+                self?.interrupted(began)
             }
         } else {
             return nil
+        }
+    }
+
+    enum Reaction { case ends, replays, waits }
+
+    static func reaction(began: Bool, duplex: Bool) -> Reaction {
+        var out = Reaction.waits
+        if began && duplex {
+            out = .ends
+        } else if !began && !duplex {
+            out = .replays
+        }
+        return out
+    }
+
+    private func interrupted(_ began: Bool) {
+        switch VoicePlayer.reaction(began: began, duplex: duplex) {
+        case .ends:
+            log("audio interrupted in duplex, the conversation ends")
+            onDuplexLost?()
+        case .replays:
+            log("the interruption ended, the read goes on")
+            recover()
+        case .waits:
+            break
         }
     }
 
@@ -102,11 +133,11 @@ final class VoicePlayer: @unchecked Sendable {
                 self.node.reset()
                 if wasRunning || !lost.isEmpty {
                     self.startEngine()
-                    for item in lost {
-                        self.scheduleKept(item.buffer, mark: item.mark,
-                                          voice: item.voice, speed: item.speed)
+                    for item in lost where self.engine.isRunning {
+                        self.scheduleKept(item.buffer, mark: item.mark)
                     }
                     if !paused, self.engine.isRunning { self.node.play() }
+                    if !self.engine.isRunning { self.silenced() }
                 }
             } else if let self, kept, !self.engine.isRunning {
                 if (try? self.engine.start()) != nil {
@@ -119,18 +150,15 @@ final class VoicePlayer: @unchecked Sendable {
         }
     }
 
-    private func scheduleKept(_ buffer: AVAudioPCMBuffer, mark: Int,
-                              voice: String, speed: Float) {
+    private func scheduleKept(_ buffer: AVAudioPCMBuffer, mark: Int) {
         lock.lock()
         nextSerial += 1
         let serial = nextSerial
-        pending.append(Scheduled(serial: serial, buffer: buffer, mark: mark,
-                                 voice: voice, speed: speed))
+        pending.append(Scheduled(serial: serial, buffer: buffer, mark: mark))
         lock.unlock()
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) {
             [weak self] _ in
-            self?.finished(serial: serial, mark: mark, voice: voice,
-                           speed: speed)
+            self?.finished(serial: serial, mark: mark)
         }
     }
 
@@ -193,11 +221,12 @@ final class VoicePlayer: @unchecked Sendable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             lock.lock()
-            unsynthesized.append((trimmed, tag))
+            unsynthesized.append(Entry(text: trimmed, tag: tag, voice: voice,
+                                       speed: speed))
             lock.unlock()
             log("enqueue \(trimmed.count) chars | \(counts())")
             nodeQueue.async { [weak self] in self?.startEngine() }
-            pump(voice: voice, speed: speed)
+            pump()
         }
     }
 
@@ -365,7 +394,10 @@ final class VoicePlayer: @unchecked Sendable {
 
     func endDuplex() {
         stop()
-        nodeQueue.sync { closeDuplex() }
+        lock.lock()
+        duplexOn = false
+        lock.unlock()
+        nodeQueue.async { [self] in closeDuplex() }
     }
 
     private func closeDuplex() {
@@ -422,7 +454,7 @@ final class VoicePlayer: @unchecked Sendable {
         log("resume | \(counts())")
     }
 
-    private func pump(voice: String, speed: Float) {
+    private func pump() {
         lock.lock()
         let room = synthesizing + buffered < VoicePlayer.readAhead
         let next = (room && !unsynthesized.isEmpty)
@@ -433,35 +465,40 @@ final class VoicePlayer: @unchecked Sendable {
         if let next {
             notify()
             synthQueue.async { [weak self] in
-                self?.render(next.text, tag: next.tag, voice: voice,
-                             speed: speed, mark: mark)
+                self?.render(next, mark: mark)
             }
         }
     }
 
-    private func render(_ text: String, tag: Int, voice: String,
-                        speed: Float, mark: Int) {
-        let picked = Speech.voice(named: voice)
-        let t0 = Date()
-        let whole = ready()?.synthesize(
-            text, voice: picked, speed: speed,
-            language: Flags.value("tts-lang") ?? "na",
+    private func spoken(_ entry: Entry, mark: Int) -> [Float] {
+        synth?(entry.text, entry.voice, entry.speed) ?? ready()?.synthesize(
+            entry.text, voice: Speech.voice(named: entry.voice),
+            speed: entry.speed, language: Flags.value("tts-lang") ?? "na",
             abandon: { [weak self] in self?.superseded(mark) ?? true }) ?? []
+    }
+
+    private func render(_ entry: Entry, mark: Int) {
+        let t0 = Date()
+        let whole = spoken(entry, mark: mark)
         let pcm = Speech.trimmed(whole)
+        let buffer = filled(pcm)
         lock.lock()
         synthesizing -= 1
         let stale = mark != epoch
+        let live = !stale && buffer != nil
+        if live { buffered += 1; bufferedTags.append(entry.tag) }
+        let paused = isPaused
         lock.unlock()
         log(String(format: "render %d chars -> %d samples of %d in %.2fs, "
-                   + "%@, %@ | %@", text.count, pcm.count, whole.count,
+                   + "%@, %@ | %@", entry.text.count, pcm.count, whole.count,
                    Date().timeIntervalSince(t0), stale ? "STALE" : "live",
                    VoicePlayer.memory(), counts()))
-        if !stale && !pcm.isEmpty {
-            schedule(pcm, tag: tag, mark: mark, voice: voice, speed: speed)
-        } else {
-            notify()
-            pump(voice: voice, speed: speed)
+        if let buffer, live {
+            nodeQueue.sync { play(buffer, mark: mark, paused: paused) }
         }
+        notify()
+        if live { notifySpeaking() }
+        pump()
     }
 
     private func superseded(_ mark: Int) -> Bool {
@@ -470,39 +507,40 @@ final class VoicePlayer: @unchecked Sendable {
         return mark != epoch
     }
 
-    private func schedule(_ pcm: [Float], tag: Int, mark: Int, voice: String,
-                          speed: Float) {
+    private func filled(_ pcm: [Float]) -> AVAudioPCMBuffer? {
         let frames = AVAudioFrameCount(pcm.count)
-        let buffer = AVAudioPCMBuffer(pcmFormat: format,
-                                      frameCapacity: frames)
+        let buffer = pcm.isEmpty ? nil
+            : AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)
         if let buffer, let channel = buffer.floatChannelData {
             buffer.frameLength = frames
             pcm.withUnsafeBufferPointer { src in
                 channel[0].update(from: src.baseAddress!, count: pcm.count)
             }
-            lock.lock()
-            let live = mark == epoch
-            if live { buffered += 1; bufferedTags.append(tag) }
-            let paused = isPaused
-            lock.unlock()
-            if live {
-                nodeQueue.sync {
-                    startEngine()
-                    if !superseded(mark) {
-                        scheduleKept(buffer, mark: mark, voice: voice,
-                                     speed: speed)
-                        if !paused, engine.isRunning { node.play() }
-                    }
-                }
-            }
-            notify()
-            notifySpeaking()
         }
-        pump(voice: voice, speed: speed)
+        return buffer
     }
 
-    private func finished(serial: Int, mark: Int, voice: String,
-                          speed: Float) {
+    private func play(_ buffer: AVAudioPCMBuffer, mark: Int, paused: Bool) {
+        startEngine()
+        if !superseded(mark), engine.isRunning {
+            scheduleKept(buffer, mark: mark)
+            if !paused { node.play() }
+        } else if !engine.isRunning {
+            silenced()
+        }
+    }
+
+    private func silenced() {
+        lock.lock()
+        pending.removeAll()
+        buffered = 0
+        bufferedTags.removeAll()
+        lock.unlock()
+        notify()
+        notifySpeaking()
+    }
+
+    private func finished(serial: Int, mark: Int) {
         lock.lock()
         let played = pending.firstIndex { item in item.serial == serial }
         if let played {
@@ -515,7 +553,7 @@ final class VoicePlayer: @unchecked Sendable {
         lock.unlock()
         notify()
         notifySpeaking()
-        pump(voice: voice, speed: speed)
+        pump()
     }
 
     private func startEngine() {

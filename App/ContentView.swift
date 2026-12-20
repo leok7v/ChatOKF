@@ -18,12 +18,11 @@ struct ContentView: View {
         codeSize: isOS ? 12 : 10,
         headingSizes: isOS ? [18, 16, 15, 14, 14, 14]
                            : [16, 14, 13, 12, 12, 12],
-        textColor: Color(white: 0.53),
         secondaryColor: Color(white: 0.6),
         highlightCode: false)
     @ScaledMetric(relativeTo: .body) private var typeScale: CGFloat = 1
 
-    private var textScale: CGFloat { typeScale * model.textScale }
+    private var textScale: CGFloat { typeScale * model.zoom.scale }
 
     static func scaled(_ s: MarkdownStyle, by k: CGFloat) -> MarkdownStyle {
         var out = s
@@ -32,7 +31,6 @@ struct ContentView: View {
         out.headingSizes = s.headingSizes.map { size in size * k }
         out.blockSpacing = s.blockSpacing * k
         out.paragraphSpacing = s.paragraphSpacing * k
-        out.listIndent = s.listIndent * k
         return out
     }
     @State private var promptFocus = FocusRequest()
@@ -47,28 +45,11 @@ struct ContentView: View {
     @State private var tailCollapse: Task<Void, Never>?
     @ScaledMetric(relativeTo: .body) private var tailInsetSize: CGFloat = 64
     @State private var dropActive = false
-    @State private var pinchFrom: Int?
-    @State private var pinchShown: Int?
 
     private var pinchZoom: some Gesture {
         MagnifyGesture()
-            .onChanged { value in
-                let from = pinchFrom ?? model.textZoom
-                if pinchFrom == nil { pinchFrom = from }
-                let want = ChatModel.zoomScale(from) * value.magnification
-                let notch = ChatModel.zoomNotch(nearest: want)
-                if notch != pinchShown {
-                    pinchShown = notch
-                    model.flashZoom(notch)
-                }
-            }
-            .onEnded { value in
-                let from = pinchFrom ?? model.textZoom
-                let want = ChatModel.zoomScale(from) * value.magnification
-                model.textZoom = ChatModel.zoomNotch(nearest: want)
-                pinchFrom = nil
-                pinchShown = nil
-            }
+            .onChanged { value in model.pinch(by: value.magnification) }
+            .onEnded { value in model.pinchEnded(by: value.magnification) }
     }
     @State private var downloadingPhrase = Whimsical.current(.downloading)
     @State private var sidebarOpen = false
@@ -81,6 +62,7 @@ struct ContentView: View {
     @FocusState private var findFocused: Bool
     @State private var actionsExpanded = false
     @State private var actionsHovering = false
+    @State private var pressedLong = false
     @State private var actionsExporting = false
     @State private var sharedFile: SharedFile?
     @State private var shellWidth: CGFloat = 0
@@ -101,21 +83,26 @@ struct ContentView: View {
     var body: some View {
         content
             .modifier(OptionKeyMonitor(down: $model.optionDown))
+            .modifier(TapScreen())
             .preferredColorScheme(isOS ? model.theme.scheme : nil)
             .onChange(of: model.theme, initial: true) { _, theme in
                 applyAppearance(theme.scheme)
             }
-            .environment(\.appTextScale, model.textScale)
-            .font(appTextFont(.body, model.textScale))
+            .environment(\.appTextScale, model.zoom.scale)
+            .font(appTextFont(.body, model.zoom.scale))
             .onAppear {
-                if Models.supported, model.eulaAccepted, model.accepted {
+                if Models.supported,
+                   model.agreed.isSuperset(of: [.eula, .disclaimer]) {
                     model.load(name: model.modelName)
                 }
             }
-            .alert("Download Failed", isPresented: $model.downloadFailed) {
+            .alert("Download Failed", isPresented: Binding(
+                get: { model.fetch.failure != nil },
+                set: { shown in if !shown { model.dismissFailure() } }
+            )) {
                 Button("OK") { }
             } message: {
-                Text(model.downloadFailure ?? "")
+                Text(model.fetch.failure?.text ?? "")
             }
             .alert("Voice Download Failed", isPresented: Binding(
                 get: { model.speech.fetchFailed },
@@ -139,12 +126,12 @@ struct ContentView: View {
                                + "conversation, or read it as it is.",
                                Models.display(model.resumeAsk ?? "")))
             }
+            .modifier(SiteAlerts(question: model.siteQuestion))
     }
 
     @ViewBuilder
     private var content: some View {
-        if model.downloadName != nil || model.downloading
-            || model.loadError != nil {
+        if fetchShown || model.loadError != nil {
             onboarding
         } else if model.speech.asking {
             VoiceTermsView(size: VoicePack.sizeText,
@@ -154,23 +141,35 @@ struct ContentView: View {
         } else if let name = model.termsFor {
             GemmaTermsView(model: name, onAgree: model.agreeTerms,
                            onCancel: { model.termsFor = nil })
-        } else if model.showSettings {
-            SettingsView(model: model, onClose: model.closeSettings)
-        } else if model.showDebug {
-            DebugView(model: model, onClose: { model.showDebug = false })
-        } else if model.ready && model.downloadName == nil
-            && !model.downloading {
-            chatShell
         } else {
-            onboarding
+            screen
         }
+    }
+
+    @ViewBuilder
+    private var screen: some View {
+        switch model.screen {
+        case .settings:
+            withPill(SettingsView(model: model,
+                                  onClose: model.closeSettings))
+        case .debug:
+            DebugView(model: model, onClose: { model.screen = .chat })
+        case .chat:
+            if model.ready {
+                chatShell
+            } else {
+                onboarding
+            }
+        }
+    }
+
+    private var fetchShown: Bool {
+        model.fetch.asked != nil || model.fetch.running
     }
 
     private var chatShell: some View {
         ZStack(alignment: .leading) {
-            chat
-                .overlay { hudOverlay }
-                .animation(.easeInOut(duration: 0.4), value: model.hud)
+            withPill(chat)
                 .shareSheet($sharedFile)
                 .navigationTitle("")
                 .disabled(sidebarOpen)
@@ -220,7 +219,7 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var barGlyph: Font? {
-        sizeClass == .compact ? .system(size: 20 * model.textScale) : nil
+        sizeClass == .compact ? .system(size: 20 * model.zoom.scale) : nil
     }
 
     private var foldersButton: some View {
@@ -232,21 +231,29 @@ struct ContentView: View {
     }
 
     private var newChatButton: some View {
-        Button(action: newChatOrReveal) {
+        Button(action: newChatOrExperimental) {
             Image(systemName: "square.and.pencil")
         }
+        .modifier(Tappable(name: "New Chat", act: newChatOrExperimental))
         .tip("New chat")
         .disabled(model.locked)
-        .simultaneousGesture(revealHidden, including: isOS ? .all : .none)
+        .simultaneousGesture(pressExperimental,
+                             including: isOS ? .all : .none)
     }
 
-    private var revealHidden: some Gesture {
+    private var pressExperimental: some Gesture {
         LongPressGesture(minimumDuration: 1, maximumDistance: 40)
+            .onChanged { _ in pressedLong = false }
             .onEnded { _ in
-                dismissKeyboard()
-                model.revealHidden()
-                closeSidebar()
+                pressedLong = true
+                toggleExperimental()
             }
+    }
+
+    private func toggleExperimental() {
+        dismissKeyboard()
+        model.toggleExperimental()
+        closeSidebar()
     }
 
     private var trailingButtons: some View {
@@ -322,7 +329,7 @@ struct ContentView: View {
     }
 
     private var drawerWidth: CGFloat {
-        let narrow = 300 * model.textScale
+        let narrow = 300 * model.zoom.scale
         return isOS && sizeClass == .regular ? max(narrow, shellWidth / 2)
                                              : narrow
     }
@@ -349,9 +356,9 @@ struct ContentView: View {
         Group {
             if !Models.supported {
                 unsupportedView
-            } else if !model.eulaAccepted {
-                EULAView(onAgree: model.acceptEULA)
-            } else if let name = model.downloadName, model.firstRun {
+            } else if !model.agreed.contains(.eula) {
+                EULAView(onAgree: { model.agree(to: .eula) })
+            } else if let name = model.fetch.asked, model.firstRun {
                 if model.firstTerms {
                     GemmaTermsView(model: name,
                                    onAgree: model.agreeFirstTerms,
@@ -359,19 +366,19 @@ struct ContentView: View {
                 } else {
                     FirstRunView(model: model)
                 }
-            } else if let name = model.downloadName {
-                if GemmaTerms.applies(to: name), !model.gemmaTermsAccepted {
-                    GemmaTermsView(model: name,
-                                   onAgree: model.acceptGemmaTerms,
-                                   onCancel: model.cancelDownload)
-                } else {
+            } else if let name = model.fetch.asked {
+                if model.mayFetch(name) {
                     downloadConsent(name)
+                } else {
+                    GemmaTermsView(model: name,
+                                   onAgree: { model.agree(to: .gemma) },
+                                   onCancel: model.cancelDownload)
                 }
-            } else if !model.accepted {
-                DisclaimerView(onAgree: model.accept)
-            } else if model.downloading, model.firstRun {
+            } else if !model.agreed.contains(.disclaimer) {
+                DisclaimerView(onAgree: { model.agree(to: .disclaimer) })
+            } else if model.fetch.running, model.firstRun {
                 FirstRunView(model: model)
-            } else if model.downloading {
+            } else if model.fetch.running {
                 downloadProgress
             } else if let err = model.loadError {
                 failureView(err)
@@ -384,6 +391,12 @@ struct ContentView: View {
         .overlay { hudOverlay }
         .animation(.easeInOut(duration: 0.4), value: model.hud)
         .modifier(OnboardingTitle())
+    }
+
+    private func withPill<V: View>(_ page: V) -> some View {
+        page
+            .overlay { hudOverlay }
+            .animation(.easeInOut(duration: 0.4), value: model.hud)
     }
 
     @ViewBuilder
@@ -425,10 +438,12 @@ struct ContentView: View {
             as? String) ?? "ChatOKF"
 
     private var pickable: [String] {
-        model.offered(unlocked: model.unlocked)
+        model.shelf.offered(unlocked: model.unlocked)
     }
 
-    private var installed: [String] { model.installedModels }
+    private var installed: [String] {
+        model.shelf.installed(using: model.modelName)
+    }
 
     private var others: [String] {
         installed.filter { name in name != model.modelName }
@@ -505,11 +520,11 @@ struct ContentView: View {
         if !isOS { promptFocus.request(true) }
     }
 
-    private func newChatOrReveal() {
-        if !isOS, model.unlocked {
-            dismissKeyboard()
-            model.revealHidden()
-            closeSidebar()
+    private func newChatOrExperimental() {
+        if pressedLong {
+            pressedLong = false
+        } else if !isOS, model.optionDown {
+            toggleExperimental()
         } else {
             openNewChat()
         }
@@ -524,15 +539,13 @@ struct ContentView: View {
 
     private func openSettings() {
         dismissKeyboard()
-        model.showDebug = false
-        model.showSettings = true
+        model.openSettings()
         closeSidebar()
     }
 
     private func openDebug() {
         dismissKeyboard()
-        model.showSettings = false
-        model.showDebug = true
+        model.screen = .debug
         closeSidebar()
     }
 
@@ -554,21 +567,10 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 Text("Download").appFont(.title2).bold()
                 detailed(Models.display(name, among: pickable) + "  "
-                         + model.downloadSizeText, .title3,
-                         model.downloadPage)
+                         + ModelFetch.sizeText(name), .title3,
+                         ModelFetch.page(name))
             }
-            if let est = model.estimatedMinutes(name) {
-                Text(est.optimize > 0
-                     ? Words.say("Estimated ~%lld min download\n"
-                                 + "~%lld min optimize",
-                                 est.download, est.optimize)
-                     : Words.say("Estimated ~%lld min download",
-                                 est.download))
-                    .appFont(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if !model.sidecarsMissing.isEmpty { helpers }
+            if !Sidecar.missing.isEmpty { helpers }
             VStack(spacing: 14) {
                 Button("Download") { model.confirmDownload() }
                     .buttonStyle(.borderedProminent)
@@ -589,7 +591,7 @@ struct ContentView: View {
 
     private var helpers: some View {
         VStack(spacing: 4) {
-            ForEach(model.sidecarsMissing, id: \.self) { pack in
+            ForEach(Sidecar.missing, id: \.self) { pack in
                 detailed(Words.say("%@: %@", pack.label, pack.sizeText),
                          .callout, pack.page)
             }
@@ -616,16 +618,17 @@ struct ContentView: View {
 
     private var downloading: Downloading? {
         var out: Downloading? = nil
-        if model.downloadTotal > 0 {
+        if let bytes = model.fetch.bytes {
             out = Downloading(name: Models.display(model.modelName),
-                              fraction: model.downloadFraction,
-                              counter: model.downloadCounter)
-        } else if let pack = model.packFetch {
-            let done = Int64(model.packFraction * Double(pack.bytes))
+                              fraction: bytes.fraction,
+                              counter: bytes.counter)
+        } else if let pack = model.packs.pack {
+            let fraction = model.packs.fraction
+            let done = Int64(fraction * Double(pack.bytes))
             out = Downloading(
                 name: pack.label.prefix(1).uppercased()
                     + pack.label.dropFirst(),
-                fraction: model.packFraction,
+                fraction: fraction,
                 counter: Words.say("%@ of %@",
                                    ByteCountFormatter.string(
                                        fromByteCount: done,
@@ -655,10 +658,10 @@ struct ContentView: View {
             if downloading != nil {
                 stageWhimsical(.downloading, $downloadingPhrase)
             }
-            if let eta = model.downloadETA {
+            if let eta = model.fetch.timeLeft {
                 Text(eta).appFont(.caption).foregroundStyle(.tertiary)
             }
-            if model.canAbortDownload {
+            if model.fetch.back != nil {
                 Button("Cancel") { model.abortDownload() }
                     .controlSize(.large)
                     .keyboardShortcut(.cancelAction)
@@ -708,7 +711,7 @@ struct ContentView: View {
         ProgressView()
             .padding(32)
             .onAppear {
-                if !model.downloading, !model.compiling, !model.ready {
+                if !model.fetch.running, !model.compiling, !model.ready {
                     model.load(name: model.modelName)
                 }
             }
@@ -789,7 +792,7 @@ struct ContentView: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            model.handleDrop(urls, at: model.caret)
+            model.handleDrop(urls, at: model.draft.caret)
             return true
         } isTargeted: { dropActive = $0 }
         .overlay {
@@ -845,6 +848,7 @@ struct ContentView: View {
                 .keyboardShortcut(.cancelAction)
                 .help("Close")
                 .accessibilityLabel("Close")
+                .modifier(Tappable(name: "Close", act: closeFind))
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
@@ -884,73 +888,60 @@ struct ContentView: View {
         if isOS { dismissKeyboard() }
     }
 
-    private var samplePills: some View {
+    private func samplePills(_ samples: [Sample]) -> some View {
         VStack(spacing: 12) {
-            if model.accessState != .offline, model.showSample("research") {
-                sampleCard(symbol: "books.vertical",
-                           title: "Dark Matter Research",
-                           subtitle: "Watch it search the web and read "
-                               + "Wikipedia",
-                           thumb: nil,
-                           action: model.runResearchSample)
-            }
-            if model.showSample("calc") {
-                if model.optionDown {
-                    sampleCard(symbol: "function",
-                               title: "Euler's Formula",
-                               subtitle: "Watch it do math with imaginary "
-                                   + "numbers",
-                               thumb: nil,
-                               action: model.runEulerSample)
-                } else if model.calcSampleIsInterest {
-                    sampleCard(symbol: "percent",
-                               title: "Compound Interest",
-                               subtitle: "Watch it use the calculator",
-                               thumb: nil,
-                               action: model.runInterestSample)
-                        .help("Try to hold the Option key \u{1F609}")
-                } else {
-                    sampleCard(symbol: "birthday.cake",
-                               title: "Cookie Math",
-                               subtitle: "Baker's percentages on the "
-                                   + "calculator",
-                               thumb: nil,
-                               action: model.runCookiesSample)
-                        .help("Try to hold the Option key \u{1F609}")
-                }
-            }
-            if let picture = model.pictureSample {
-                sampleCard(symbol: "photo",
-                           title: picture.title,
-                           subtitle: picture.subtitle,
-                           thumb: ChatModel.pictureThumbs[picture.id],
-                           action: model.runPictureSample)
-            }
-            if model.canOfferVideoSample, model.showSample("video") {
-                sampleCard(symbol: "play.rectangle",
-                           title: "Video Understanding",
-                           subtitle: "Watch the frames it is looking at",
-                           thumb: ChatModel.sampleClipThumb,
-                           badge: "play.circle.fill",
-                           action: model.runVideoSample)
-            }
-            if model.canOfferDocumentSample, model.showSample("document") {
-                sampleCard(symbol: "doc.richtext",
-                           title: "Document Understanding",
-                           subtitle: "It reads the table inside a PDF",
-                           thumb: nil,
-                           action: { model.runDocumentSample() })
-            }
+            ForEach(samples) { sample in samplePill(sample) }
         }
         .padding(24)
         .frame(maxWidth: .infinity)
     }
 
-    private func sampleCard(symbol: String, title: String, subtitle: String,
-                            thumb: CGImage?, badge: String? = nil,
-                            action: @escaping () -> Void)
-        -> some View {
-        Button(action: action) {
+    @ViewBuilder
+    private func samplePill(_ sample: Sample) -> some View {
+        switch sample {
+        case .research:
+            sampleCard(sample, symbol: "books.vertical",
+                       title: "Dark Matter Research",
+                       subtitle: "Watch it search the web and read "
+                           + "Wikipedia")
+        case .euler:
+            sampleCard(sample, symbol: "function",
+                       title: "Euler's Formula",
+                       subtitle: "Watch it do math with imaginary "
+                           + "numbers")
+        case .interest:
+            sampleCard(sample, symbol: "percent",
+                       title: "Compound Interest",
+                       subtitle: "Watch it use the calculator")
+                .help("Try to hold the Option key \u{1F609}")
+        case .cookies:
+            sampleCard(sample, symbol: "birthday.cake",
+                       title: "Cookie Math",
+                       subtitle: "Baker's percentages on the "
+                           + "calculator")
+                .help("Try to hold the Option key \u{1F609}")
+        case .picture(let picture):
+            sampleCard(sample, symbol: "photo",
+                       title: picture.title,
+                       subtitle: picture.subtitle,
+                       thumb: PictureSample.thumbs[picture.id])
+        case .video:
+            sampleCard(sample, symbol: "play.rectangle",
+                       title: "Video Understanding",
+                       subtitle: "Watch the frames it is looking at",
+                       thumb: Sample.clipThumb,
+                       badge: "play.circle.fill")
+        case .document:
+            sampleCard(sample, symbol: "doc.richtext",
+                       title: "Document Understanding",
+                       subtitle: "It reads the table inside a PDF")
+        }
+    }
+
+    private func sampleCard(_ sample: Sample, symbol: String, title: String,
+                            subtitle: String, thumb: CGImage? = nil,
+                            badge: String? = nil) -> some View {
+        Button { model.run(sample) } label: {
             HStack(spacing: 12) {
                 if let thumb {
                     Image(decorative: thumb, scale: 1)
@@ -984,6 +975,8 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SampleCardStyle())
+        .modifier(Tappable(name: "Card " + sample.mark,
+                           act: { model.run(sample) }))
     }
 
     @ViewBuilder
@@ -1047,7 +1040,7 @@ struct ContentView: View {
     // A point under footnote on a phone, where the line has one width: at
     // the old size a zoom step overflowed and rendered smaller, not larger.
     private var statusPoints: CGFloat {
-        (appTextPoints(.footnote) + (isOS ? -1 : 1)) * model.textScale
+        (appTextPoints(.footnote) + (isOS ? -1 : 1)) * model.zoom.scale
     }
 
     private func modelSummary(facts: Int) -> Text {
@@ -1090,7 +1083,8 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityLabel("Working")
                     }
-                    if model.showSamples { samplePills }
+                    let samples = model.samples
+                    if !samples.isEmpty { samplePills(samples) }
                     Color.clear
                         .frame(height: max(tailInset, 1))
                         .id("chat-tail")
@@ -1197,11 +1191,11 @@ struct ContentView: View {
     }
 
     private var peekScale: CGFloat {
-        min(popScale, 1.5) * model.textScale
+        min(popScale, 1.5) * model.zoom.scale
     }
 
     private var peekTextSize: CGFloat {
-        11 * (1 + (popScale - 1) / 4) * model.textScale
+        11 * (1 + (popScale - 1) / 4) * model.zoom.scale
     }
 
     @ViewBuilder
@@ -1218,7 +1212,8 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { peek.close() }
                     ToolRoundDetail(round: round, size: peekTextSize,
-                                    k: peekScale)
+                                    k: peekScale, room: geo.size.height,
+                                    close: { peek.close() })
                         .padding(below ? .top : .bottom, Callout.tailHeight)
                         .frame(width: width)
                         .background(.regularMaterial, in: shape)
@@ -1807,7 +1802,7 @@ private struct ToolCallStrip: View {
     @State private var frames: [Int: CGRect] = [:]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "wrench.and.screwdriver")
                     .appFont(.caption2)
@@ -1838,6 +1833,7 @@ private struct ToolCallStrip: View {
         }
         .foregroundStyle(.secondary)
         .modifier(Shimmer(active: running(round)))
+        .padding(.vertical, isOS ? 6 : 4)
         .contentShape(Rectangle())
         .onGeometryChange(for: CGRect.self, of: { geo in
             geo.frame(in: .named(transcriptSpace))
@@ -1845,13 +1841,16 @@ private struct ToolCallStrip: View {
             frames[round.id] = frame
             peek.track(messageId, round.id, at: frame)
         })
-        .onTapGesture {
-            peek.toggle(messageId, round.id, at: frames[round.id] ?? .zero)
-        }
+        .onTapGesture { open(round) }
+        .modifier(Tappable(name: round.label, act: { open(round) }))
+    }
+
+    private func open(_ round: ToolRound) {
+        peek.toggle(messageId, round.id, at: frames[round.id] ?? .zero)
     }
 
     private func errored(_ round: ToolRound) -> Bool {
-        round.result?.hasPrefix("error") == true
+        round.status == .failed
     }
 
     private func running(_ round: ToolRound) -> Bool {
@@ -1865,7 +1864,23 @@ private struct ToolRoundDetail: View {
     let round: ToolRound
     let size: CGFloat
     let k: CGFloat
+    let room: CGFloat
+    let close: () -> Void
     @State private var contentHeight: CGFloat = 20
+
+    private var closeButton: some View {
+        Button(action: close) {
+            Image(systemName: "xmark")
+                .font(.system(size: size + 3, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+        .modifier(Tappable(name: "Close", act: close))
+        .padding(-12)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1876,7 +1891,10 @@ private struct ToolRoundDetail: View {
                     Text("-> \(Words.say(round.label))")
                         .foregroundStyle(.secondary)
                 }
+                Spacer(minLength: 12)
+                closeButton
             }
+            .lineLimit(1)
             .font(.system(size: size))
             if !round.args.isEmpty {
                 Text(round.args)
@@ -1893,7 +1911,8 @@ private struct ToolRoundDetail: View {
                     }, action: { h in contentHeight = h })
             }
             .frame(minWidth: 260 * k, idealWidth: 440 * k, maxWidth: 440 * k)
-            .frame(height: min(max(contentHeight, 20), 280 * k))
+            .frame(height: min(max(contentHeight, 20),
+                               min(280 * k, room * 0.6)))
         }
         .padding(12)
     }

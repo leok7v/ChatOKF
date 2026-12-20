@@ -54,6 +54,12 @@ public enum Markdown {
         public static let empty = Document(items: [])
     }
 
+    private static let linkSchemes: Set<String> = ["http", "https", "mailto"]
+
+    public static func safeLink(_ url: URL) -> Bool {
+        linkSchemes.contains(url.scheme?.lowercased() ?? "")
+    }
+
     public struct Credit: Equatable, Sendable {
         public let text: String
         public let url: URL

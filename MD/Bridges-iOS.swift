@@ -72,7 +72,8 @@ extension NativeText: UIViewRepresentable {
         return result
     }
 
-    final class ResizingTextView: UITextView, FindableTextView {
+    final class ResizingTextView: UITextView, FindableTextView,
+                                  UITextViewDelegate {
 
         // The designated initializer: usingTextLayoutManager skips a Swift
         // subclass's stored-property initializers (MEASURED on iOS 18).
@@ -84,7 +85,31 @@ extension NativeText: UIViewRepresentable {
                              height: CGFloat.greatestFiniteMagnitude))
             storage.addLayoutManager(layout)
             layout.addTextContainer(container)
-            return ResizingTextView(frame: .zero, textContainer: container)
+            let view = ResizingTextView(frame: .zero,
+                                        textContainer: container)
+            view.delegate = view
+            return view
+        }
+
+        private func opens(_ item: UITextItem) -> Bool {
+            var result = true
+            if case .link(let url) = item.content {
+                result = Markdown.safeLink(url)
+            }
+            return result
+        }
+
+        func textView(_ textView: UITextView,
+                      primaryActionFor textItem: UITextItem,
+                      defaultAction: UIAction) -> UIAction? {
+            opens(textItem) ? defaultAction : nil
+        }
+
+        func textView(_ textView: UITextView,
+                      menuConfigurationFor textItem: UITextItem,
+                      defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+            opens(textItem) ? UITextItem.MenuConfiguration(menu: defaultMenu)
+                            : nil
         }
 
         var nowrap: Bool = false

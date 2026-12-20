@@ -1,23 +1,23 @@
 import Accelerate
 import Foundation
 
-public struct InklingViTConfig {
-    public let patch: Int
-    public let merge: Int
-    public let embd: Int
-    public let ff: Int
-    public let layers: Int
-    public let heads: Int
-    public let side: Int
-    public let projDim: Int
-    public let eps: Float
-    public let theta: Float
-    public let mean: [Float]
-    public let std: [Float]
+package struct InklingViTConfig {
+    package let patch: Int
+    package let merge: Int
+    package let embd: Int
+    package let ff: Int
+    package let layers: Int
+    package let heads: Int
+    package let side: Int
+    package let projDim: Int
+    package let eps: Float
+    package let theta: Float
+    package let mean: [Float]
+    package let std: [Float]
 
-    public var headDim: Int { embd / heads }
-    public var patchDim: Int { 3 * patch * patch }
-    public var align: Int { patch * merge }
+    package var headDim: Int { embd / heads }
+    package var patchDim: Int { 3 * patch * patch }
+    package var align: Int { patch * merge }
 
     init(_ g: GGUF) throws {
         let v = "clip.vision."
@@ -37,18 +37,18 @@ public struct InklingViTConfig {
     }
 }
 
-public struct InklingPixels {
-    public let pixels: [Float]
-    public let width: Int
-    public let height: Int
+package struct InklingPixels {
+    package let pixels: [Float]
+    package let width: Int
+    package let height: Int
 }
 
-public enum InklingImage {
-    public static let defaultTokens = 1024
+package enum InklingImage {
+    package static let defaultTokens = 1024
 
     static func aligned(_ v: Int, _ a: Int) -> Int { (v + a - 1) / a * a }
 
-    public static func size(width: Int, height: Int, align: Int,
+    package static func size(width: Int, height: Int, align: Int,
                             maxPixels: Int) -> (w: Int, h: Int,
                                                 resized: Bool) {
         let over = maxPixels > 0
@@ -75,7 +75,7 @@ public enum InklingImage {
         return (w, h, over)
     }
 
-    public static func tokens(width: Int, height: Int, align: Int,
+    package static func tokens(width: Int, height: Int, align: Int,
                               maxPixels: Int) -> Int {
         let s = size(width: width, height: height, align: align,
                      maxPixels: maxPixels)
@@ -129,7 +129,7 @@ private struct InklingViTWeights {
 
     init(_ g: GGUF, _ il: Int) throws {
         func t(_ s: String) throws -> GGUFTensor {
-            try g.tensor("v.blk.\(il).\(s)")
+            try g.typed(g.tensor("v.blk.\(il).\(s)"), Dense.types)
         }
         ln1w = try t("ln1.weight"); ln1b = try t("ln1.bias")
         q = try t("attn_q.weight"); qB = try t("attn_q.bias")
@@ -172,9 +172,9 @@ private struct InklingViTLayer {
     }
 }
 
-public final class InklingViT {
-    public let cfg: InklingViTConfig
-    public var tap: ((String, [Float]) -> Void)?
+package final class InklingViT {
+    package let cfg: InklingViTConfig
+    package var tap: ((String, [Float]) -> Void)?
     private let g: GGUF
     private let weights: [InklingViTWeights]
     private let mm1, mm2: GGUFTensor
@@ -183,27 +183,29 @@ public final class InklingViT {
     private let cls: [Float]
     private let preW: [Float], preB: [Float]
 
-    public init(path: String) throws {
+    package init(path: String) throws {
         let file = try GGUF(path: path)
         g = file
         cfg = try InklingViTConfig(file)
         weights = try (0..<cfg.layers).map { il in
             try InklingViTWeights(file, il)
         }
-        mm1 = try file.tensor("mm.1.weight")
-        mm2 = try file.tensor("mm.2.weight")
-        patchW = InklingViT.matrix(try file.tensor("v.patch_embd.weight"))
-        posEmbd = Dense.floats(try file.tensor("v.position_embd.weight"))
-        var c = Dense.floats(try file.tensor("v.class_embd"))
-        let cp = Dense.floats(
-            try file.tensor("v.class_position_embd.weight"))
+        func dense(_ name: String) throws -> GGUFTensor {
+            try file.typed(file.tensor(name), Dense.types)
+        }
+        mm1 = try dense("mm.1.weight")
+        mm2 = try dense("mm.2.weight")
+        patchW = InklingViT.matrix(try dense("v.patch_embd.weight"))
+        posEmbd = Dense.floats(try dense("v.position_embd.weight"))
+        var c = Dense.floats(try dense("v.class_embd"))
+        let cp = Dense.floats(try dense("v.class_position_embd.weight"))
         vDSP_vadd(c, 1, cp, 1, &c, 1, vDSP_Length(c.count))
         cls = c
-        preW = Dense.floats(try file.tensor("v.pre_ln.weight"))
-        preB = Dense.floats(try file.tensor("v.pre_ln.bias"))
+        preW = Dense.floats(try dense("v.pre_ln.weight"))
+        preB = Dense.floats(try dense("v.pre_ln.bias"))
     }
 
-    public func pixels(_ data: Data,
+    package func pixels(_ data: Data,
                        tokens: Int = InklingImage.defaultTokens) throws
         -> InklingPixels {
         try InklingImage.pixels(data, align: cfg.align,
@@ -213,7 +215,7 @@ public final class InklingViT {
 
     static func matrix(_ t: GGUFTensor) -> [Float] {
         let rows = t.dims[t.dims.count - 1]
-        return QwenViT.transposed(Dense.floats(t), rows, t.count / rows)
+        return TowerGrid.transposed(Dense.floats(t), rows, t.count / rows)
     }
 
     static func patchRows(_ px: [Float], patch p: Int, gridW w: Int,
@@ -316,7 +318,7 @@ public final class InklingViT {
         return out
     }
 
-    public func forward(_ p: InklingPixels) -> [Float] {
+    package func forward(_ p: InklingPixels) -> [Float] {
         precondition(p.width % cfg.align == 0 && p.height % cfg.align == 0,
                      "\(p.width)x\(p.height) is not aligned")
         let gw = p.width / cfg.patch, gh = p.height / cfg.patch

@@ -131,6 +131,32 @@ final class BridgeUpdateTests: XCTestCase {
         XCTAssertEqual(mono?.pointSize, 12)
     }
 
+    func testAParsedRunKeepsItsStyleOnThePerBlockSurface() {
+        let parsed = Markdown.inline("a **bold** *slant* `mono` x<sup>2</sup> "
+                                     + "<u>line</u> ~~gone~~")
+        let ns = NativeText(attributed: parsed, ns: nil,
+                            font: FontRole.body(15).platformFont,
+                            nowrap: false, selectable: true, bold: false,
+                            secondary: false, scrolls: false, find: nil,
+                            findId: nil, speaking: nil).resolved()
+        func value(_ key: NSAttributedString.Key, _ needle: String) -> Any? {
+            ns.attribute(key, at: (ns.string as NSString).range(of: needle)
+                             .location, effectiveRange: nil)
+        }
+        func traits(_ needle: String) -> NSFontDescriptor.SymbolicTraits {
+            (value(.font, needle) as? NSFont)?.fontDescriptor.symbolicTraits
+                ?? []
+        }
+        XCTAssertTrue(traits("bold").contains(.bold), "bold is not bold")
+        XCTAssertTrue(traits("slant").contains(.italic), "no italic")
+        XCTAssertTrue(traits("mono").contains(.monoSpace), "no code font")
+        XCTAssertFalse(traits("a ").contains(.bold))
+        XCTAssertNotNil(value(.baselineOffset, "2"), "no script offset")
+        XCTAssertLessThan((value(.font, "2") as? NSFont)?.pointSize ?? 15, 15)
+        XCTAssertNotNil(value(.underlineStyle, "line"))
+        XCTAssertNotNil(value(.strikethroughStyle, "gone"))
+    }
+
     func testASpokenSentenceIsLocatedWhenItArrives() {
         let v = textView(width: 400)
         let style = MarkdownStyle.default

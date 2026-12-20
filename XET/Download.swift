@@ -88,9 +88,8 @@ public final class LaneSessions: @unchecked Sendable {
         self.recycle = recycle
     }
 
-    public func session(_ lane: Int,
-                        delegate: URLSessionDelegate) -> URLSession {
-        lock.lock()
+    private func session(_ lane: Int,
+                         delegate: URLSessionDelegate) -> URLSession {
         let n = (served[lane] ?? 0) + 1
         var s = live[lane]
         if n > recycle {
@@ -101,8 +100,14 @@ public final class LaneSessions: @unchecked Sendable {
                                   delegate: delegate, delegateQueue: nil)
         served[lane] = s == nil ? 1 : n
         live[lane] = out
-        lock.unlock()
         return out
+    }
+
+    public func dataTask(_ lane: Int, delegate: URLSessionDelegate,
+                         with request: URLRequest) -> URLSessionDataTask {
+        lock.lock()
+        defer { lock.unlock() }
+        return session(lane, delegate: delegate).dataTask(with: request)
     }
 
     public func drop() -> [URLSession] {
@@ -353,8 +358,7 @@ public final class Downloader: NSObject, URLSessionDataDelegate,
         async throws {
         var req = URLRequest(url: job.fetch.url)
         req.setValue(job.fetch.range, forHTTPHeaderField: "Range")
-        let s = sessions.session(lane, delegate: self)
-        let task = s.dataTask(with: req)
+        let task = sessions.dataTask(lane, delegate: self, with: req)
         _ = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (cont: CheckedContinuation<Int64, Error>) in

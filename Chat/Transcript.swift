@@ -110,9 +110,25 @@ public struct ToolRound: Identifiable, Sendable {
     public let symbol: String
     public let args: String
     public var result: String?
+    public var status: ToolStatus?
+    public var artifacts: [ToolArtifact]
+    public var call: RoundCall? = nil
+
+    @MainActor public init(_ event: ToolRoundEvent) {
+        self.init(id: event.round, emitted: event.name,
+                  label: Session.toolLabel(event),
+                  symbol: Session.toolSymbol(event),
+                  args: Session.toolArgs(event), result: event.result,
+                  status: event.outcome?.status,
+                  artifacts: event.outcome?.artifacts ?? [])
+        call = event.call
+    }
 
     public init(id: Int, emitted: String, label: String, symbol: String,
-                args: String, result: String?) {
+                args: String, result: String?, status: ToolStatus? = nil,
+                artifacts: [ToolArtifact] = []) {
+        self.status = status
+        self.artifacts = artifacts
         self.id = id
         self.emitted = emitted
         self.label = label
@@ -139,6 +155,8 @@ public struct Message: Identifiable, Sendable {
     public var reasoningDoc = Markdown.Document.empty
     public var prompt = ""
     public var soft: URL? = nil
+    public var sound = false
+    public var web: Bool? = nil
 
     public init(fromUser: Bool, text: String, images: [CGImage] = [],
                 clips: [URL] = [], posters: [CGImage] = [],
@@ -165,4 +183,27 @@ public struct Message: Identifiable, Sendable {
     }
 
     public var laid: String { prompt.isEmpty ? text : prompt }
+
+    public var laidRounds: [LaidRound] {
+        toolRounds.compactMap { round in
+            round.call.flatMap { call in
+                round.result.map { text in
+                    LaidRound(call: call, result: text)
+                }
+            }
+        }
+    }
+
+    public var replied: String {
+        var out = text
+        if let last = laidRounds.last {
+            out = String(decoding: text.utf8.dropFirst(last.call.said),
+                         as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if out.isEmpty, toolRounds.last?.status == .stopped {
+            out = ChatSession.stoppedAnswer
+        }
+        return out
+    }
 }

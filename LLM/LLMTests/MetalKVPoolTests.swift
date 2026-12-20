@@ -211,6 +211,26 @@ final class MetalKVPoolTests: XCTestCase {
         try? FileManager.default.removeItem(at: url)
     }
 
+    func testEachMemoryPageOfARangeOfRowsIsMarked() {
+        let vm = MetalKVPool.vmPage
+        let room = UnsafeMutableRawPointer.allocate(byteCount: 5 * vm,
+                                                    alignment: vm)
+        memset(room, 0, 5 * vm)
+        for lead in [0, 4096, vm - 2] {
+            for (from, to) in [(0, 2 * vm - 100), (100, 3 * vm),
+                               (vm, vm + 2)] {
+                let first = (lead + from) / vm
+                let last = (lead + to - 1) / vm
+                XCTAssertEqual(
+                    MetalKVPool.dirty(room + lead, from: from, to: to),
+                    last - first + 1,
+                    "bytes \(from) to \(to) of a page \(lead) bytes into a "
+                    + "memory page")
+            }
+        }
+        room.deallocate()
+    }
+
     func testTheCostOfThePoolsIsARowOfEachFullPoolAndTwoWindows() throws {
         let pools = [0: try pool(window: nil), 1: try pool(window: 4),
                      2: try pool(window: nil, kvDim: 16)]
@@ -249,6 +269,33 @@ final class MetalKVPoolTests: XCTestCase {
         p.restore(s)
         XCTAssertEqual(p.pageCount, 2, "a restore past a reset remaps")
         XCTAssertEqual(Float(row(p.kPages[1], 1, 8)[0]), 1)
+    }
+
+    func testAMarkOfThePoolsComesBackAndAMarkAboveACutIsNotHeld() throws {
+        let pools = [0: try pool(window: nil), 1: try pool(window: 4)]
+        for (_, p) in pools { p.appendBatch(6) }
+        row(pools[0]!.kPages[1], 1, 8)[0] = 1
+        let whole = PagedStore.snapshot([0: pools[0]!])
+        let lens = PagedStore.snapshot(pools, tails: false)
+        XCTAssertTrue(lens.values.allSatisfy { s in s.tail == nil })
+        for (_, p) in pools { p.appendBatch(3) }
+        XCTAssertTrue(PagedStore.holds(pools, lens))
+        XCTAssertEqual(PagedStore.restore(pools, lens, at: 6), 6)
+        XCTAssertEqual(pools.values.map { p in p.len }, [6, 6])
+        PagedStore.cut(pools, to: 5)
+        XCTAssertFalse(PagedStore.holds(pools, lens),
+                       "a mark above the rows of a pool is held")
+        row(pools[0]!.kPages[1], 1, 8)[0] = 2
+        PagedStore.restore(pools, whole, at: 6)
+        XCTAssertEqual(Float(row(pools[0]!.kPages[1], 1, 8)[0]), 1,
+                       "the rows of the tail did not come back")
+        for (_, p) in pools { p.appendBatch(40) }
+        pools[1]!.evict(floor: 0)
+        XCTAssertFalse(PagedStore.holds(pools, lens),
+                       "a mark over a released window is held")
+        PagedStore.cut(pools, to: 0)
+        XCTAssertEqual(PagedStore.restore(pools, lens, at: 6), 0,
+                       "lengths alone bring no row back")
     }
 
     static func context() throws -> MetalContext {

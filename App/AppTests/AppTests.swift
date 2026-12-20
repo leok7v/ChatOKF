@@ -1,5 +1,7 @@
+import AVFoundation
 import Chat
 import LLM
+import TTS
 import XCTest
 @testable import ChatOKF
 
@@ -105,6 +107,8 @@ final class ModelNamingTests: XCTestCase {
         let b9 = "Ternary-Bonsai-2-9B", b27 = "Ternary-Bonsai-2.5-27B"
         let e2 = "gemma-4-E2B", e4 = "gemma-4-E4B", g12 = "gemma-4-12B"
         let q4 = "Qwen4-35B-A3B"
+        let g26 = "gemma-4-26B-A4B", g31 = "gemma-4-31B"
+        let q8 = "Qwen4-35B-A3B-Q8"
         let phone: [Int: Set<String>] = [
             3: [b2], 4: [e2, b2], 5: [e2], 6: [e2], 7: [e4, b4, b9],
             8: [e4, b4, b9], 12: [e4, b4, b9],
@@ -118,9 +122,11 @@ final class ModelNamingTests: XCTestCase {
             9: [b2, b4, b9, e4, b27], 15: [b2, b4, b9, e4, b27],
             16: [b2, b4, b9, e4, b27, g12],
             23: [b2, b4, b9, e4, b27, g12],
-            24: [b2, b4, b9, e4, b27, g12, Models.inkling],
-            47: [b2, b4, b9, e4, b27, g12, Models.inkling],
-            48: [b2, b4, b9, e4, b27, g12, Models.inkling, q4],
+            24: [b2, b4, b9, e4, b27, g12, Models.inkling, g26],
+            31: [b2, b4, b9, e4, b27, g12, Models.inkling, g26],
+            32: [b2, b4, b9, e4, b27, g12, Models.inkling, g26, g31],
+            47: [b2, b4, b9, e4, b27, g12, Models.inkling, g26, g31],
+            48: [b2, b4, b9, e4, b27, g12, Models.inkling, g26, g31, q4],
         ]
         for (gb, want) in mac {
             XCTAssertEqual(Models.band(gb: gb, phone: false), want,
@@ -134,12 +140,43 @@ final class ModelNamingTests: XCTestCase {
             "Qwen3.8-27B-IQ2_XXS", "Qwen3.8-27B-IQ3_XXS",
             "Qwen3.8-27B-IQ4_XS", "Qwen3.8-27B-Q4_K_S",
             "Ternary-Bonsai-27B", "Ternary-Bonsai-1.7B", b2, b4, b9,
-            "Ternary-Bonsai-2-27B", b27, Models.inkling, q4, e2, e4, g12])
+            "Ternary-Bonsai-2-27B", b27, Models.inkling, q4, e2, e4, g12,
+            g26, g31, q8])
         XCTAssertEqual(Models.shown, [b27, b9, b4, b2, Models.inkling, q4,
-                                      g12, e4, e2])
+                                      q8, g31, g26, g12, e4, e2])
         XCTAssertEqual(Array(Models.known(phone: false).prefix(7)),
-                       [b27, b9, b4, b2, Models.inkling, q4, g12],
+                       [b27, b9, b4, b2, Models.inkling, q4, q8],
                        "the shown models come first, the largest first")
+    }
+
+    func testAModelOnTrialIsOfferedOnlyWithTheSwitchOn() {
+        let trial = "Qwen4-35B-A3B-Q8"
+        let off = Models.band(gb: 48, phone: false)
+        let on = Models.band(gb: 48, phone: false, trials: true)
+        XCTAssertEqual(on.subtracting(off), [trial])
+        XCTAssertFalse(Models.band(gb: 47, phone: false, trials: true)
+            .contains(trial))
+    }
+
+    @MainActor func testTheExperimentalSwitchIsStoredAndTheSamePressEndsIt() {
+        let kept = Models.trials
+        defer { Models.trials = kept }
+        Models.trials = false
+        let model = ChatModel()
+        model.toggleExperimental()
+        XCTAssertTrue(Models.trials)
+        XCTAssertTrue(ChatModel().experimental)
+        XCTAssertEqual(model.screen, .settings(direct: false))
+        XCTAssertEqual(model.settingsCategory, .misc)
+        XCTAssertEqual(model.hud?.text,
+                       Words.say("Experimental Features On"))
+        model.screen = .chat
+        model.toggleExperimental()
+        XCTAssertFalse(Models.trials)
+        XCTAssertFalse(ChatModel().experimental)
+        XCTAssertEqual(model.screen, .chat)
+        XCTAssertEqual(model.hud?.text,
+                       Words.say("Experimental Features Off"))
     }
 
     func testARetiredModelIsKeptOnDiskAndNeverOfferedAgain() {
@@ -163,6 +200,13 @@ final class Calls: @unchecked Sendable {
     private var n = 0
     var count: Int { lock.withLock { n } }
     func bump() { lock.withLock { n += 1 } }
+}
+
+final class Said: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [String] = []
+    var list: [String] { lock.withLock { all } }
+    func add(_ text: String) { lock.withLock { all.append(text) } }
 }
 
 @MainActor final class WarmedTests: XCTestCase {
@@ -240,6 +284,17 @@ final class Calls: @unchecked Sendable {
         XCTAssertEqual(opened.count, 0, "a withdrawn wish opened the mic")
     }
 
+    func testOnlyTheBackgroundEndsAConversation() {
+        XCTAssertFalse(
+            ChatModel.sceneEndsConversation(.inactive, phone: true),
+            "a moment of inactive scene ends a hands-free conversation")
+        XCTAssertTrue(
+            ChatModel.sceneEndsConversation(.background, phone: true))
+        XCTAssertFalse(ChatModel.sceneEndsConversation(.active, phone: true))
+        XCTAssertFalse(
+            ChatModel.sceneEndsConversation(.background, phone: false))
+    }
+
     func testAWishWithdrawnBeforeThePermissionNeverOpens() async {
         let opening = MicOpening()
         let (asked, gate, opens) = (Calls(), Calls(), Calls())
@@ -258,6 +313,171 @@ final class Calls: @unchecked Sendable {
         await settle(opening)
         XCTAssertEqual(opens.count, 0, "a withdrawn wish opened the mic")
         XCTAssertFalse(opening.pending)
+    }
+
+}
+
+@MainActor final class VoiceConsentTests: XCTestCase {
+
+    func testAPreviewBeforeTheAgreementAsksAndQueuesNothing() {
+        let speech = VoiceSession(pack: .ready, agreed: { false })
+        speech.preview(Speech.defaultVoice)
+        let queued = speech.queued
+        speech.stopSpeaking()
+        XCTAssertTrue(speech.asking, "the preview did not ask")
+        XCTAssertFalse(queued, "a preview spoke before the agreement")
+    }
+
+    func testNoPathSpeaksBeforeTheAgreement() async {
+        let speech = VoiceSession(pack: .ready, agreed: { false })
+        speech.demoVoice = Speech.defaultVoice.name
+        speech.announce("Hello there.")
+        let announced = speech.queued
+        speech.beginTurn()
+        speech.answerArrived("Hello there. ")
+        speech.endTurn()
+        let answered = speech.queued
+        await speech.read("Hello there.", voice: Speech.defaultVoice.name)
+        speech.demoVoice = nil
+        speech.stopSpeaking()
+        XCTAssertFalse(announced, "a line spoke before the agreement")
+        XCTAssertFalse(answered, "an answer spoke before the agreement")
+    }
+
+    func testATapOnTheSpeakerCancelsTheQuietFetchOfTheVoice() {
+        let speech = VoiceSession(pack: .missing, agreed: { true })
+        let cancelled = Calls()
+        speech.onCancelCarried = { cancelled.bump() }
+        speech.carrying(0.3)
+        speech.toggle()
+        XCTAssertEqual(cancelled.count, 1,
+                       "the tap is offered as a cancel and cancels nothing")
+    }
+
+    private func afterACut(_ cut: (VoiceSession) async -> Void) async
+        -> VoiceSession.Mode {
+        let defaults = UserDefaults.standard
+        let keys = ["voiceMode", "voiceLast", "voiceTermsAccepted.openrail-m"]
+        let kept = keys.map { key in defaults.object(forKey: key) }
+        let landed = Calls()
+        let speech = VoiceSession(pack: .missing, agreed: { true },
+                                  onDisk: { landed.count > 0 },
+                                  load: { _ in
+            while !Task.isCancelled { await Task.yield() }
+            return "cancelled"
+        })
+        speech.choose(.replies)
+        speech.agree()
+        await cut(speech)
+        landed.bump()
+        let deadline = Date().addingTimeInterval(5)
+        while speech.pack == .fetching && Date() < deadline {
+            await Task.yield()
+        }
+        speech.adoptPack()
+        let mode = speech.mode
+        for (key, value) in zip(keys, kept) {
+            defaults.set(value, forKey: key)
+        }
+        return mode
+    }
+
+    func testTheWantedModeOutlivesAFetchThatAModelDownloadCuts() async {
+        let mode = await afterACut { speech in
+            await speech.yieldFetch()?.value
+        }
+        XCTAssertEqual(mode, .replies,
+                       "a model download turned off the voice that was agreed")
+    }
+
+    func testACancelOfTheUserForgetsTheWantedMode() async {
+        let mode = await afterACut { speech in speech.cancelFetch() }
+        XCTAssertEqual(mode, .off, "a cancelled voice came on by itself")
+    }
+
+    func testAPreviewAfterTheAgreementIsQueued() throws {
+        let speech = VoiceSession(pack: .ready, agreed: { true })
+        try XCTSkipUnless(speech.available, "no player on this machine")
+        speech.preview(Speech.defaultVoice)
+        let queued = speech.queued
+        speech.stopSpeaking()
+        XCTAssertFalse(speech.asking)
+        XCTAssertTrue(queued, "an agreed preview was not queued")
+    }
+
+}
+
+final class VoicePlayerTests: XCTestCase {
+
+    func testAnInterruptionEndsADuplexAndItsEndReplaysAPlainRead() {
+        XCTAssertEqual(VoicePlayer.reaction(began: true, duplex: true), .ends)
+        XCTAssertEqual(VoicePlayer.reaction(began: false, duplex: false),
+                       .replays)
+        XCTAssertEqual(VoicePlayer.reaction(began: true, duplex: false),
+                       .waits)
+        XCTAssertEqual(VoicePlayer.reaction(began: false, duplex: true),
+                       .waits)
+    }
+
+    func testThePlayerStaysActiveFromTheEnqueueToTheBuffer() throws {
+        let tone = (0 ..< 44100 * 30).map { i in
+            0.011 * sinf(Float(i) * 0.004)
+        }
+        let player = try XCTUnwrap(VoicePlayer(synth: { _, _, _ in tone }),
+                                   "no player on this machine")
+        let heard = Calls()
+        player.onSpeaking = { tag in
+            if tag != nil { heard.bump() }
+        }
+        var gaps = 0
+        for round in 0 ..< 8 {
+            let before = heard.count
+            let deadline = Date().addingTimeInterval(5)
+            player.enqueue("one", tag: round, voice: "F1", speed: 1)
+            while heard.count == before && Date() < deadline {
+                gaps += player.isActive ? 0 : 1
+            }
+            XCTAssertGreaterThan(heard.count, before, "round \(round)")
+            player.stop()
+        }
+        player.idle()
+        XCTAssertEqual(gaps, 0, "the player was idle before its buffer")
+    }
+
+    func testEachSentenceIsRenderedAtTheSpeedOfItsOwnCall() throws {
+        let said = Said()
+        let gate = DispatchSemaphore(value: 0)
+        let player = try XCTUnwrap(VoicePlayer(synth: { text, _, speed in
+            said.add("\(text) \(speed)")
+            if text == "a" { gate.wait() }
+            return []
+        }), "no player on this machine")
+        player.enqueue("a", tag: 0, voice: "F1", speed: 1)
+        player.enqueue("b", tag: 1, voice: "F1", speed: 1)
+        player.enqueue("c", tag: 2, voice: "F1", speed: 2)
+        gate.signal()
+        let deadline = Date().addingTimeInterval(5)
+        while player.isActive && Date() < deadline { usleep(1000) }
+        player.idle()
+        XCTAssertEqual(said.list, ["a 1.0", "b 1.0", "c 2.0"])
+    }
+
+    func testAReconfigurationReachesTheWatchOfItsEngineOnly() {
+        let engine = AVAudioEngine()
+        let calls = Calls()
+        let center = NotificationCenter.default
+        var watch: Microphone.Watch? = Microphone.Watch(engine) {
+            calls.bump()
+        }
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        XCTAssertEqual(calls.count, 1, "the watch did not see its engine")
+        center.post(name: .AVAudioEngineConfigurationChange,
+                    object: AVAudioEngine())
+        XCTAssertEqual(calls.count, 1, "the watch saw another engine")
+        XCTAssertNotNil(watch)
+        watch = nil
+        center.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        XCTAssertEqual(calls.count, 1, "a released watch still calls")
     }
 
 }
@@ -294,34 +514,225 @@ final class AttachmentRefsTests: XCTestCase {
 @MainActor final class ZoomTests: XCTestCase {
 
     func testZoomClampsToTheDeclaredLimit() {
-        XCTAssertEqual(ChatModel.clampZoom(9), ChatModel.zoomLimit)
-        XCTAssertEqual(ChatModel.clampZoom(-9), -ChatModel.zoomLimit)
+        XCTAssertEqual(Zoom(9).notch, Zoom.limit)
+        XCTAssertEqual(Zoom(-9).notch, -Zoom.limit)
+        XCTAssertEqual(Zoom(Zoom.limit).larger, Zoom(Zoom.limit))
+        XCTAssertEqual(Zoom(-Zoom.limit).smaller, Zoom(-Zoom.limit))
     }
 
     func testNotchRoundTripsThroughScale() {
-        for notch in -ChatModel.zoomLimit ... ChatModel.zoomLimit {
-            let scale = ChatModel.zoomScale(notch)
-            XCTAssertEqual(ChatModel.zoomNotch(nearest: scale), notch)
+        for notch in -Zoom.limit ... Zoom.limit {
+            XCTAssertEqual(Zoom(nearest: Zoom(notch).scale).notch, notch)
         }
+    }
+
+}
+
+final class SampleTests: XCTestCase {
+
+    func testEachSampleHasAPromptAndAMarkOfItsOwnSubject() {
+        let pictures = PictureSample.all.map { one in Sample.picture(one) }
+        for sample in Sample.fixed + pictures {
+            XCTAssertFalse(sample.prompt.isEmpty, sample.id)
+        }
+        XCTAssertEqual(Sample.fixed.map { sample in sample.mark },
+                       ["research", "calc", "calc", "calc", "video",
+                        "document"])
+        XCTAssertEqual(pictures.map { sample in sample.mark },
+                       PictureSample.all.map { one in one.id })
+        XCTAssertEqual(Sample.prompts.count,
+                       Sample.fixed.count + pictures.count)
+    }
+
+}
+
+@MainActor final class ScreenTests: XCTestCase {
+
+    func testSettingsAndTheDebugViewNeverStandTogether() {
+        let model = ChatModel()
+        XCTAssertEqual(model.screen, .chat)
+        model.screen = .debug
+        model.closeSettings()
+        XCTAssertEqual(model.screen, .debug, "no settings were open")
+        model.openSettings()
+        XCTAssertEqual(model.screen, .settings(direct: false))
+        model.closeSettings()
+        XCTAssertEqual(model.screen, .chat)
+        model.showModels()
+        XCTAssertEqual(model.screen, .settings(direct: true))
+        XCTAssertEqual(model.settingsCategory, .models)
+        model.closeSettings()
+        XCTAssertEqual(model.screen, .chat)
+    }
+
+}
+
+@MainActor final class DraftTests: XCTestCase {
+
+    private func filled() -> Draft {
+        let draft = Draft()
+        draft.write("see ")
+        for kind in ["Image", "Video", "Text"] {
+            let name = draft.uniqueName(draft.serialName(kind))
+            switch kind {
+            case "Image":
+                draft.images.append(ImageAttachment(name: name, file: "a.png",
+                                                    data: Data()))
+            case "Video":
+                draft.clips.append(ClipAttachment(
+                    name: name, file: "a.mp4", url: URL(filePath: "/a.mp4"),
+                    isVideo: true, thumbnail: nil))
+            default:
+                draft.docs.append(Doc(name: name, content: "a", url: nil,
+                                      short: false, total: 1))
+            }
+            draft.refer(to: name, at: draft.caret)
+        }
+        return draft
+    }
+
+    func testARemovedAttachmentLeavesTheTextToo() throws {
+        let draft = filled()
+        XCTAssertEqual(AttachmentRefs.names(in: draft.input),
+                       ["Image1", "Video1", "Text1"])
+        XCTAssertEqual(draft.glyph, "film.fill")
+        draft.remove(try XCTUnwrap(draft.clips.first?.id))
+        XCTAssertEqual(AttachmentRefs.names(in: draft.input),
+                       ["Image1", "Text1"])
+        XCTAssertEqual(draft.glyph, "photo.fill")
+        XCTAssertEqual([draft.images.count, draft.clips.count,
+                        draft.docs.count], [1, 0, 1])
+        XCTAssertLessThanOrEqual(draft.caret, draft.input.utf16.count)
+    }
+
+    func testANameDeletedInTheTextRemovesItsAttachment() {
+        let draft = filled()
+        draft.input = AttachmentRefs.scrub("Image1", from: draft.input)
+        draft.reconcile()
+        XCTAssertTrue(draft.images.isEmpty)
+        XCTAssertEqual(draft.clips.count + draft.docs.count, 2)
+        draft.write("")
+        draft.reconcile()
+        XCTAssertFalse(draft.hasAttachments)
+        XCTAssertFalse(draft.asks)
+    }
+
+    func testASwitchOfTheModelKeepsTheDocuments() {
+        let draft = filled()
+        draft.dropMedia()
+        XCTAssertFalse(draft.hasMedia)
+        XCTAssertEqual(draft.docs.count, 1)
+        XCTAssertEqual(draft.serialName("Image"), "Image1")
+    }
+
+    func testTheCaretAloneWakesNoReaderOfTheText() {
+        let draft = Draft()
+        let woken = Calls()
+        withObservationTracking {
+            _ = draft.input.isEmpty && !draft.hasAttachments
+        } onChange: {
+            woken.bump()
+        }
+        draft.caret = 1
+        XCTAssertEqual(woken.count, 0)
+        draft.input = "a"
+        XCTAssertEqual(woken.count, 1)
     }
 
 }
 
 @MainActor final class DownloadBarTests: XCTestCase {
 
+    func testTheBytesOfAFetchWakeNoReaderOfItsPhase() {
+        let fetch = ModelFetch()
+        fetch.begin(planned: 100, back: nil)
+        let (phase, bytes) = (Calls(), Calls())
+        withObservationTracking {
+            _ = (fetch.asked, fetch.running, fetch.failure, fetch.back)
+        } onChange: {
+            phase.bump()
+        }
+        withObservationTracking { _ = fetch.bytes } onChange: {
+            bytes.bump()
+        }
+        fetch.observe(done: 10, total: 100)
+        XCTAssertEqual(bytes.count, 1)
+        XCTAssertEqual(phase.count, 0, "each step draws the whole screen")
+        fetch.end()
+        XCTAssertEqual(phase.count, 1)
+    }
+
+
     func testThePlanIsTheModelBytesOnly() throws {
         let bytes = try XCTUnwrap(ModelCatalog.source(Models.start)?.bytes)
-        XCTAssertEqual(ChatModel.plannedBytes(Models.start), bytes)
-        XCTAssertEqual(ChatModel.plannedBytes("no-such-model"), 0)
+        XCTAssertEqual(ModelFetch.planned(Models.start), bytes)
+        XCTAssertEqual(ModelFetch.planned("no-such-model"), 0)
     }
 
     func testTheBarFillsWhenTheModelLands() throws {
         let bytes = try XCTUnwrap(ModelCatalog.source(Models.start)?.bytes)
-        let first = ChatModel.barProgress(done: 0, total: 0, planned: bytes)
-        XCTAssertEqual(first.total, bytes)
-        let last = ChatModel.barProgress(done: bytes, total: bytes,
-                                         planned: bytes)
-        XCTAssertEqual(last.done, last.total)
+        let fetch = ModelFetch()
+        fetch.begin(planned: bytes, back: nil)
+        XCTAssertNil(fetch.bytes)
+        fetch.observe(done: 0, total: 0)
+        XCTAssertEqual(fetch.bytes?.total, bytes)
+        fetch.observe(done: bytes, total: bytes)
+        XCTAssertEqual(fetch.bytes?.fraction, 1)
+    }
+
+    func testACancelledFetchStopsBeforeTheNextOneIsAsked() {
+        let fetch = ModelFetch()
+        var held: [Bool] = []
+        fetch.onPhase = { held.append(fetch.running) }
+        fetch.ask("a")
+        XCTAssertEqual(fetch.phase, .asked("a", nil))
+        fetch.begin(planned: 1, back: "b")
+        XCTAssertEqual(fetch.back, "b")
+        XCTAssertNil(fetch.asked)
+        fetch.ask("a")
+        XCTAssertEqual(fetch.phase, .stopping("a"))
+        XCTAssertTrue(fetch.running, "the cancelled task still runs")
+        fetch.end()
+        XCTAssertEqual(fetch.phase, .asked("a", nil))
+        fetch.withdraw()
+        XCTAssertEqual(fetch.phase, .none(nil))
+        XCTAssertEqual(held, [false, true, true, false, false])
+    }
+
+    func testAFailureStaysWhileTheModelIsAskedAgain() {
+        let failure = ModelFetch.Failure(text: "no link", back: "b")
+        let fetch = ModelFetch()
+        fetch.begin(planned: 1, back: "b")
+        fetch.end()
+        fetch.end(failure)
+        fetch.ask("a")
+        XCTAssertEqual(fetch.phase, .asked("a", failure))
+        fetch.forgive()
+        XCTAssertEqual(fetch.phase, .asked("a", nil))
+    }
+
+    func testTheClockOfAFetchStartsAgainWhenTheAppComesBack() {
+        let fetch = ModelFetch()
+        fetch.begin(planned: 100, back: nil)
+        fetch.observe(done: 10, total: 100)
+        XCTAssertEqual(fetch.bytes?.base, 10)
+        fetch.observe(done: 40, total: 100)
+        fetch.sceneChanged(active: true)
+        XCTAssertEqual(fetch.bytes?.base, 10, "the app was never away")
+        fetch.sceneChanged(active: false)
+        fetch.sceneChanged(active: true)
+        XCTAssertEqual(fetch.bytes?.base, 40)
+        XCTAssertNil(fetch.timeLeft)
+    }
+
+    func testTheShareOfTheLastPackStaysUntilTheModelReports() {
+        XCTAssertNil(PackFetch.none.note)
+        let live = PackFetch.running(.voice, 0.5)
+        XCTAssertEqual(live.pack, .voice)
+        XCTAssertNotNil(live.note)
+        let ended = PackFetch.ended(live.fraction)
+        XCTAssertNil(ended.note)
+        XCTAssertEqual(ended.fraction, 0.5)
     }
 
     func testTheMissingPacksComeBeforeTheModel() {
@@ -444,8 +855,21 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
     private var waiting = false
     private let gate = DispatchSemaphore(value: 0)
     private let parks: Bool
+    private let keeps: Bool
 
-    init(parks: Bool = true) { self.parks = parks }
+    init(parks: Bool = true, keeps: Bool = false) {
+        self.parks = parks
+        self.keeps = keeps
+    }
+
+    private static func place(_ dir: URL) -> URL {
+        dir.appendingPathComponent("pos")
+    }
+
+    func flush(_ dir: URL) throws {
+        try String(pos).write(to: ParkBackend.place(dir), atomically: true,
+                              encoding: .utf8)
+    }
 
     var held: Bool { lock.withLock { waiting } }
 
@@ -526,6 +950,11 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
             wait()
             try FileManager.default.createDirectory(
                 at: dir, withIntermediateDirectories: true)
+            let kept = try? String(contentsOf: ParkBackend.place(dir),
+                                   encoding: .utf8)
+            if keeps, let at = kept.flatMap({ text in Int(text) }) {
+                lock.withLock { marks.at = at }
+            }
         } else {
             throw EngineError.missingModel("talk")
         }
@@ -567,8 +996,7 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
     }
 
     private func say(_ model: ChatModel, _ text: String) {
-        model.input = text
-        model.caret = text.utf16.count
+        model.draft.write(text)
         model.send()
     }
 
@@ -596,7 +1024,8 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
         XCTAssertEqual(model.messages.count, 2)
     }
 
-    func testAMessageSentWhileANoteIsWrittenCutsTheNote() async throws {
+    private func heldInANote(_ noted: Calls = Calls()) async throws
+        -> (LaneBackend, ChatModel) {
         let backend = LaneBackend()
         backend.answer()
         let model = talking(backend)
@@ -606,25 +1035,298 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
         let session = model.session
         await session.memories.awaitOpen()
         try XCTSkipUnless(session.memories.isOpen, "no encoder pack")
-        let before = model.messages.count
-        var noted = false
         backend.holdNextExtend()
-        session.runMetaTurns(titled: false, wantsFollowup: false,
-                             conversation: LaneBackend.note,
-                             onTitle: { _ in }, onFollowup: { _ in },
-                             onNoted: { noted = true })
+        session.runMetaTurns([.note(LaneBackend.note)]) { _ in noted.bump() }
         let reached = await backend.reached()
         XCTAssertTrue(reached, "no note was asked")
+        return (backend, model)
+    }
+
+    func testAMessageSentWhileANoteIsWrittenCutsTheNote() async throws {
+        let noted = Calls()
+        let (backend, model) = try await heldInANote(noted)
+        let session = model.session
+        let before = model.messages.count
         say(model, "")
         XCTAssertTrue(session.metaTaskRunning, "no text cuts no note")
         say(model, "again")
         XCTAssertNil(model.pendingSend, "the message waits for the note")
-        XCTAssertTrue(model.input.isEmpty)
+        XCTAssertTrue(model.draft.input.isEmpty)
         backend.release()
         await settle(model)
         XCTAssertEqual(model.messages.count, before + 2)
-        XCTAssertFalse(noted)
+        XCTAssertEqual(noted.count, 0)
         XCTAssertEqual(backend.crossed, 0)
+        await session.memories.deleteForever(
+            ConversationNote.id(LaneBackend.note.conversation))
+    }
+
+    func testAShortExchangeGetsAnIdAndANoteAndNoFile() async throws {
+        let backend = LaneBackend()
+        backend.answer()
+        let model = talking(backend)
+        await settle(model)
+        await model.session.memories.awaitOpen()
+        say(model, "Remember that my daughter is Anna.")
+        await settle(model)
+        XCTAssertEqual(model.messages.count, 2)
+        let id = try XCTUnwrap(model.currentConversationId,
+                               "a short chat has no id, so no note")
+        XCTAssertNil(model.liveConversation, "a chat with no file parks")
+        await ConversationStore.shared.settled()
+        XCTAssertFalse(ConversationStore.shared.list.contains { convo in
+            convo.id == id
+        }, "a short chat became a file")
+        let memories = model.session.memories
+        try XCTSkipUnless(memories.active && memories.isOpen,
+                          "no encoder pack")
+        XCTAssertTrue(backend.fedText.contains("episode note"),
+                      "the engine was not asked for a note")
+        await memories.deleteForever(ConversationNote.id(id))
+    }
+
+    func testANoteCutByAMessageIsWrittenWhenThatMessageNeverRuns()
+        async throws {
+        let (backend, model) = try await heldInANote()
+        say(model, "again")
+        model.stop()
+        backend.release()
+        await settle(model)
+        let asked = backend.fedText.components(separatedBy: "episode note")
+        XCTAssertEqual(asked.count - 1, 2,
+                       "the note that the stopped message cut is not written")
+        await model.session.memories.deleteForever(
+            ConversationNote.id(LaneBackend.note.conversation))
+    }
+
+    func testAFallbackTitleIsNotTakenAsAGeneratedOne() async {
+        let model = talking()
+        await settle(model)
+        let id = UUID()
+        let kept = [Message(fromUser: true, text: ChatModelOrderTests.said),
+                    Message(fromUser: false, text: "kept")]
+        let store = ConversationStore.shared
+        await store.commit(
+            id: id, title: nil, fallbackTitle: "ui-order-test",
+            messages: kept, trace: [], extracted: nil).value
+        await open(id, in: model)
+        XCTAssertFalse(model.readOnly)
+        XCTAssertNil(model.generatedTitle,
+                     "a reopened chat took its fallback title as generated")
+        model.newChat()
+        await settle(model)
+        await store.commit(
+            id: id, title: "made", fallbackTitle: "ui-order-test",
+            messages: kept, trace: [], extracted: nil).value
+        await open(id, in: model)
+        XCTAssertEqual(model.generatedTitle, "made")
+        await forget(id, model)
+    }
+
+    func testASendEndsTheDictationOfAModelThatHears() async {
+        let model = talking()
+        Ears.give(model.session)
+        await settle(model)
+        model.listening = true
+        say(model, "typed beside the speech")
+        XCTAssertFalse(model.listening, "the turn of the typed text began "
+            + "and the speech waits for a turn that cannot take it")
+        await settle(model)
+        XCTAssertEqual(model.messages.count, 2)
+    }
+
+    private func hearing(_ asked: Calls, _ gate: Calls) async -> ChatModel {
+        let model = talking()
+        Ears.give(model.session)
+        await settle(model)
+        model.micAllowed = {
+            asked.bump()
+            while gate.count == 0 { await Task.yield() }
+            return false
+        }
+        return model
+    }
+
+    private func reached(_ calls: Calls) async {
+        let deadline = Date().addingTimeInterval(5)
+        while calls.count == 0 && Date() < deadline { await Task.yield() }
+    }
+
+    private func noted(_ model: ChatModel) async {
+        let deadline = Date().addingTimeInterval(5)
+        while model.notice == nil && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        for _ in 0 ..< 64 { await Task.yield() }
+    }
+
+    func testASecondWishDuringThePermissionQuestionAsksOnce() async {
+        let (asked, gate) = (Calls(), Calls())
+        let model = await hearing(asked, gate)
+        model.voice()
+        await reached(asked)
+        model.voice()
+        for _ in 0 ..< 64 { await Task.yield() }
+        gate.bump()
+        await noted(model)
+        XCTAssertEqual(asked.count, 1,
+                       "a second wish opened a dictation beside the first")
+    }
+
+    func testATapDuringTheOpenOfTheMicrophoneWithdrawsTheOpen() async {
+        let (asked, gate) = (Calls(), Calls())
+        let model = await hearing(asked, gate)
+        model.toggleMic()
+        await reached(asked)
+        model.toggleMic()
+        gate.bump()
+        await noted(model)
+        XCTAssertEqual(model.notice, Words.say("Microphone off"),
+                       "the tap that cancels was dropped")
+        XCTAssertFalse(model.micInUse)
+    }
+
+    func testATypedSendTakesTheSpeechOfAConversationWithAModelThatHears()
+        async {
+        let (asked, gate) = (Calls(), Calls())
+        let model = await hearing(asked, gate)
+        let tone = (0 ..< 24000).map { i in 0.1 * sinf(Float(i) * 0.1) }
+        let said = ChatModel.gated(tone, (16000, 30))
+        XCTAssertFalse(said.isEmpty)
+        model.step(.wished)
+        await reached(asked)
+        model.step(.opened(at: Date().timeIntervalSinceReferenceDate,
+                           idle: true))
+        model.heard.add(said)
+        say(model, "typed beside the speech")
+        XCTAssertFalse(model.heard.hasSpeech, "the typed text began a turn "
+            + "and the speech is dropped when the microphone comes back")
+        await settle(model)
+        XCTAssertEqual(model.messages.count, 2)
+        XCTAssertTrue(model.lastTurnSpoken)
+        model.step(.ended)
+        gate.bump()
+        XCTAssertFalse(model.conversing)
+    }
+
+    func testTheBackgroundEndsADictation() async {
+        let model = talking()
+        await settle(model)
+        model.listening = true
+        model.sceneChanged(.background, phone: true)
+        let left = model.listening
+        model.listening = false
+        XCTAssertFalse(left, "a dictation outlives the background")
+        XCTAssertEqual(model.notice, Words.say("Microphone off"))
+    }
+
+    func testClearAllLeavesNoChatOnScreen() async throws {
+        let model = talking()
+        await settle(model)
+        say(model, ChatModelOrderTests.said)
+        await settle(model)
+        let id = try XCTUnwrap(model.currentConversationId)
+        let scratch = ConversationStore(
+            root: FileManager.default.temporaryDirectory
+                .appendingPathComponent("clear-" + UUID().uuidString))
+        model.clearAllConversations(in: scratch)
+        await settle(model)
+        XCTAssertTrue(model.messages.isEmpty, "the cleared chat stays on "
+            + "screen, so the next commit writes it under a new id")
+        XCTAssertNil(model.currentConversationId)
+        await forget(id, model)
+        try? FileManager.default.removeItem(at: scratch.root)
+    }
+
+    func testAPictureDroppedOnAModelThatCannotSeeGetsAWord() async throws {
+        let model = talking()
+        await settle(model)
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drop-" + UUID().uuidString + ".png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: file)
+        model.handleDrop([file], at: 0)
+        let deadline = Date().addingTimeInterval(5)
+        while model.draft.converting > 0 && Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(model.draft.images.isEmpty)
+        XCTAssertNotNil(model.notice, "the picture was dropped with no word")
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    func testAHeardSendThatStartsNoTurnLeavesTheNextTurnTyped() async {
+        let model = talking()
+        await settle(model)
+        model.readOnly = true
+        model.draft.input = "heard words"
+        model.send(heard: true)
+        model.readOnly = false
+        say(model, "typed")
+        await settle(model)
+        XCTAssertEqual(model.messages.count, 2)
+        XCTAssertFalse(model.lastTurnSpoken,
+                       "a typed turn ran as a heard one, with no thinking")
+    }
+
+    func testADeclinedResumeIsNotArmedForTheNextLoad() async {
+        let model = talking()
+        await settle(model)
+        let id = UUID()
+        model.resumeAfterLoad = id
+        model.resumeAsk = Models.fallback
+        model.resumeAsk = nil
+        XCTAssertNil(model.resumeAfterLoad, "Read Only left the resume armed")
+        model.resumeAfterLoad = id
+        model.cancelDownload()
+        XCTAssertNil(model.resumeAfterLoad,
+                     "a cancelled download left the resume armed")
+        model.resumeAfterLoad = id
+        model.resumeAsk = Models.fallback
+        model.downloadForResume()
+        XCTAssertEqual(model.resumeAfterLoad, model.fetch.asked == nil
+                       ? nil : id, "the resume and the download disagree")
+        model.fetch.withdraw()
+    }
+
+    private func otherEffort(_ model: ChatModel) -> ChatModel.ReasoningEffort {
+        model.reasoningEffort == .high ? .low : .high
+    }
+
+    func testAnEffortChangeInAnEmptyChatPrimesAgain() async {
+        let model = talking()
+        await settle(model)
+        let was = model.reasoningEffort
+        model.setReasoningEffort(otherEffort(model))
+        XCTAssertTrue(model.priming,
+                      "the first turn runs at the level of the old prime")
+        await settle(model)
+        model.setReasoningEffort(was)
+        await settle(model)
+    }
+
+    func testAnEffortChangeKeepsTheCookedPrefixes() async throws {
+        let fm = FileManager.default
+        let kept = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "app")
+            .appendingPathComponent("precook/ui-order-test.kept")
+        try fm.createDirectory(at: kept, withIntermediateDirectories: true)
+        let model = ChatModel()
+        let was = model.reasoningEffort
+        model.setReasoningEffort(otherEffort(model))
+        XCTAssertTrue(fm.fileExists(atPath: kept.path),
+                      "a change of the effort deleted each cooked prefix")
+        model.setReasoningEffort(was)
+        try? fm.removeItem(at: kept)
+    }
+
+    func testADownloadCutByAQuitKeepsItsPiecesAtTheNextLoad() {
+        let model = ChatModel()
+        let name = "ui-order-test-cut"
+        model.downloads.store(name, running: true)
+        XCTAssertTrue(model.keptOnLoad("loaded").contains(name),
+                      "the load erases the pieces that the launch resumes")
+        XCTAssertTrue(model.keptOnLoad("loaded").contains("loaded"))
+        model.downloads.store(name, running: false)
     }
 
     func testOnlyTheFirstTypedTurnCarriesTheDate() async {
@@ -641,6 +1343,23 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
                       "the first typed turn has no date: \(asked)")
         XCTAssertFalse(asked.last?.contains("It is ") == true,
                        "a later turn has the date: \(asked)")
+    }
+
+    func testAWebSwitchIsToldWithTheNextMessageAndOnlyWhenItChanged() async {
+        let model = talking()
+        await settle(model)
+        var told: [String] = []
+        for flips in [1, 0, 2, 1, 0, 1, 3] {
+            for _ in 0 ..< flips { model.setAccess(web: !model.webAccess) }
+            await settle(model)
+            say(model, "hi")
+            await settle(model)
+            let prompt = model.messages.last { m in m.fromUser }?.prompt ?? ""
+            let on = prompt.contains("Web access is on now")
+            let off = prompt.contains("Web access is off now")
+            told.append(on ? "on" : off ? "off" : "")
+        }
+        XCTAssertEqual(told, ["", "", "", "on", "", "off", "on"])
     }
 
     func testAReadOnlyConversationTakesNoTurn() async {
@@ -728,7 +1447,7 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(KeepAwake.held,
                       "the end of a turn released the hold of a download")
-        model.downloading = false
+        model.fetch.end()
         XCTAssertTrue(KeepAwake.held,
                       "a model switch released the hold of a download")
         landed.bump()
@@ -752,11 +1471,11 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
         model.resumeAsk = name
         model.downloadForResume()
         XCTAssertNil(model.resumeAsk)
-        XCTAssertNil(model.downloadName,
+        XCTAssertNil(model.fetch.asked,
                      "the alert offered a fetch of a model on its way")
-        model.downloadName = name
+        model.fetch.ask(name)
         model.confirmDownload()
-        XCTAssertFalse(model.downloading,
+        XCTAssertFalse(model.fetch.running,
                        "a second fetch began on the same part file")
         model.abortFirst()
         landed.bump()
@@ -812,7 +1531,42 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
         await forget(id, model)
     }
 
+    func testAStateOfAnOlderTranscriptGivesWayToTheReplay() async throws {
+        let later = String(repeating: "a later question ", count: 8)
+        for grown in [false, true] {
+            try await afterAPark(ParkBackend(keeps: true)) {
+                backend, model, id, pp in
+                UserDefaults.standard.set(pp, forKey: "pp.ui-order-test")
+                let fresh = await backend.position
+                if grown {
+                    let said = ChatModelOrderTests.said
+                    await ConversationStore.shared.commit(
+                        id: id, title: "ui-order-test",
+                        fallbackTitle: "ui-order-test",
+                        messages: [Message(fromUser: true, text: said),
+                                   Message(fromUser: false, text: "ok"),
+                                   Message(fromUser: true, text: later),
+                                   Message(fromUser: false, text: "two"),
+                                   Message(fromUser: true, text: later),
+                                   Message(fromUser: false, text: "three")],
+                        trace: [], extracted: nil).value
+                }
+                await open(id, in: model)
+                XCTAssertFalse(model.readOnly)
+                XCTAssertEqual(model.session.hasParked(id), !grown, grown
+                    ? "a state of 1 answer resumed under a chat of 3"
+                    : "the state of the chat itself was refused")
+                let held = await backend.position
+                let whole = ChatModelOrderTests.said.utf8.count
+                    + 2 * later.utf8.count
+                XCTAssertEqual(held >= fresh + whole, grown,
+                               "the engine holds \(held - fresh) tokens")
+            }
+        }
+    }
+
     private func afterAPark(
+        _ backend: ParkBackend = ParkBackend(),
         _ body: (ParkBackend, ChatModel, UUID, Any?) async throws -> Void)
         async throws {
         let defaults = UserDefaults.standard
@@ -823,7 +1577,6 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
             defaults.set(pp, forKey: "pp.ui-order-test")
         }
         Flags.store("resumable", true)
-        let backend = ParkBackend()
         let model = talking(backend)
         await settle(model)
         say(model, ChatModelOrderTests.said)

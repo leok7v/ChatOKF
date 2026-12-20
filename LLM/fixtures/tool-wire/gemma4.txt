@@ -1,0 +1,7 @@
+go<turn|>
+<|turn>model
+<|tool_call>call:fetch_url{limit:<|"|>500<|"|>,url:<|"|>a.com/x<|"|>}<tool_call|><|tool_response>response:fetch_url{value:<|"|>The result.<|"|>}<tool_response|><|turn>model
+Done.go<turn|>
+<|turn>model
+<|tool_call>call:wikipedia_query{query:<|"|>a, b: c<|"|>,simple:<|"|>false<|"|>}<tool_call|><|tool_response>response:wikipedia_query{value:<|"|>The result.<|"|>}<tool_response|><|turn>model
+Done.

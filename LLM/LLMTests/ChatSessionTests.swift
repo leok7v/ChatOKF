@@ -167,28 +167,32 @@ private final class MockBackend: Loom, Tokenizing, @unchecked Sendable {
 // Advertises get_current_time + calculator and records which tools ran, so the
 // tool loop runs offline with no clock/network dependence in the assertions.
 private final class RecordingRunner: ToolRunner, @unchecked Sendable {
-    let tools: [ToolSpec]
-    private let reply: String
+    static let specs = [
+        ToolSpec(name: "get_current_time", description: "the time.",
+                 parametersJSON: "{\"type\":\"object\",\"properties\":{}}"),
+        ToolSpec(name: "calculator", description: "evaluate math.",
+                 parametersJSON: "{\"type\":\"object\",\"properties\":"
+                    + "{\"expression\":{\"type\":\"string\"}}}"),
+    ]
+    private let reply: ToolResult
     private(set) var calls: [String] = []
-    private(set) var beginTurns = 0
+    private(set) var contexts: [ToolContext] = []
+    var beginTurns: Int { contexts.count }
 
-    func beginTurn() { beginTurns += 1 }
+    func beginTurn(_ context: ToolContext) { contexts.append(context) }
 
     init(reply: String) {
-        self.tools = [
-            ToolSpec(name: "get_current_time", description: "the time.",
-                     parametersJSON: "{\"type\":\"object\",\"properties\":{}}"),
-            // Advertises expression like the production spec: the re-lay keeps
-            ToolSpec(name: "calculator", description: "evaluate math.",
-                     parametersJSON: "{\"type\":\"object\",\"properties\":"
-                        + "{\"expression\":{\"type\":\"string\"}}}"),
-        ]
-        self.reply = reply
+        self.reply = ToolResult(
+            reply, status: reply.hasPrefix("error") ? .failed : .done)
     }
 
-    func execute(_ name: String, _ args: [ToolArg]) async -> String {
-        calls.append(name)
-        return reply
+    var tools: [Tool] {
+        RecordingRunner.specs.map { spec in
+            Tool(spec) { _, _ in
+                self.calls.append(spec.name)
+                return self.reply
+            }
+        }
     }
 }
 
@@ -254,7 +258,7 @@ final class ChatSessionTests: XCTestCase {
         _ = await drain(session.reply("why is the sky blue in daytime"))
         let kvBefore = backend.kvText
         let posBefore = await backend.position
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(backend.kvText, kvBefore,
                        "title gen must leave the KV byte-identical")
         let posAfter = await backend.position
@@ -276,7 +280,7 @@ final class ChatSessionTests: XCTestCase {
         _ = await drain(session.reply("why is the sky blue"))
         let rewinds = backend.rewinds
         let fed = backend.extendedTokens
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "Sky Color Question")
         XCTAssertEqual(backend.rewinds, rewinds, "the title turn rewound")
         XCTAssertLessThan(backend.extendedTokens - fed,
@@ -293,7 +297,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: chatml, system: "You are a bot.",
             vocabSize: 256)
         _ = await drain(session.reply("why is the sky blue"))
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "Sky Color Question")
         let peak = backend.longestText
         XCTAssertTrue(peak.contains(
@@ -316,7 +320,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: chatml, system: "You are a bot.",
             vocabSize: 256)
         _ = await drain(session.reply("why is the sky blue"))
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "Sky Color Question")
         XCTAssertEqual(backend.rewinds, 0, "a committed stop forced a re-lay")
         let peak = backend.longestText
@@ -336,7 +340,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: chatml, system: "You are a bot.",
             vocabSize: 256)
         _ = await drain(session.reply("why is the sky blue"))
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "Sky Color Question")
         XCTAssertEqual(backend.rewinds, 1,
                        "a KV that ran past the answer must be rewound")
@@ -357,7 +361,7 @@ final class ChatSessionTests: XCTestCase {
                              system: "You are a bot.", vocabSize: 256)
         let hit = try await s2.resume(from: url, stamp: "v1")
         XCTAssertTrue(hit)
-        let title = await s2.makeTitle()
+        let title = await s2.ask(.title)
         XCTAssertEqual(title, "Sky Color Question")
         let peak = loader.longestText
         XCTAssertTrue(peak.contains(
@@ -398,12 +402,12 @@ final class ChatSessionTests: XCTestCase {
         let committed = await session.committedCount
         XCTAssertEqual(committed, backend.kvText.utf8.count - 27,
                        "the mark is not after the last user turn")
-        let named = await session.conclude("Name it.")
+        let named = await session.ask(.sentence("Name it."))
         XCTAssertEqual(named, "", "a meta turn after the shift decoded")
         XCTAssertTrue(backend.longestText.contains(
             "assistant\nFour.<|im_end|>\n<|im_start|>user\nName it."),
             backend.longestText)
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "", "a meta turn with no room decoded")
         XCTAssertFalse(backend.longestText.contains(
             ChatSession.titleInstruction),
@@ -433,7 +437,7 @@ final class ChatSessionTests: XCTestCase {
         let (backend, session) = fullChat([[1001], [1002], [1003], [1004]],
                                           shift: .off)
         let box = TraceBox()
-        await session.setTrace { e in box.add(e) }
+        await session.apply { s in s.trace = { e in box.add(e) } }
         let replies = await answers(session, ["q1", "q2", "q3"])
         XCTAssertEqual(replies, ["One.", "Two.", "Three."])
         let laid = backend.kvText
@@ -510,6 +514,66 @@ final class ChatSessionTests: XCTestCase {
         return (backend, session, answer)
     }
 
+    private final class Pressing: ToolRunner, @unchecked Sendable {
+        var press: (@Sendable () -> Void)?
+        var policy = ToolPolicy()
+
+        var tools: [Tool] {
+            RecordingRunner.specs.map { spec in
+                Tool(spec, policy: policy) { _, _ in
+                    self.press?()
+                    return ToolResult(String(repeating: "page ", count: 400))
+                }
+            }
+        }
+    }
+
+    private func stoppedInATool(_ policy: ToolPolicy) async
+        -> (answer: String, backend: Tape, session: ChatSession) {
+        let runner = Pressing()
+        runner.policy = policy
+        let backend = Tape(
+            scripts: [[1001], [1002], [1002]],
+            vocab: vocab([(1001, "<tool_call><function=calculator>"
+                               + "</function></tool_call>"),
+                          (1002, "The answer is 4.")]))
+        let session = ChatSession(
+            backend: backend, template: chatml, system: "You are a bot.",
+            vocabSize: 256, runner: runner)
+        runner.press = { session.requestStop() }
+        let answer = await drain(session.reply("what is 2 + 2?"))
+        runner.press = nil
+        return (answer, backend, session)
+    }
+
+    func testAToolMayKeepItsRoundWhenTheTurnIsStopped() async throws {
+        let (answer, backend, session) = await stoppedInATool(
+            ToolPolicy(rounds: .keptWhenStopped))
+        XCTAssertEqual(answer, "", "the turn went on after the Stop")
+        let outcome = await session.turnOutcome
+        XCTAssertEqual(outcome, .answered, "the kept turn was rolled back")
+        let kept = await session.messageCount
+        XCTAssertEqual(kept, 3, "the kept turn is not in the history")
+        XCTAssertEqual(session.lastMetrics.endReason, "stop")
+        let next = await drain(session.reply("go on"))
+        XCTAssertEqual(next, "The answer is 4.")
+        XCTAssertTrue(backend.kvText.contains(
+            "page \n</tool_response><|im_end|>\n<|im_start|>assistant\n"
+                + ChatSession.stoppedAnswer + "<|im_end|>\n"
+                + "<|im_start|>user\ngo on<|im_end|>\n"), backend.kvText)
+    }
+
+    func testAStopDuringAToolRunLaysNothingOfItsResult() async throws {
+        let (answer, backend, session) = await stoppedInATool(ToolPolicy())
+        XCTAssertEqual(answer, "", "the turn went on after the Stop")
+        XCTAssertFalse(backend.longestText.contains("page page"),
+                       "the result of a stopped tool was laid")
+        let outcome = await session.turnOutcome
+        XCTAssertEqual(outcome, .stopped)
+        let kept = await session.messageCount
+        XCTAssertEqual(kept, 1, "the stopped turn stayed in the history")
+    }
+
     func testAToolResultPastTheContextIsCutToFit() async throws {
         let page = String(repeating: "x", count: 1000)
         let got = await toolTurn(context: 800, result: page)
@@ -560,12 +624,12 @@ final class ChatSessionTests: XCTestCase {
         let answer = await drain(session.reply("q1"))
         XCTAssertEqual(answer, "One.")
         let laid = backend.kvText
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "", "a meta turn with no room decoded")
         XCTAssertEqual(backend.longestText, laid,
                        "a meta turn was laid past the context")
         XCTAssertEqual(backend.kvText, laid)
-        let named = await session.conclude("Name it.")
+        let named = await session.ask(.sentence("Name it."))
         XCTAssertEqual(named, "Short name",
                        "a meta turn that fits did not run")
         XCTAssertEqual(backend.kvText, laid,
@@ -586,7 +650,7 @@ final class ChatSessionTests: XCTestCase {
         let m = session.lastMetrics
         XCTAssertEqual(m.thinkTokens, 2, "the soft cap did not fire")
         XCTAssertEqual(m.overrun, 0, "an injected close miscounted the KV")
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "Sky Color Question")
         XCTAssertEqual(backend.rewinds, 0,
                        "a capped answer forced the meta turn to re-lay")
@@ -646,7 +710,7 @@ final class ChatSessionTests: XCTestCase {
             backend: onGemma, template: gemma, system: "You are a bot.",
             vocabSize: 256, enableThinking: true)
         _ = await drain(g.reply("why is the sky blue"))
-        let gTitle = await g.makeTitle()
+        let gTitle = await g.ask(.title)
         XCTAssertEqual(gTitle, "Sky Color Question")
         XCTAssertTrue(onGemma.longestText.contains(
             "<|turn>model\n```text\nSky Color Question"),
@@ -656,7 +720,7 @@ final class ChatSessionTests: XCTestCase {
             backend: onQwen, template: chatml, system: "You are a bot.",
             vocabSize: 256)
         _ = await drain(q.reply("why is the sky blue"))
-        let qTitle = await q.makeTitle()
+        let qTitle = await q.ask(.title)
         XCTAssertEqual(qTitle, "Sky Color Question")
         XCTAssertTrue(onQwen.longestText.contains(
             "<|im_start|>assistant\n```text\nSky Color Question"),
@@ -677,7 +741,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: tmpl, system: "You are a bot.",
             vocabSize: 256)
         _ = await drain(session.reply("why is the sky blue"))
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertEqual(title, "Sky Color Question")
         XCTAssertEqual(backend.rewinds, 0,
                        "the Qwen template forced the meta turn to re-lay")
@@ -759,7 +823,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: template, system: "You are a bot.",
             vocabSize: 256)
         _ = await drain(session.reply("why is the sky blue"))
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertFalse(title.contains("<think>"),
                        "empty think block leaked into the title: '\(title)'")
         XCTAssertEqual(title, "",
@@ -851,7 +915,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: template, system: "You are a bot.",
             vocabSize: 256)
         _ = await drain(session.reply("why is the sky blue"))
-        let title = await session.makeTitle()
+        let title = await session.ask(.title)
         XCTAssertFalse(title.contains("<think>"),
                        "ASCII-split think leaked into the title: '\(title)'")
         XCTAssertEqual(title, "")
@@ -1033,8 +1097,8 @@ final class ChatSessionTests: XCTestCase {
         // the app deletes the two transcript bubbles only for `.stopped`.
         let outcome = await session.turnOutcome
         XCTAssertEqual(outcome, .answerless,
-                       "a turn that ran \(ChatSession.maxToolRounds) tool "
-                       + "rounds and reached no answer was reported as if "
+                       "a turn that ran out of tool rounds and reached no "
+                       + "answer was reported as if "
                        + "nothing had happened")
     }
 
@@ -1068,7 +1132,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: template, system: "You are a bot.",
             vocabSize: 256, runner: runner)
         let answer = await drain(session.reply("how much is the ball"))
-        XCTAssertEqual(runner.calls.count, 1 + ChatSession.maxFruitless)
+        XCTAssertEqual(runner.calls.count, 1 + RoundPolicy().fruitless)
         XCTAssertEqual(answer, "Here is the answer.")
     }
 
@@ -1097,7 +1161,7 @@ final class ChatSessionTests: XCTestCase {
         let call = "<tool_call><function=calculator></function></tool_call>"
         // A call script per round through the cap (seed + one per rewind), then
         let calls = Array(repeating: [Int32(1)],
-                          count: ChatSession.maxFruitless + 1)
+                          count: RoundPolicy().fruitless + 1)
         let backend = MockBackend(
             scripts: calls + [[2]],
             vocab: vocab([(1, call), (2, "Answering from what I have.")]))
@@ -1256,8 +1320,7 @@ final class ChatSessionTests: XCTestCase {
         try? fm.removeItem(at: url)
     }
 
-    func testAResumeOverAnEngineAtAnotherPositionIsRefused() async throws {
-        let url = stateDir("lost")
+    private func parkedHello(_ url: URL) async throws -> [Int32: [UInt8]] {
         let voc = vocab([(1001, "a-one"), (1002, "next")])
         let saver = Tape(scripts: [[1001]], vocab: voc)
         let s1 = ChatSession(backend: saver, template: chatml,
@@ -1265,6 +1328,12 @@ final class ChatSessionTests: XCTestCase {
         try await s1.attach(live: stateDir("live"))
         _ = await drain(s1.reply("hello"))
         try await s1.park(to: url, stamp: "v1")
+        return voc
+    }
+
+    func testAResumeOverAnEngineAtAnotherPositionIsRefused() async throws {
+        let url = stateDir("lost")
+        let voc = try await parkedHello(url)
         let loader = Tape(scripts: [[1002]], vocab: voc)
         loader.loseState = true
         let s2 = ChatSession(backend: loader, template: chatml,
@@ -1278,6 +1347,39 @@ final class ChatSessionTests: XCTestCase {
         loader.loseState = false
         let again = try await s2.resume(from: url, stamp: "v1")
         XCTAssertTrue(again, "a state at its position did not resume")
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func testAStateWithFewerAnswersThanTheChatIsRefused() async throws {
+        let url = stateDir("older")
+        let voc = try await parkedHello(url)
+        let s2 = ChatSession(backend: Tape(scripts: [[1002]], vocab: voc),
+                             template: chatml, system: "You are a bot.",
+                             vocabSize: 256)
+        let stale = try await s2.resume(from: url, stamp: "v1", answers: 2)
+        XCTAssertFalse(stale, "a state of 1 answer resumed a chat of 2")
+        let held = await s2.committedCount
+        XCTAssertEqual(held, 0, "a refused resume changed the session")
+        let hit = try await s2.resume(from: url, stamp: "v1", answers: 1)
+        XCTAssertTrue(hit, "a state with each answer of the chat was refused")
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func testAStateOfAChatThatShiftedKeepsTheCountOfItsAnswers()
+        async throws {
+        let url = stateDir("shed")
+        let (_, session) = fullChat([[1001], [1002], [1003], [], [1004]])
+        try await session.attach(live: stateDir("live"))
+        _ = await answers(session, ["q1", "q2", "q3", "q4"])
+        let kept = await session.messageCount
+        XCTAssertEqual(kept, 5, "the context did not shift")
+        try await session.park(to: url, stamp: "v1")
+        let s2 = ChatSession(backend: Tape(scripts: [], vocab: [:]),
+                             template: chatml, system: "You are a bot.",
+                             vocabSize: 256, context: 300)
+        let hit = try await s2.resume(from: url, stamp: "v1", answers: 4)
+        XCTAssertTrue(hit, "a chat of 4 answers that shifted 2 away does "
+            + "not resume its own state")
         try? FileManager.default.removeItem(at: url)
     }
 
@@ -1640,7 +1742,7 @@ final class ChatSessionTests: XCTestCase {
         let session = ChatSession(
             backend: backend, template: template, system: "You are a bot.",
             vocabSize: 256,
-            runner: SafeToolRunner(network: false))
+            runner: ToolSet.standard(network: false))
         let answer = await drain(session.reply("go"))
         XCTAssertFalse(answer.contains("</tool_call>"),
                        "unmatched close reached the reader: \(answer)")
@@ -1657,7 +1759,7 @@ final class ChatSessionTests: XCTestCase {
         let session = ChatSession(
             backend: backend, template: template, system: "You are a bot.",
             vocabSize: 256,
-            runner: SafeToolRunner(network: false))
+            runner: ToolSet.standard(network: false))
         // Round 1 is reached only via the rewind a completed call triggers.
         let answer = await drain(session.reply("go"))
         XCTAssertTrue(answer.contains("Done."),
@@ -1666,7 +1768,7 @@ final class ChatSessionTests: XCTestCase {
 
     func testPrecookSurvivesReasoningInstructions() async throws {
         let voc = vocab([(1001, "ok")])
-        let runner = SafeToolRunner(network: false)
+        let runner = ToolSet.standard(network: false)
         for effort in ["low", "xhigh", "medium"] {
             let url = stateDir("precook")
             let cook = ChatSession(
@@ -1699,7 +1801,7 @@ final class ChatSessionTests: XCTestCase {
                 template: effortTemplate, system: "You are a bot.",
                 vocabSize: 256, enableThinking: think,
                 reasoningEffort: "medium",
-                runner: SafeToolRunner(network: tools))
+                runner: ToolSet.standard(network: tools))
             return await s.precookStamp
         }
         let onNoTools = await stamp(true, false)
@@ -2085,7 +2187,7 @@ final class ChatSessionTests: XCTestCase {
 
     private func askedNext(_ session: ChatSession) async -> String? {
         let box = TraceBox()
-        await session.setTrace { e in box.add(e) }
+        await session.apply { s in s.trace = { e in box.add(e) } }
         _ = await drain(session.reply("next"))
         return box.list.first { e in e.kind == .user }?.text
     }
@@ -2190,28 +2292,145 @@ final class ChatSessionTests: XCTestCase {
                        "conversation did not recover after the empty turn")
     }
 
+    private func forwardOnlyChat(_ later: [[Int32]])
+        -> (tape: Tape, session: ChatSession) {
+        let thought = (0 ..< 120).map { i in (Int32(1100 + i), "r\(i) ") }
+        let tape = Tape(
+            scripts: [thought.map { t in t.0 } + [1002, 1003],
+                      thought.prefix(9).map { t in t.0 }] + later,
+            vocab: vocab(thought + [(1002, "</think>"), (1003, "ok"),
+                                    (1004, "Three."),
+                                    (1005, "Sky Color Question")]))
+        tape.forwardOnly = true
+        let session = ChatSession(
+            backend: tape, template: chatml, system: "You are a bot.",
+            vocabSize: 256, enableThinking: true)
+        return (tape, session)
+    }
+
+    private func stopInTheSecondThought(_ tape: Tape,
+                                        _ session: ChatSession) async {
+        let first = await drain(session.reply("first"))
+        XCTAssertEqual(first, "ok")
+        tape.stopAt = tape.decodes + 5
+        let none = await drain(session.reply("second"))
+        XCTAssertEqual(none, "")
+        let outcome = await session.turnOutcome
+        XCTAssertEqual(outcome, .stopped)
+        _ = tape.drainLog()
+    }
+
+    private let firstExchange =
+        "<|im_start|>system\nYou are a bot.<|im_end|>\n"
+        + "<|im_start|>user\nfirst<|im_end|>\n"
+        + "<|im_start|>assistant\nok<|im_end|>\n"
+
+    func testATurnAfterARefusedRollbackLaysTheRenderOnce() async throws {
+        let (tape, session) = forwardOnlyChat([[1002, 1004]])
+        try await session.attach(live: stateDir("live"))
+        await stopInTheSecondThought(tape, session)
+        let third = await drain(session.reply("third"))
+        XCTAssertEqual(third, "Three.")
+        XCTAssertFalse(tape.drainLog().contains("reset"),
+                       "the chat was laid again from its start")
+        let kept = firstExchange + "<|im_start|>user\nthird<|im_end|>\n"
+        XCTAssertEqual(tape.kvText,
+                       kept + "<|im_start|>assistant\n</think>Three.")
+        let dir = stateDir("park")
+        try await session.park(to: dir, stamp: "v1")
+        XCTAssertEqual(tape.kvText, kept, "the park does not hold the render")
+        let committed = await session.committedCount
+        XCTAssertEqual(committed, kept.utf8.count)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func testAMetaTurnAfterARefusedRollbackLaysTheAnswerAgain()
+        async throws {
+        let (tape, session) = forwardOnlyChat([[1005]])
+        await stopInTheSecondThought(tape, session)
+        let title = await session.ask(.title)
+        XCTAssertEqual(title, "Sky Color Question")
+        XCTAssertTrue(tape.kvText.hasPrefix(
+            firstExchange + "<|im_start|>user\n"
+            + ChatSession.titleInstruction), tape.kvText)
+    }
+
+    func testAJudgeAfterARefusedRollbackLaysTheAnswerAgain() async throws {
+        let (tape, session) = forwardOnlyChat([])
+        await stopInTheSecondThought(tape, session)
+        _ = await session.judge(frame: "Is {item} right?", items: ["it"],
+                                options: ["yes", "no"])
+        let laid = tape.drainLog().filter { line in
+            line.hasPrefix("extend")
+        }.joined()
+        XCTAssertTrue(laid.contains(
+            "ok<|im_end|>\\n<|im_start|>user\\nIs it right?"), laid)
+    }
+
     // Tool-name resolution: exact match, a close typo snaps to the real tool,
     func testResolveToolFuzzyAndUnknown() {
-        let tools = ["get_current_time", "calculator",
-                     "get_news", "web_search"]
-        XCTAssertEqual(ChatSession.resolveTool("calculator", tools),
-                       "calculator")
-        XCTAssertEqual(ChatSession.resolveTool("web_serch", tools),
-                       "web_search")
-        XCTAssertEqual(ChatSession.resolveTool("calcultor", tools),
-                       "calculator")
+        let on = SearchProvider.parallel.on
+        SearchProvider.parallel.set(true)
+        let all = ToolSet.standard(network: true).tools
+        let offline = ToolSet.standard(network: false).tools
+        SearchProvider.parallel.set(on)
+        func name(_ emitted: String, _ tools: [Tool]) -> String? {
+            ChatSession.resolveTool(emitted, tools)?.name
+        }
+        XCTAssertEqual(name("calculator", all), "calculator")
+        XCTAssertEqual(name("web_serch", all), "web_search")
+        XCTAssertEqual(name("calcultor", all), "calculator")
         // Known alias: tavily_search (QwenPaw's real Tavily tool) and the
         // observed google_web_search map to ours when it is advertised.
-        XCTAssertEqual(ChatSession.resolveTool("tavily_search", tools),
-                       "web_search")
-        XCTAssertEqual(ChatSession.resolveTool("google_web_search", tools),
-                       "web_search")
+        XCTAssertEqual(name("tavily_search", all), "web_search")
+        XCTAssertEqual(name("google_web_search", all), "web_search")
+        XCTAssertEqual(name("Tavily_Fetch", all), "fetch_url")
         // ... but not when web_search is not offered (airplane) -- stays
         // unknown.
-        XCTAssertNil(ChatSession.resolveTool("tavily_search",
-                                             ["get_current_time", "calculator"]))
-        XCTAssertNil(ChatSession.resolveTool("news-search-function", tools))
-        XCTAssertNil(ChatSession.resolveTool("send_email", tools))
+        XCTAssertNil(name("tavily_search", offline))
+        XCTAssertNil(name("news-search-function", all))
+        XCTAssertNil(name("send_email", all))
+    }
+
+    func testATurnGivesItsRunnerTheChatTheTurnAndTheQuestion() async {
+        let runner = RecordingRunner(reply: "4")
+        let chat = UUID()
+        let backend = MockBackend(
+            scripts: [[1], [1]], vocab: vocab([(1, "Done.")]))
+        let session = ChatSession(
+            backend: backend, template: template, system: "You are a bot.",
+            vocabSize: 256, runner: runner, readRate: 15, conversation: chat)
+        _ = await drain(session.reply("one"))
+        await session.apply { s in s.readRate = 600 }
+        _ = await drain(session.reply("two"))
+        let seen = runner.contexts
+        XCTAssertEqual(seen.map { c in c.conversation }, [chat, chat])
+        XCTAssertEqual(seen.map { c in c.turn }, [1, 2])
+        XCTAssertEqual(seen.map { c in c.question }, ["one", "two"])
+        XCTAssertEqual(seen.map { c in c.budget.articleChars },
+                       [ReadBudget.floorChars, ReadBudget.ceilingChars])
+    }
+
+    func testOnlyAnEmptyChatWhoseOpeningTextChangedAsksForANewPrime()
+        async {
+        let opening = "{%- if enable_thinking -%}[T]{%- endif -%}"
+            + "{%- if tools -%}[tools]{%- endif -%}" + template
+        let backend = MockBackend(
+            scripts: [[1], [1]], vocab: vocab([(1, "Done.")]))
+        let session = ChatSession(
+            backend: backend, template: opening, system: "You are a bot.",
+            vocabSize: 256)
+        let same = await session.apply { s in s.readRate = 600 }
+        XCTAssertFalse(same, "a rate is not in the opening text")
+        let tools = await session.apply { s in
+            s.runner = RecordingRunner(reply: "4")
+        }
+        XCTAssertTrue(tools, "the tools are in the opening text")
+        let thinks = await session.apply { s in s.think(true) }
+        XCTAssertTrue(thinks, "the template writes the thinking first")
+        _ = await drain(session.reply("one"))
+        let later = await session.apply { s in s.think(false) }
+        XCTAssertFalse(later, "a chat with a message was asked to prime")
     }
 
     // Thread-safe accumulator for trace events (the sink fires on the
@@ -2237,7 +2456,7 @@ final class ChatSessionTests: XCTestCase {
             backend: backend, template: template, system: "You are a bot.",
             vocabSize: 256, runner: runner)
         let box = TraceBox()
-        await session.setTrace { e in box.add(e) }
+        await session.apply { s in s.trace = { e in box.add(e) } }
         _ = await drain(session.reply("what is 2 + 2?"))
         let kinds = box.list.map { e in e.kind }
         XCTAssertEqual(kinds, [.user, .render, .prefill, .decode,
@@ -2410,7 +2629,7 @@ final class ChatSessionTests: XCTestCase {
                 + "\"url\":{\"type\":\"string\"},"
                 + "\"offset\":{\"type\":\"integer\"}},"
                 + "\"required\":[\"url\"]}",
-            reply: "page text")
+            reply: "page text", policy: ToolPolicy(pagedBy: "url"))
         let session = ChatSession(
             backend: backend, template: template, system: "You are a bot.",
             vocabSize: 256, runner: runner)
@@ -2505,23 +2724,33 @@ final class ChatSessionTests: XCTestCase {
             "hallucinated argument entered the KV: \(kv)")
         XCTAssertFalse(kv.contains("empty"),
             "empty argument entered the KV: \(kv)")
+        XCTAssertEqual(runner.ran, ["query=dark matter"],
+            "the call that ran is not the call that is laid again")
     }
 
     // One advertised tool with a real schema, for the re-lay filter test.
     private final class SchemaRunner: ToolRunner, @unchecked Sendable {
-        let tools: [ToolSpec]
+        private let spec: ToolSpec
+        private let policy: ToolPolicy
         private let reply: String
         private(set) var calls: [String] = []
+        private(set) var ran: [String] = []
 
-        init(name: String, parametersJSON: String, reply: String) {
-            self.tools = [ToolSpec(name: name, description: "test tool.",
-                                   parametersJSON: parametersJSON)]
+        init(name: String, parametersJSON: String, reply: String,
+             policy: ToolPolicy = ToolPolicy()) {
+            self.policy = policy
+            self.spec = ToolSpec(name: name, description: "test tool.",
+                                 parametersJSON: parametersJSON)
             self.reply = reply
         }
 
-        func execute(_ name: String, _ args: [ToolArg]) async -> String {
-            calls.append(name)
-            return reply
+        var tools: [Tool] {
+            [Tool(spec, policy: policy) { args, _ in
+                self.calls.append(self.spec.name)
+                self.ran.append(args.map { arg in arg.name + "=" + arg.value }
+                    .joined(separator: " "))
+                return ToolResult(self.reply)
+            }]
         }
     }
 
@@ -2577,6 +2806,84 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(m.endReason, "tool-runaway")
         XCTAssertLessThan(m.thinkTokens + m.contentTokens, 1100,
             "the cap did not cut the runaway early")
+    }
+
+    private func written(_ policy: ToolPolicy, bytes: Int) async
+        -> (runner: SchemaRunner, end: String) {
+        let pieces = (0 ..< bytes / 8).map { i in
+            (Int32(1000 + i), String(format: "v%06d ", i))
+        }
+        let backend = MockBackend(
+            scripts: [[1] + pieces.map { p in p.0 } + [2], [3]],
+            vocab: vocab([(1, "<tool_call><function=write>"
+                              + "<parameter=text>"),
+                          (2, "</parameter></function></tool_call>"),
+                          (3, "Done.")] + pieces))
+        let runner = SchemaRunner(
+            name: "write",
+            parametersJSON: "{\"type\":\"object\",\"properties\":{"
+                + "\"text\":{\"type\":\"string\"}}}",
+            reply: "ok", policy: policy)
+        let session = ChatSession(
+            backend: backend, template: template, system: "You are a bot.",
+            vocabSize: 256, runner: runner)
+        _ = await drain(session.reply("go"))
+        return (runner, session.lastMetrics.endReason)
+    }
+
+    func testTheCapOfAnOpenCallIsTheOneOfItsTool() async throws {
+        let large = await written(
+            ToolPolicy(limits: CallLimits(bytes: 20_000)), bytes: 12_000)
+        XCTAssertEqual(large.runner.calls, ["write"])
+        XCTAssertEqual(large.end, "eos")
+        let usual = await written(ToolPolicy(), bytes: 12_000)
+        XCTAssertEqual(usual.runner.calls, [])
+        XCTAssertEqual(usual.end, "tool-runaway")
+        let small = await written(
+            ToolPolicy(limits: CallLimits(bytes: 500)), bytes: 1_000)
+        XCTAssertEqual(small.end, "tool-runaway")
+    }
+
+    func testAToolTakesAsManyArgumentsAsItsPolicySays() async throws {
+        let names = (0 ..< 12).map { i in "p\(i)" }
+        let call = "<tool_call><function=many>" + names.map { name in
+            "<parameter=\(name)>1</parameter>"
+        }.joined() + "</function></tool_call>"
+        let fields = names.map { name in
+            "\"\(name)\":{\"type\":\"string\"}"
+        }.joined(separator: ",")
+        for (limits, want) in [(CallLimits(), 8),
+                               (CallLimits(parameters: 12), 12)] {
+            let runner = SchemaRunner(
+                name: "many", parametersJSON: "{\"type\":\"object\","
+                    + "\"properties\":{" + fields + "}}",
+                reply: "ok", policy: ToolPolicy(limits: limits))
+            let session = ChatSession(
+                backend: MockBackend(scripts: [[1], [2]], vocab: vocab(
+                    [(1, call), (2, "Done.")])),
+                template: template, system: "You are a bot.",
+                vocabSize: 256, runner: runner)
+            _ = await drain(session.reply("go"))
+            XCTAssertEqual(runner.ran.first?.split(separator: " ").count, want)
+        }
+    }
+
+    func testAToolThatMayRepeatRunsUntilTheRoundsOfTheTurnEnd() async throws {
+        let call = "<tool_call><function=list></function></tool_call>"
+        let runner = SchemaRunner(
+            name: "list",
+            parametersJSON: "{\"type\":\"object\",\"properties\":{}}",
+            reply: "a.txt", policy: ToolPolicy(rounds: .repeats))
+        let session = ChatSession(
+            backend: MockBackend(scripts: [[1]], vocab: vocab([(1, call)]),
+                                 cycle: true),
+            template: template, system: "You are a bot.", vocabSize: 256,
+            runner: runner)
+        _ = await drain(session.reply("go"))
+        XCTAssertEqual(runner.calls.count, RoundPolicy().rounds)
+        await session.apply { s in s.limits = RoundPolicy(rounds: 3) }
+        _ = await drain(session.reply("again"))
+        XCTAssertEqual(runner.calls.count, RoundPolicy().rounds + 3)
     }
 
     // A quoted pair with no <function=> body is not a call: it must not
@@ -2694,6 +3001,36 @@ final class ChatSessionTests: XCTestCase {
         return (session, tape, SoftSpan(
             placeholder: pad, ids: [Int32](repeating: pad, count: 3),
             features: [Float](repeating: 0, count: 6)))
+    }
+
+    func testTwoUnansweredMessagesFoldUnderOneHeader() async throws {
+        let backend = MockBackend(scripts: [[1], [], [], [2]],
+                                  vocab: vocab([(1, "one"), (2, "two")]))
+        let session = ChatSession(
+            backend: backend, template: template, system: "You are a bot.",
+            vocabSize: 256)
+        _ = await answers(session, ["hello", "summarize", "again"])
+        let outcome = await session.turnOutcome
+        XCTAssertEqual(outcome, .answerless)
+        let asked = await askedNext(session)
+        XCTAssertEqual(asked,
+                       ChatSession.folded("summarize\n\nagain", "next"),
+                       "the header of an unanswered message nests")
+    }
+
+    func testAPictureTurnFoldsTheUnansweredMessageAndClearsIt()
+        async throws {
+        let chat = pictureChat([[1001], [], [1002], [1003]])
+        _ = await answers(chat.session, ["hello", "summarize"])
+        let seen = await drain(chat.session.replySoft(
+            "what is this?", parts: [.image, .text("what is this?")],
+            spans: [chat.span], labelled: false))
+        XCTAssertEqual(seen, "A1002.")
+        XCTAssertTrue(chat.tape.kvText.contains(
+            "got no answer:]\nsummarize\n\n<|vision_start|>"),
+            chat.tape.kvText)
+        let asked = await askedNext(chat.session)
+        XCTAssertEqual(asked, "next", "a picture turn kept the fold")
     }
 
     func testAPictureLaidAgainAfterAResetKeepsItsRows() async throws {
@@ -2950,7 +3287,7 @@ final class ChatSessionTests: XCTestCase {
             steps.append(await baselineStep("turn \(i + 1)", answer, a,
                                             first))
         }
-        let title = await first.makeTitle()
+        let title = await first.ask(.title)
         steps.append(await baselineStep("title", title, a, first))
         let fourth = await drain(first.reply("and at sunset?"))
         steps.append(await baselineStep("turn 4", fourth, a, first))
@@ -2967,7 +3304,7 @@ final class ChatSessionTests: XCTestCase {
             steps.append(await baselineStep("turn \(i + 5)", answer, b,
                                             second))
         }
-        let hint = await second.makeFollowup()
+        let hint = await second.ask(.followup)
         steps.append(await baselineStep("follow-up", hint, b, second))
         try? FileManager.default.removeItem(at: dir)
         return steps
@@ -2998,15 +3335,9 @@ final class ChatSessionTests: XCTestCase {
     private func checkPin(_ name: String, _ steps: [String]) throws {
         let url = ChatSessionTests.pinURL(name)
         let got = steps.joined(separator: "\n") + "\n"
-        if let old = try? String(contentsOf: url, encoding: .utf8) {
+        if let old = try pinned(url, got) {
             XCTAssertTrue(old == got, "DIFFER \(name): "
                           + ChatSessionTests.firstDiffer(old, got))
-        } else {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true)
-            try Data(got.utf8).write(to: url)
-            XCTFail("WROTE \(url.path), run again to compare")
         }
     }
 
@@ -3234,7 +3565,7 @@ final class ChatSessionTests: XCTestCase {
             "<|message_user|><|content_text|>go<|end_message|>"
             + "<|message_model|><|content_thinking|>plan"),
             backend.longestText)
-        await session.setThinking(false)
+        await session.apply { s in s.thinking = false }
         let next = await heard(session, "sure?")
         XCTAssertEqual(next.content, "Yes.")
         let kv = backend.longestText

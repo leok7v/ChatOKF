@@ -37,7 +37,7 @@ struct TensorKernelTests {
                 want.insert(try #require(TensorKernels.dense(type)))
             }
             want.formUnion(want.map { n in n + TensorKernels.narrowed })
-            for type in TensorKernels.kquantTypes {
+            for type in MetalEnc.idTileTypes {
                 let prefix = try #require(MetalEnc.kernelPrefix[type])
                 want.insert(prefix + TensorKernels.grouped)
             }

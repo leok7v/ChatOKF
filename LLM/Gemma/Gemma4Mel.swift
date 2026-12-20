@@ -4,17 +4,17 @@ import Foundation
 // Semicausal padding (frame/2 zeros PREPENDED), a PERIODIC Hann, and log of
 // mel + floor rather than max(mel, floor): each shifts every frame.
 
-public struct Gemma4MelConfig: Sendable {
-    public let sampleRate: Int
-    public let bins: Int
-    public let fftLength: Int
-    public let frameLength: Int
-    public let hopLength: Int
-    public let melFloor: Float
-    public let minHz: Float
-    public let maxHz: Float
+package struct Gemma4MelConfig: Sendable {
+    package let sampleRate: Int
+    package let bins: Int
+    package let fftLength: Int
+    package let frameLength: Int
+    package let hopLength: Int
+    package let melFloor: Float
+    package let minHz: Float
+    package let maxHz: Float
 
-    public static let processorDefault = Gemma4MelConfig(
+    package static let processorDefault = Gemma4MelConfig(
         sampleRate: 16000, bins: 128, fftLength: 512, frameLength: 320,
         hopLength: 160, melFloor: 0.001, minHz: 0, maxHz: 8000)
 
@@ -38,7 +38,7 @@ public struct Gemma4MelConfig: Sendable {
         maxHz = Float(hi)
     }
 
-    public init(sampleRate: Int, bins: Int, fftLength: Int, frameLength: Int,
+    package init(sampleRate: Int, bins: Int, fftLength: Int, frameLength: Int,
                 hopLength: Int, melFloor: Float, minHz: Float, maxHz: Float) {
         self.sampleRate = sampleRate
         self.bins = bins
@@ -51,14 +51,14 @@ public struct Gemma4MelConfig: Sendable {
     }
 }
 
-public final class Gemma4Mel {
-    public let cfg: Gemma4MelConfig
+package final class Gemma4Mel {
+    package let cfg: Gemma4MelConfig
     private let window: [Float]
     private let filters: [Float]
     private let setup: FFTSetup
     private let log2n: vDSP_Length
 
-    public init(_ cfg: Gemma4MelConfig) {
+    package init(_ cfg: Gemma4MelConfig) {
         self.cfg = cfg
         let n = cfg.frameLength
         window = (0..<n).map { i in
@@ -103,7 +103,7 @@ public final class Gemma4Mel {
         return out
     }
 
-    public func features(_ samples: [Float])
+    package func features(_ samples: [Float])
         -> (values: [Float], frames: Int) {
         let cfg = self.cfg
         let pad = cfg.frameLength / 2

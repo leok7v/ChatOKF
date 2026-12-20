@@ -110,6 +110,39 @@ final class StreamTests: XCTestCase {
         }
     }
 
+    func testCarriageReturnsEqualParseHoweverTheyArrive() {
+        for sample in Self.returns {
+            let expected = Markdown.parse(sample).items.map { i in i.block }
+            let scalars = sample.unicodeScalars.map { u in String(u) }
+            let characters = sample.map { c in String(c) }
+            for pieces in [[sample], scalars, characters] {
+                let stream = MarkdownStream()
+                for piece in pieces { stream.append(piece) }
+                let got = stream.finish().items.map { i in i.block }
+                XCTAssertEqual(got, expected, "\(pieces.count) pieces of "
+                               + sample.debugDescription)
+            }
+        }
+    }
+
+    static let returns: [String] = [
+        "# A\r\n\r\n- x\r\n- y\r\n```\r\nc\r\n```\r\nend",
+        "intro\n\n```\r\ncode\r\n```\r\n\nafter\n\n# H",
+        "# A\rtext\r\rmore\r",
+        "a\r\n\r\nb\n\rc",
+    ]
+
+    func testALateDefinitionResolvesASealedUseAtFinish() {
+        for sample in ["See [a][1].\n\nmore\n\n[1]: https://x.org\n",
+                       "$$a$$ tail [x][1]\n\nnext\n\n[1]: https://x.org"] {
+            let expected = Markdown.parse(sample).items.map { i in i.block }
+            let stream = MarkdownStream()
+            for ch in sample { stream.append(String(ch)) }
+            let got = stream.finish().items.map { i in i.block }
+            XCTAssertEqual(got, expected, sample)
+        }
+    }
+
     func testLongBlocksFinishEqualsParse() {
         for (name, sample) in Self.longSamples {
             let expected = Markdown.parse(sample).items.map { i in i.block }
@@ -230,7 +263,7 @@ final class StreamTests: XCTestCase {
         "\\[ \\alpha \\]\n- item\n\n  \\[\n  x^2\n  \\]",
         HtmlTests.reply,
         "Here it is:\n" + HtmlTests.page + "\nand after it",
-    ]
+    ] + returns
 
     static let pieceSeeds: [UInt64] = [0, 7, 20260926]
 

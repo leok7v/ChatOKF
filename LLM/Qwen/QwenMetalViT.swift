@@ -2,8 +2,8 @@ import Accelerate
 import Foundation
 import Metal
 
-public final class QwenMetalViT {
-    public let cfg: QwenViTConfig
+package final class QwenMetalViT {
+    package let cfg: QwenViTConfig
     // Holds the mmap alive: ctx wraps it bytesNoCopy.
     private let gguf: GGUF
     let ctx: MetalContext
@@ -30,22 +30,25 @@ public final class QwenMetalViT {
     private var bufs: TowerBufs
     private var tower: Tower?
 
-    public init(path: String) throws {
+    package init(path: String) throws {
         let g = try GGUF(path: path)
         let c = try QwenViTConfig(g)
         let context = try MetalContext(g)
         try context.prewarm(KernelFamily.vit)
         let dev = context.device
+        func floats(_ name: String) throws -> [Float] {
+            try g.floats(g.tensor(name))
+        }
         func f32(_ name: String) throws -> MTLBuffer {
-            context.makeF32(Dense.floats(try g.tensor(name)))
+            context.makeF32(try floats(name))
         }
         func f16(_ name: String, k: Int, m: Int) throws -> TowerWeight {
             .half(HalfMatrix(buf: QwenMetalViT.halfBuf(
-                dev, Dense.floats(try g.tensor(name))), k: k, m: m))
+                dev, try floats(name)), k: k, m: m))
         }
         // The two temporal conv kernels sum for a still image; conv is linear.
-        let w0 = Dense.floats(try g.tensor("v.patch_embd.weight"))
-        let w1 = Dense.floats(try g.tensor("v.patch_embd.weight.1"))
+        let w0 = try floats("v.patch_embd.weight")
+        let w1 = try floats("v.patch_embd.weight.1")
         var sum = w0
         vDSP_vadd(w0, 1, w1, 1, &sum, 1, vDSP_Length(w0.count))
         gguf = g
@@ -59,8 +62,8 @@ public final class QwenMetalViT {
             buf: QwenMetalViT.halfBuf(dev, QwenViT.pairKernel(
                 w0, w1, embd: e, pd: c.patchDim)),
             k: 2 * c.patchDim, m: e))
-        patchB = Dense.floats(try g.tensor("v.patch_embd.bias"))
-        posEmbd = Dense.floats(try g.tensor("v.position_embd.weight"))
+        patchB = try floats("v.patch_embd.bias")
+        posEmbd = try floats("v.position_embd.weight")
         postW = try f32("v.post_ln.weight")
         postB = try f32("v.post_ln.bias")
         mm0 = try f16("mm.0.weight", k: wide, m: wide)
@@ -95,7 +98,7 @@ public final class QwenMetalViT {
     private func prepare(h: Int, w: Int) -> Tower {
         if tower?.tables.h != h || tower?.tables.w != w {
             let c = cfg
-            let order = QwenViT.mergeOrderTable(h: h, w: w, merge: c.merge)
+            let order = TowerGrid.mergeOrderTable(h: h, w: w, merge: c.merge)
             let pos = QwenViT.positionTable(posEmbd, embd: c.embd, h: h, w: w)
             var combined = [Float](repeating: 0, count: order.count * c.embd)
             for s in 0 ..< order.count {
@@ -116,11 +119,11 @@ public final class QwenMetalViT {
         return tower!
     }
 
-    public func forward(pixels: [Float]) throws -> [Float] {
+    package func forward(pixels: [Float]) throws -> [Float] {
         try forward(pixels: pixels, gridH: cfg.side, gridW: cfg.side)
     }
 
-    public func forward(pixels: [Float], gridH: Int, gridW: Int,
+    package func forward(pixels: [Float], gridH: Int, gridW: Int,
                         stop: () -> Bool = { Task.isCancelled })
         throws -> [Float] {
         let t = prepare(h: gridH, w: gridW)
@@ -128,7 +131,7 @@ public final class QwenMetalViT {
                                          w: gridW), List.still, t, stop)
     }
 
-    public func forward(pair a: [Float], _ b: [Float], gridH: Int,
+    package func forward(pair a: [Float], _ b: [Float], gridH: Int,
                         gridW: Int,
                         stop: () -> Bool = { Task.isCancelled })
         throws -> [Float] {

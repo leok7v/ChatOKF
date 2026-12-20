@@ -6,7 +6,8 @@ import Testing
 struct PrewarmTests {
 
     static let qwen4 = TestWeights.find("Qwen4-35B-A3B")
-    static let gemmas = ["gemma-4-12B", "gemma-4-E4B", "gemma-4-E2B"]
+    static let gemmas = ["gemma-4-12B", "gemma-4-E4B", "gemma-4-E2B",
+                         "gemma-4-26B-A4B"]
         .compactMap { name in TestWeights.find(name) }
     static let qwenTower = qwenGgufPath ?? draftedGgufPath
     static let inkling = MetalContext.supported
@@ -43,13 +44,15 @@ struct PrewarmTests {
         #expect(MetalEnc.typed("iq2_xxs_gemv") == .iq2_xxs)
         #expect(MetalEnc.typed("f16_gemv") == .f16)
         #expect(MetalEnc.typed("f16w_gemm_mm") == nil)
-        #expect(MetalEnc.typed("q4_route") == nil)
+        #expect(MetalEnc.typed("q4_pool") == nil)
+        #expect(MetalEnc.typed("moe_route") == nil)
         #expect(MetalEnc.typed("iq_gemm_mm_h") == nil)
         #expect(MetalEnc.typed("embed_batch") == nil)
     }
 
     @Test func aKernelNameGivesItsFamilyAndAQuantTypeIsCommon() {
-        #expect(KernelFamily.of("q4_route") == KernelFamily.qwen4)
+        #expect(KernelFamily.of("q4_pool") == KernelFamily.qwen4)
+        #expect(KernelFamily.of("moe_route") == KernelFamily.moe)
         #expect(KernelFamily.of("q4_k_gemv") == KernelFamily.common)
         #expect(KernelFamily.of("q4_0_gemm_mm_h") == KernelFamily.common)
         #expect(KernelFamily.of("ink_mix") == KernelFamily.inkling)

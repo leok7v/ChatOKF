@@ -75,7 +75,7 @@ enum AudioSession {
         }
     }
 
-    static func onInterruption(_ body: @escaping @Sendable () -> Void) {
+    static func onInterruption(_ body: @escaping @Sendable (Bool) -> Void) {
         let center = NotificationCenter.default
         center.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil,
@@ -83,12 +83,14 @@ enum AudioSession {
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey]
                 as? UInt
             if raw == AVAudioSession.InterruptionType.began.rawValue {
-                body()
+                body(true)
+            } else if raw == AVAudioSession.InterruptionType.ended.rawValue {
+                body(false)
             }
         }
         center.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
-            object: nil, queue: nil) { _ in body() }
+            object: nil, queue: nil) { _ in body(true) }
     }
 
     static func describe() -> String {

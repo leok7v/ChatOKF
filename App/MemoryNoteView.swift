@@ -9,7 +9,7 @@ struct MemoryNoteView: View {
     let onOpen: (UUID) -> Void
     let onClose: () -> Void
 
-    private var note: MemoryNote? { model.memoryNote(row.id) }
+    private var note: MemoryNote? { model.memories.note(detail: row.id) }
 
     private var source: UUID? {
         var out: UUID? = nil
@@ -118,7 +118,7 @@ struct MemoryNoteView: View {
                     .bold()
                     .foregroundStyle(.secondary)
                 ForEach(ids, id: \.self) { id in
-                    Text(model.memoryNote(id)?.row.title ?? id)
+                    Text(model.memories.note(detail: id)?.row.title ?? id)
                         .appFont(.callout)
                 }
             }
@@ -138,7 +138,7 @@ struct MemoryNoteView: View {
     private var footer: some View {
         if note == nil {
             Button {
-                model.restoreMemory(row.id)
+                model.edit(memories: .restore(row.id))
                 onClose()
             } label: {
                 Label("Restore", systemImage: "arrow.uturn.backward")

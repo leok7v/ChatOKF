@@ -2,17 +2,17 @@
 // qwen35 and qwen3 loaders. Nothing is keyed by model name.
 import Foundation
 
-public struct QwenConfig {
-    public let nEmbd: Int
+package struct QwenConfig {
+    package let nEmbd: Int
     let nFF: Int
-    public let nLayer: Int
+    package let nLayer: Int
     let nHead: Int
     let nHeadKV: Int
     let headDim: Int
     let nRot: Int
     let ropeBase: Float
     let eps: Float
-    public let nVocab: Int
+    package let nVocab: Int
     let fullAttnInterval: Int
     // dense: no state-space layers, no output gate, no fused q|gate projection.
     let dense: Bool
@@ -29,6 +29,10 @@ public struct QwenConfig {
     var valueDim: Int { dState * nVHead }
     var convDim: Int { keyDim * 2 + valueDim }
     func isRecurrent(_ il: Int) -> Bool { (il + 1) % fullAttnInterval != 0 }
+
+    var recurring: [Int] {
+        (0 ..< nLayer).filter { il in isRecurrent(il) }
+    }
 
     var recurrent: RecurrentShape {
         RecurrentShape(convDim: convDim, dConv: dConv, keyDim: keyDim,
@@ -179,9 +183,9 @@ struct QwenMTP {
     }
 }
 
-public final class QwenModel {
+package final class QwenModel {
     let gguf: GGUF
-    public let cfg: QwenConfig
+    package let cfg: QwenConfig
     let layers: [QwenLayer]
     let tokEmbd: GGUFTensor
     let outputNorm: GGUFTensor
@@ -190,7 +194,7 @@ public final class QwenModel {
     let hadamard: HadamardFold?
     let q4: Qwen4Weights?
 
-    public init(path: String) throws {
+    package init(path: String) throws {
         gguf = try GGUF(path: path)
         cfg = try QwenConfig(gguf)
         tokEmbd = try gguf.tensor("token_embd.weight")

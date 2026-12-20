@@ -12,16 +12,6 @@ enum GemmaTerms {
     static let policyURL =
         URL(string: "https://ai.google.dev/gemma/prohibited_use_policy")!
 
-    private static let key = "gemmaTermsAccepted"
-
-    static var accepted: Bool {
-        UserDefaults.standard.bool(forKey: key)
-    }
-
-    static func accept() {
-        UserDefaults.standard.set(true, forKey: key)
-    }
-
 }
 
 struct GemmaTermsView: View {

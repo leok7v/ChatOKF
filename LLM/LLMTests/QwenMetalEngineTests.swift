@@ -17,7 +17,7 @@ struct QwenMetalEngineTests {
     ]
 
     static func offRing(_ e: QwenMetalEngine, _ k: Int) -> Bool {
-        k >= 48 && e.queued == 0 && e.bookmark().recSlot != 0
+        k >= 48 && e.queued == 0 && e.states.live != 0
     }
 
     static func turn(_ e: QwenMetalEngine, _ prompt: [Int32],
@@ -141,12 +141,15 @@ struct QwenMetalEngineTests {
                          vocab: e.cfg.nVocab, queue: 2)
     }
 
-    @Test func aMaskOnAQueuedDraftOfTheHeadAppliesToTheNextToken() throws {
+    static func headed() throws -> (e: QwenMetalEngine, prompt: [Int32]) {
         let chat = try QwenMetalChat(ggufPath: draftedGgufPath!)
-        let e = chat.engine
-        e.loadMTP(drafts: 2)
-        let prompt = chat.tokenizer.encode(QwenMetalEngineTests.prompts[0],
-                                           addSpecial: true)
+        chat.engine.loadMTP(drafts: 2)
+        return (chat.engine, chat.tokenizer.encode(
+            QwenMetalEngineTests.prompts[0], addSpecial: true))
+    }
+
+    @Test func aMaskOnAQueuedDraftOfTheHeadAppliesToTheNextToken() throws {
+        let (e, prompt) = try QwenMetalEngineTests.headed()
         DraftQueue.check(e, prompt, vocab: e.cfg.nVocab, queue: 1)
     }
 
@@ -156,8 +159,25 @@ struct QwenMetalEngineTests {
         let e = chat.engine
         await EngineFaults.feed(e, prompt, cut: 64) {
             let b = e.bookmark()
-            return EngineFaults.sums([b.rec, b.conv])
+            return EngineFaults.sums([b.state.rec, b.state.conv])
         }
+    }
+
+    @Test func aBookmarkOffSlotZeroCopiesTheLiveSlotAlone() throws {
+        let (e, prompt) = try QwenMetalEngineTests.headed()
+        let next = e.extend(prompt)
+        #expect(e.verify(next, []) != nil && e.keep(1))
+        #expect(e.states.live == 1 && e.states.slots == 4)
+        let slot = e.mark(), state = e.bookmark().state
+        let want = e.decodePlain(next)
+        let floats = (state.conv.values.reduce(0) { sum, a in sum + a.count })
+            + (state.rec.values.reduce(0) { sum, a in sum + a.count })
+        #expect(floats * 4 * e.states.slots == e.states.bytes,
+                "a bookmark copied \(floats * 4) of \(e.states.bytes) bytes")
+        e.back(slot)
+        #expect(e.states.live == 0 && e.decodePlain(next) == want)
+        e.back(slot)
+        #expect(e.verify(next, []) != nil && e.picked(0) == want)
     }
 
     @Test func aFaultedDecodeKeepsTheLaneAndThePosition() async throws {
@@ -218,7 +238,7 @@ struct QwenMetalEngineTests {
                                            addSpecial: true)
         e.reset()
         let said = QwenMetalEngineTests.turn(e, prompt, length: nil)
-        #expect(e.bookmark().recSlot != 0, "the turn never left slot 0")
+        #expect(e.states.live != 0, "the turn never left slot 0")
         let next = try #require(said.last)
         let dir = try QwenMetalEngineTests.parked(e)
         defer { try? FileManager.default.removeItem(at: dir) }

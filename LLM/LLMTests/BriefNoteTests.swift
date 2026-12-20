@@ -18,7 +18,7 @@ final class BriefNoteTests: XCTestCase {
 
     func testAMessageOfTheStoredNoteIsNotReadAgain() {
         let starred = "**" + aggie + "**"
-        let old = ConversationNote.parsed(ConversationNote.body(
+        let old = ConversationNote.stored(ConversationNote.body(
             BriefNote.fresh([starred], beside: [])))
         XCTAssertEqual(old, [fact(aggie)])
         XCTAssertEqual(BriefNote.fresh([starred, move], beside: old),
@@ -29,6 +29,22 @@ final class BriefNoteTests: XCTestCase {
         let long = String(repeating: "a", count: BriefNote.lineLimit + 50)
         XCTAssertEqual(BriefNote.fresh([long], beside: []).first?.text.count,
                        BriefNote.lineLimit)
+    }
+
+    func testAMessageThatReadsAsFillerIsStillAMessage() {
+        let plans = "No plans this weekend, my mother is visiting from Kyiv."
+        let salary = "My salary was discussed with HR, they offered 90k."
+        let lines = BriefNote.fresh([plans, salary], beside: [])
+        XCTAssertEqual(lines, [fact(plans), fact(salary)])
+        let body = ConversationNote.body([fact(plans), fact(salary)])
+        let shown = ConversationNote.summary(body)
+        XCTAssertTrue(shown.contains("Kyiv") && shown.contains("90k"), shown)
+        let old = ConversationNote.stored(body)
+        XCTAssertEqual(old, [fact(plans), fact(salary)])
+        XCTAssertEqual(BriefNote.fresh([plans, salary], beside: old), [],
+                       "a stored message is judged again at each turn")
+        XCTAssertEqual(ConversationNote.parsed("planned: no specific plans"),
+                       [], "the answer of a model still loses its filler")
     }
 
     func testOnlyAMessageAtTheFloorIsKept() {

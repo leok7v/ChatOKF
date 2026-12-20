@@ -1,15 +1,9 @@
 import Foundation
 import Metal
 
-enum GemmaTowerSlot {
-    static let cos = GemmaSlot.count, sin = cos + 1, mask = cos + 2
-    static let wide = GemmaSlot.count, glu = wide + 1, attn = wide + 2
-    static let count = GemmaSlot.count + 3
+enum GemmaVisionSlot: Int, GraphSlot { case cos = 15, sin, mask }
 
-    static func table(_ held: [Int: MTLBuffer]) -> [MTLBuffer] {
-        (0 ..< count).map { slot in held[slot] ?? held[GemmaSlot.x]! }
-    }
-}
+enum GemmaAudioSlot: Int, GraphSlot { case wide = 15, glu, attn }
 
 struct GemmaTower {
     let model: Gemma4Model
@@ -23,9 +17,9 @@ struct GemmaTower {
                      width: width, activation: activation, w: wires)
     }
 
-    func listed(_ ctx: MetalContext, layers: Int,
+    func listed(_ ctx: MetalContext, slots: Int, layers: Int,
                 _ layer: (inout GemmaBuilder, Int) -> Void) -> TowerGraph {
-        var b = builder(Wires(ctx: ctx, scratch: GemmaTowerSlot.count))
+        var b = builder(Wires(ctx: ctx, scratch: slots))
         for il in 0 ..< layers {
             b.g.mark(il)
             layer(&b, il)
@@ -34,7 +28,7 @@ struct GemmaTower {
         return TowerGraph(ctx, b.g, b.w, width: width)
     }
 
-    static func add(_ b: inout GemmaBuilder, _ y: Int) {
+    static func add(_ b: inout GemmaBuilder, _ y: some GraphSlot) {
         let n = b.rows.times(b.width)
         b.g.kernel(.addInplace, [b.s(GemmaSlot.x, b.width), b.s(y, b.width)],
                    [n], grid: n)
@@ -85,7 +79,7 @@ enum GemmaVisionLayer {
         b.rowNorm(v, d: hd, heads: heads, weight: nil)
         rope(&b, q, hd: hd, heads: heads)
         rope(&b, k, hd: hd, heads: heads)
-        b.g.kernel(.gemmaVitAttn, [q, k, v, b.s(GemmaTowerSlot.mask, 1), out],
+        b.g.kernel(.gemmaVitAttn, [q, k, v, b.s(GemmaVisionSlot.mask, 1), out],
                    [b.rows, .k(hd), .k(heads)], grid: b.rows.times(heads),
                    tgmem: (hd * 4 + 15) & ~15)
         b.linear(named(b, il, "attn_out"), x: out, out: GemmaSlot.contrib)
@@ -94,8 +88,8 @@ enum GemmaVisionLayer {
     private static func rope(_ b: inout GemmaBuilder, _ x: Operand, hd: Int,
                              heads: Int) {
         b.g.kernel(.gemmaVitRope,
-                   [x, b.s(GemmaTowerSlot.cos, hd),
-                    b.s(GemmaTowerSlot.sin, hd)],
+                   [x, b.s(GemmaVisionSlot.cos, hd),
+                    b.s(GemmaVisionSlot.sin, hd)],
                    [.k(heads * hd), .k(0), .k(hd), .k(heads), b.rows],
                    grid: b.rows.times(heads * (hd / 2)))
     }
@@ -112,8 +106,8 @@ struct GemmaAudioLayer {
         feedForward(&b, il, "ffw1")
         pre(&b, il, "norm_pre_attn")
         attention(&b, il)
-        post(&b, il, "norm_post_attn", GemmaTowerSlot.attn)
-        GemmaTower.add(&b, GemmaTowerSlot.attn)
+        post(&b, il, "norm_post_attn", GemmaAudioSlot.attn)
+        GemmaTower.add(&b, GemmaAudioSlot.attn)
         lightConv(&b, il)
         feedForward(&b, il, "ffw2")
         post(&b, il, "norm_out", GemmaSlot.x)
@@ -140,12 +134,13 @@ struct GemmaAudioLayer {
     }
 
     private func post(_ b: inout GemmaBuilder, _ il: Int, _ tag: String,
-                      _ slot: Int) {
+                      _ slot: some GraphSlot) {
         Emit.rmsnormRows(&b.g, &b.w, x: b.s(slot, c.embd), d: c.embd,
                          rows: b.rows, norm: norm(b, il, tag), eps: c.eps)
     }
 
-    private func activate(_ b: inout GemmaBuilder, _ slot: Int, _ width: Int) {
+    private func activate(_ b: inout GemmaBuilder, _ slot: GemmaSlot,
+                          _ width: Int) {
         let n = b.rows.times(width)
         b.g.kernel(b.activation == .geluTanh ? .geluTanh : .siluInplace,
                    [b.s(slot, width)], [n], grid: n)
@@ -184,17 +179,17 @@ struct GemmaAudioLayer {
                    [b.rows, .k(e), .k(c.heads), .k(c.headDim), .k(c.chunk),
                     .k(c.context), .k(c.pastHorizon), .f(c.logitCap)],
                    grid: b.rows.times(c.heads))
-        b.linear(named(b, il, "attn_out"), x: out, out: GemmaTowerSlot.attn)
+        b.linear(named(b, il, "attn_out"), x: out, out: GemmaAudioSlot.attn)
     }
 
     private func lightConv(_ b: inout GemmaBuilder, _ il: Int) {
         let e = c.embd, n = b.rows.times(e)
-        let glu = b.s(GemmaTowerSlot.glu, e)
+        let glu = b.s(GemmaAudioSlot.glu, e)
         let conv = b.s(GemmaSlot.contrib, e)
         pre(&b, il, "lconv_norm")
         b.linear(named(b, il, "lconv_start"), x: b.s(GemmaSlot.normed, e),
-                 out: GemmaTowerSlot.wide)
-        b.g.kernel(.gluRows, [b.s(GemmaTowerSlot.wide, 2 * e), glu],
+                 out: GemmaAudioSlot.wide)
+        b.g.kernel(.gluRows, [b.s(GemmaAudioSlot.wide, 2 * e), glu],
                    [b.rows, .k(e)], grid: n)
         b.g.kernel(.depthwiseCausal, [glu, b.w.whole(dwWeight[il]), conv],
                    [b.rows, .k(e), .k(c.convKernel)], grid: n)

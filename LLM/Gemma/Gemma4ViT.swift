@@ -4,12 +4,12 @@ import Foundation
 // Weights are dequantized per layer inside the forward rather than held:
 // 672 MB as f32 for the whole tower, about 40 MB one layer at a time.
 
-public struct Gemma4VisionConfig {
-    public let embd: Int
-    public let layers: Int
-    public let patchSize: Int
-    public let poolKernel: Int
-    public let maxSoftTokens: Int
+package struct Gemma4VisionConfig {
+    package let embd: Int
+    package let layers: Int
+    package let patchSize: Int
+    package let poolKernel: Int
+    package let maxSoftTokens: Int
     let headDim: Int
     let heads: Int
     let ff: Int
@@ -17,8 +17,9 @@ public struct Gemma4VisionConfig {
     let eps: Float
     let posTable: Int
     let activation: GemmaActivation
+    let standardize: Bool
 
-    public var patchDim: Int { patchSize * patchSize * 3 }
+    package var patchDim: Int { patchSize * patchSize * 3 }
 
     init(_ g: GGUF) throws {
         let v = "gemma4.vision."
@@ -34,15 +35,16 @@ public struct Gemma4VisionConfig {
         ff = try g.tensor("v.blk.0.ffn_gate.weight").dims[1]
         posTable = try g.tensor("v.position_embd.weight").dims[1]
         activation = try GemmaActivation.read(g, "gemma4.vision.activation")
+        standardize = g.bool(v + "standardize") ?? false
     }
 }
 
 // N is the tower's ACTUAL count for this image, following the aspect ratio.
 
-public struct Gemma4VisionWire: Sendable {
-    public let boi: Int32
-    public let eoi: Int32
-    public let token: Int32
+package struct Gemma4VisionWire: Sendable {
+    package let boi: Int32
+    package let eoi: Int32
+    package let token: Int32
 
     init(_ g: GGUF) throws {
         boi = Int32(try requireInt(g, "gemma4.boi_token_id",
@@ -54,10 +56,10 @@ public struct Gemma4VisionWire: Sendable {
     }
 }
 
-public struct Gemma4VideoWire: Sendable {
-    public let token: Int32
-    public let frames: Int
-    public let softTokensPerFrame: Int
+package struct Gemma4VideoWire: Sendable {
+    package let token: Int32
+    package let frames: Int
+    package let softTokensPerFrame: Int
 
     init(_ g: GGUF) throws {
         token = Int32(try requireInt(g, "gemma4.video_token_id",
@@ -70,10 +72,11 @@ public struct Gemma4VideoWire: Sendable {
     }
 }
 
-public final class Gemma4ViT {
-    public let cfg: Gemma4VisionConfig
+package final class Gemma4ViT {
+    package let cfg: Gemma4VisionConfig
     private let gguf: GGUF
     private let posEmbd: [Float]
+    private let standard: (bias: [Float], scale: [Float])?
 
     private let srq: [String: SRQ]
 
@@ -88,12 +91,15 @@ public final class Gemma4ViT {
         } + ["v.patch_embd.weight", "mm.vision.weight"]
     }
 
-    public init(_ model: Gemma4Model) throws {
+    package init(_ model: Gemma4Model) throws {
         gguf = model.gguf
         cfg = try Gemma4VisionConfig(model.gguf)
-        posEmbd = Dense.floats(
-            try model.gguf.tensor("v.position_embd.weight"))
+        posEmbd = try model.gguf.floats(
+            model.gguf.tensor("v.position_embd.weight"))
         _ = try model.gguf.all(Gemma4ViT.names(cfg.layers))
+        standard = try !cfg.standardize ? nil : (
+            model.gguf.floats(model.gguf.tensor("v.std_bias")),
+            model.gguf.floats(model.gguf.tensor("v.std_scale")))
         var scales: [String: SRQ] = [:]
         for il in 0..<cfg.layers {
             for tag in Gemma4ViT.products {
@@ -111,19 +117,14 @@ public final class Gemma4ViT {
         (srq[name] ?? SRQ.none).dense(gguf.known(name), x, n, inDim, outDim)
     }
 
-    public func forward(pixels: [Float], pos: [(Int, Int)])
+    package func forward(pixels: [Float], pos: [(Int, Int)])
         -> (tower: [Float], proj: [Float], count: Int) {
         let n = pos.count
-        let e = cfg.embd
         var x = patchEmbed(pixels, pos, n)
         let padded = pos.map { p in p.0 < 0 && p.1 < 0 }
         let tables = ropeTables(pos)
         for il in 0..<cfg.layers { block(il, &x, n, padded, tables) }
-        let pooled = pool(x, pos, padded, n)
-        var tower = pooled.rows
-        let scale = Float(e).squareRoot()
-        for i in 0..<tower.count { tower[i] *= scale }
-        return (tower, project(tower, pooled.count), pooled.count)
+        return poolAndProject(x, pos: pos, padded: padded)
     }
 
     // 2 * (p - 0.5) happens in model code, not the processor, so this is the
@@ -359,6 +360,12 @@ extension Gemma4ViT {
         var tower = pooled.rows
         let scale = Float(cfg.embd).squareRoot()
         for i in 0..<tower.count { tower[i] *= scale }
+        if let standard {
+            for i in 0..<tower.count {
+                let c = i % cfg.embd
+                tower[i] = (tower[i] - standard.bias[c]) * standard.scale[c]
+            }
+        }
         return (tower, project(tower, pooled.count), pooled.count)
     }
 }

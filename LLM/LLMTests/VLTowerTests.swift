@@ -33,7 +33,7 @@ struct VLTowerTests {
     }
 
     @Test func mergeOrderWalksBlocksAcrossARectangle() {
-        let order = QwenViT.mergeOrderTable(h: 2, w: 4, merge: 2)
+        let order = TowerGrid.mergeOrderTable(h: 2, w: 4, merge: 2)
         #expect(order == [0, 1, 4, 5, 2, 3, 6, 7])
     }
 
@@ -86,6 +86,51 @@ struct VLTowerTests {
         }.max() ?? 1
         #expect(worst < 1e-5)
         #expect(cut.pixels != plain.pixels)
+    }
+
+    private static func mean(_ rgb: [UInt8]) -> Int {
+        rgb.reduce(0) { sum, v in sum + Int(v) } / max(rgb.count, 1)
+    }
+
+    @Test func aPictureWithAClearBackgroundReachesTheTowerOverWhite()
+        throws {
+        let ctx = try #require(CGContext(
+            data: nil, width: 64, height: 64, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 8, y: 28, width: 48, height: 8))
+        let img = try #require(ctx.makeImage())
+        let live = try #require(Resample.bicubicRGB(img, 64, 64))
+        #expect(VLTowerTests.mean(live) > 200, "the clear part is dark")
+        let buf = NSMutableData()
+        let dst = try #require(CGImageDestinationCreateWithData(
+            buf, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dst, img, nil)
+        #expect(CGImageDestinationFinalize(dst))
+        let seen = try #require(VisionPreprocess.decodeCapped(buf as Data))
+        let file = try #require(Resample.bicubicRGB(seen, 64, 64))
+        #expect(VLTowerTests.mean(file) > 200, "the clear part of a PNG")
+        let jpeg = try #require(VisionPreprocess.jpeg(img))
+        let again = try #require(VisionPreprocess.decodeCapped(jpeg))
+        let replayed = try #require(Resample.bicubicRGB(again, 64, 64))
+        let apart = abs(VLTowerTests.mean(replayed) - VLTowerTests.mean(live))
+        #expect(apart < 4, "a replayed picture is another picture")
+    }
+
+    @Test func anOpaquePictureReachesTheTowerByteForByte() throws {
+        let w = 8, h = 8
+        let px = (0 ..< w * h * 4).map { i in UInt8((i * 37) % 251) }
+        let bytes = try #require(CGDataProvider(data: Data(px) as CFData))
+        let img = try #require(CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: bytes, decode: nil, shouldInterpolate: false,
+            intent: .defaultIntent))
+        let rgb = try #require(Resample.bicubicRGB(img, w, h))
+        #expect(rgb == (0 ..< w * h * 3).map { i in px[i / 3 * 4 + i % 3] })
     }
 
     @Test func aPictureTakenSidewaysReachesTheTowerUpright() throws {
@@ -163,7 +208,7 @@ struct VLTowerTests {
             backend: backend, template: chat.chatTemplate,
             system: "You are a helpful assistant.",
             vocabSize: chat.tokenizer.vocabCount, presets: .greedy,
-            maxTokens: 60)
+            settings: ChatSettings(maxTokens: 60))
         let ask = "What animals are in this video? Answer in one sentence."
         var answer = ""
         for await piece in session.replySoft(
@@ -202,7 +247,7 @@ struct VLTowerTests {
             backend: backend, template: chat.chatTemplate,
             system: "You are a helpful assistant.",
             vocabSize: chat.tokenizer.vocabCount, presets: .greedy,
-            maxTokens: 60)
+            settings: ChatSettings(maxTokens: 60))
         let ask = "What animals are in this picture? Answer in one sentence."
         var answer = ""
         for await piece in session.replySoft(

@@ -1,17 +1,17 @@
 import Foundation
 
-public struct QwenMetalChat: QwenFronted {
-    public let engine: QwenMetalEngine
-    public let front: QwenFront
+package struct QwenMetalChat: QwenFronted {
+    package let engine: QwenMetalEngine
+    package let front: QwenFront
 
-    public init(ggufPath: String, pageP: Int = 512) throws {
+    package init(ggufPath: String, pageP: Int = 512) throws {
         let m = try QwenModel(path: ggufPath)
         engine = try QwenMetalEngine(m, pageP: pageP)
         front = try QwenFront(m.gguf, path: ggufPath)
         engine.visionMerge = try front.merge(engine.ctx.matrixUnits)
     }
 
-    public var matrixUnits: Bool { engine.ctx.matrixUnits }
+    package var matrixUnits: Bool { engine.ctx.matrixUnits }
 
     // Everything in an mmproj serves the eye, so the file size IS the tower's.
 
@@ -35,13 +35,13 @@ public struct QwenMetalChat: QwenFronted {
             .map { n in dir + "/" + n }
     }
 
-    public var mtpDrafts: Int {
+    package var mtpDrafts: Int {
         Flags.int("mtp-drafts") ?? engine.ctx.draftCount
     }
 
-    public static let lookup = (longest: 31, shortest: 16)
+    package static let lookup = (longest: 31, shortest: 16)
 
-    public func loadDrafters() {
+    package func loadDrafters() {
         engine.loadMTP(drafts: mtpDrafts)
         if Flags.on("lookup") {
             engine.loadLookup(
@@ -51,22 +51,25 @@ public struct QwenMetalChat: QwenFronted {
         }
     }
 
-    public func weightWarm(drafting: Bool) -> WeightWarm {
-        WeightWarm(engine.model.gguf, drafting: drafting)
-    }
+    static let hybrid = "qwen35"
+    static let dense = "qwen3"
 
-    public func backend() -> Lane {
+    var file: GGUF { engine.model.gguf }
+
+    var headCount: Int { engine.mtpReady ? mtpDrafts : 0 }
+
+    package func backend() -> Lane {
         Lane(engine: engine, tokenizer: tokenizer)
     }
 
 }
 
-public protocol QwenFronted {
+package protocol QwenFronted {
     var front: QwenFront { get }
     var matrixUnits: Bool { get }
 }
 
-public extension QwenFronted {
+package extension QwenFronted {
     var tokenizer: Tokenizer { front.tokenizer }
     var chatTemplate: String { front.template }
     var samplingPresets: SamplingPresets { front.presets }
@@ -83,7 +86,22 @@ public extension QwenFronted {
     }
 }
 
-public struct QwenFront {
+extension QwenFronted {
+
+    var shared: Front {
+        Front(tokens: tokenizer, template: chatTemplate,
+              presets: samplingPresets, vocab: tokenizer.vocabCount,
+              shape: shape)
+    }
+
+    func senses() -> (any Senses)? { media() }
+}
+
+extension QwenMetalChat: Fronted {}
+
+extension Qwen4Chat: Fronted {}
+
+package struct QwenFront {
     let tokenizer: Tokenizer
     let template: String
     let presets: SamplingPresets
@@ -97,7 +115,7 @@ public struct QwenFront {
         tokenizer = tok
         template = g.string("tokenizer.chat_template")
             ?? QwenChat.fallbackTemplate
-        presets = SamplingPresets.require(gguf: g, path: path)
+        presets = try SamplingPresets.require(gguf: g, path: path)
         let inside = g.int("clip.vision.block_count") != nil
         mmproj = inside ? path : QwenMetalChat.mmprojBeside(path)
         shape = ModelShape(

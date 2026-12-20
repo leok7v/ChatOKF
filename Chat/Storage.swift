@@ -58,12 +58,7 @@ extension Session {
         var docs: [String] = []
         var soft: [String] = []
         for m in convo.messages {
-            for doc in m.docs ?? [] {
-                if let name = ConversationFiles.keptDocName(
-                    ConversationFiles.restoredURL(doc.path)) {
-                    docs.append(name)
-                }
-            }
+            docs += ConversationFiles.keptNames(m)
             if let name = m.soft { soft.append(name) }
         }
         return StorageCitations(id: convo.id, docs: docs, soft: soft)

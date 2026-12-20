@@ -72,6 +72,7 @@ import TTS
     var fetchFailure: String?
     @ObservationIgnored private var wanted: Mode?
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
+    @ObservationIgnored var onCancelCarried: (@MainActor () -> Void)?
 
     var fetchFailed: Bool {
         get { fetchFailure != nil }
@@ -90,7 +91,7 @@ import TTS
     }
 
     func choose(_ wish: Mode) {
-        if wish == .off || (pack == .ready && VoiceTerms.accepted) {
+        if wish == .off || permitted {
             mode = wish
         } else {
             wanted = wish
@@ -124,10 +125,10 @@ import TTS
 
     func adoptPack() {
         if pack != .ready, fetchTask == nil {
-            let landed = VoicePack.onDisk
+            let landed = onDisk()
             pack = landed ? .ready : .missing
             if landed {
-                mode = VoiceTerms.accepted
+                mode = agreed()
                     ? wanted ?? VoiceSession.startMode() : .off
                 wanted = nil
             }
@@ -140,7 +141,14 @@ import TTS
     }
 
     func cancelFetch() {
+        wanted = nil
+        if fetchTask == nil, pack == .fetching { onCancelCarried?() }
         fetchTask?.cancel()
+    }
+
+    func yieldFetch() -> Task<Void, Never>? {
+        fetchTask?.cancel()
+        return fetchTask
     }
 
     private func fetch() {
@@ -148,20 +156,20 @@ import TTS
         fetchFraction = 0
         let pace = Paced(milliseconds: 100)
         fetchTask = Task { @MainActor in
-            let failure = await VoicePack.fetch { s in
+            let failure = await load { s in
                 if pace.due(final: s.done >= s.total), s.total > 0 {
                     let fraction = Double(s.done) / Double(s.total)
                     Task { @MainActor in self.fetchFraction = fraction }
                 }
             }
-            let landed = failure == nil && VoicePack.onDisk
+            let landed = failure == nil && onDisk()
             pack = landed ? .ready : .missing
             if landed, let wanted { mode = wanted }
             if !landed, !Task.isCancelled {
                 fetchFailure = Words.say(
                     failure ?? "download failed, try again")
             }
-            wanted = nil
+            if landed || !Task.isCancelled { wanted = nil }
             fetchTask = nil
         }
     }
@@ -191,8 +199,13 @@ import TTS
     @ObservationIgnored private var turnSilenced = false
 
     @ObservationIgnored private let player = VoicePlayer()
-    @ObservationIgnored private var answer = SpeakableText()
-    @ObservationIgnored private var reasoning = SpeakableText()
+    @ObservationIgnored private var answer = VoiceSession.shaper()
+    @ObservationIgnored private var reasoning = VoiceSession.shaper()
+
+    private static func shaper() -> SpeakableText {
+        SpeakableText(language: Words.language)
+    }
+
     @ObservationIgnored private var cueTask: Task<Void, Never>?
     @ObservationIgnored private var cued = false
     private static let cueDelay = 3.5
@@ -200,7 +213,34 @@ import TTS
     @ObservationIgnored private var answerByTag: [Int: String] = [:]
     @ObservationIgnored private var nextTag = 0
 
-    init() {
+    @ObservationIgnored private let agreed: @MainActor () -> Bool
+
+    var queued: Bool { player?.isActive ?? false }
+
+    private var permitted: Bool { pack == .ready && agreed() }
+
+    private func hand(_ text: String, tag: Int, voice: String) {
+        if permitted {
+            player?.enqueue(text, tag: tag, voice: voice, speed: Float(speed))
+        }
+    }
+
+    typealias Load = (@escaping @Sendable (HubFetch.Status) -> Void)
+        async -> String?
+
+    @ObservationIgnored private let onDisk: @MainActor () -> Bool
+    @ObservationIgnored private let load: Load
+
+    init(pack: Pack? = nil,
+         agreed: @escaping @MainActor () -> Bool = { VoiceTerms.accepted },
+         onDisk: @escaping @MainActor () -> Bool = { VoicePack.onDisk },
+         load: @escaping Load = { report in
+             await VoicePack.fetch(onProgress: report)
+         }) {
+        self.agreed = agreed
+        self.onDisk = onDisk
+        self.load = load
+        if let pack { self.pack = pack }
         player?.onActivity = { [weak self] _ in
             Task { @MainActor in
                 let active = self?.player?.isActive ?? false
@@ -232,8 +272,8 @@ import TTS
     func beginTurn(cue: SpokenCue.Kind = .thinking) {
         cueKind = cue
         stopSpeaking()
-        answer = SpeakableText()
-        reasoning = SpeakableText()
+        answer = VoiceSession.shaper()
+        reasoning = VoiceSession.shaper()
         answerByTag = [:]
         let quiet = hushed
         turnSilenced = quiet
@@ -269,8 +309,8 @@ import TTS
                 say(segment.spoken, shown: segment.shown)
             }
         }
-        answer = SpeakableText()
-        reasoning = SpeakableText()
+        answer = VoiceSession.shaper()
+        reasoning = VoiceSession.shaper()
         generating = false
         settle()
     }
@@ -296,12 +336,12 @@ import TTS
 
     private static let toolCueDelay = 1.2
 
-    func toolStarted(_ name: String) {
+    func toolStarted(_ spoken: String?) {
         cueTask?.cancel()
         cueTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(VoiceSession.toolCueDelay))
             if !Task.isCancelled && enabled {
-                say(SpokenCue.forTool(name))
+                say(SpokenCue.forTool(spoken))
             }
         }
     }
@@ -329,8 +369,7 @@ import TTS
                 answerByTag[tag] = shown
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            player?.enqueue(text, tag: tag, voice: demoVoice ?? voiceName,
-                            speed: Float(speed))
+            hand(text, tag: tag, voice: demoVoice ?? voiceName)
         }
     }
 
@@ -343,6 +382,8 @@ import TTS
         }
         return out
     }
+
+    var duplex: Bool { player?.duplex ?? false }
 
     func endDuplex() {
         stopSpeaking()
@@ -380,24 +421,24 @@ import TTS
     }
 
     func read(_ text: String, voice: String) async {
-        if pack == .ready, let player {
+        if permitted, let player {
             player.stop()
-            player.enqueue(text, tag: -1, voice: voice, speed: Float(speed))
+            hand(text, tag: -1, voice: voice)
             try? await Task.sleep(for: .milliseconds(300))
             while player.isActive {
                 try? await Task.sleep(for: .milliseconds(100))
             }
         } else {
-            Diag.shared.report(.turn, "[demo] no voice pack, not read: "
+            Diag.shared.report(.turn, "[demo] no voice pack or no agreement, "
+                               + "not read: "
                                + String(text.prefix(40)).debugDescription)
         }
     }
 
     func preview(_ voice: SpeechVoice) {
-        if pack == .ready {
+        if permitted {
             player?.stop()
-            player?.enqueue(SpokenCue.preview, tag: -1, voice: voice.name,
-                            speed: Float(speed))
+            hand(SpokenCue.preview, tag: -1, voice: voice.name)
         } else {
             requestPack()
         }
@@ -442,18 +483,8 @@ enum SpokenCue {
         "Reading through it now.",
     ]
 
-    private static let byTool: [String: String] = [
-        "calculator": "Let me work that out.",
-        "get_current_time": "Let me check the time.",
-        "web_search": "Let me search the web.",
-        "fetch_url": "Let me open that page.",
-        "get_news": "Let me check the headlines.",
-        "get_weather": "Let me check the forecast.",
-        "wikipedia_query": "Let me see what Wikipedia says.",
-    ]
-
-    @MainActor static func forTool(_ name: String) -> String {
-        byTool[name].map { pick in Words.say(pick) } ?? phrase(.consulting)
+    @MainActor static func forTool(_ spoken: String?) -> String {
+        spoken.map { pick in Words.say(pick) } ?? phrase(.consulting)
     }
 
     nonisolated(unsafe) private static var turn = 0

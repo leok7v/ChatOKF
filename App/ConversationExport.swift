@@ -39,40 +39,52 @@ enum ConversationExport {
     }
 
     static func block(fromUser: Bool, text: String, reasoning: String,
-                      cut: String = "") -> String {
-        var out = fromUser ? "**" + Words.say("You") + "**\n\n"
-                           : "**Chat\u{1D52}\u{1D4F}F**\n\n"
+                      cut: String = "") -> [String] {
+        var head = fromUser ? "**" + Words.say("You") + "**\n\n"
+                            : "**Chat\u{1D52}\u{1D4F}F**\n\n"
         if !fromUser, includesReasoning, !reasoning.isEmpty {
-            out += "_" + Words.say("Thoughts") + "_\n\n"
-            for line in reasoning.split(separator: "\n",
-                                        omittingEmptySubsequences: false) {
-                out += "> " + line + "\n"
+            head += "_" + Words.say("Thoughts") + "_\n\n"
+            var afterReturn = false
+            let thought = MarkdownStream.unixLines(reasoning,
+                                                   afterReturn: &afterReturn)
+            for line in thought.split(separator: "\n",
+                                      omittingEmptySubsequences: false) {
+                head += "> " + line + "\n"
             }
-            out += "\n"
+            head += "\n"
         }
         let ended = cut == ChatSession.memoryEnd
             ? "_" + Words.say("Stopped: out of memory") + "_\n\n" : ""
-        return out + text + "\n\n" + ended
+        return [head, text, ended]
+    }
+
+    private static func joined(_ pieces: [String]) -> Markdown.Document {
+        var items: [Markdown.Document.Item] = []
+        for piece in pieces {
+            for item in document(text: piece).items {
+                items.append(Markdown.Document.Item(id: items.count,
+                                                    block: item.block))
+            }
+        }
+        return Markdown.Document(items: items)
     }
 
     static func document(_ convo: ConversationStore.Convo)
         -> Markdown.Document {
-        let stream = MarkdownStream()
+        var pieces: [String] = []
         for (i, m) in convo.messages.enumerated() {
-            stream.append(block(fromUser: m.fromUser, text: m.text,
-                                reasoning: m.reasoning, cut: m.cut ?? ""))
-            stream.append(attached(m, i))
+            pieces += block(fromUser: m.fromUser, text: m.text,
+                            reasoning: m.reasoning, cut: m.cut ?? "")
+            pieces.append(attached(m, i))
         }
-        return stream.finish()
+        return joined(pieces)
     }
 
     static func document(messages: [Message]) -> Markdown.Document {
-        let stream = MarkdownStream()
-        for m in messages {
-            stream.append(block(fromUser: m.fromUser, text: m.text,
-                                reasoning: m.reasoning, cut: m.cut))
-        }
-        return stream.finish()
+        joined(messages.flatMap { m in
+            block(fromUser: m.fromUser, text: m.text,
+                  reasoning: m.reasoning, cut: m.cut)
+        })
     }
 
     private static func attachURL(_ i: Int, _ kind: String,

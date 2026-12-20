@@ -3,7 +3,7 @@ import LLM
 
 @MainActor final class MemoryDrill {
     let memories: Memories
-    let runner: MemoryToolRunner
+    let runner: ToolSet
     private var recalled: Set<String> = []
     private var chat = UUID()
     private var said: [String] = []
@@ -15,9 +15,8 @@ import LLM
         memories = Memories(root: URL(fileURLWithPath: root,
                                       isDirectory: true))
         memories.enabled = true
-        runner = MemoryToolRunner(inner: SafeToolRunner(network: network),
-                                  memories: memories,
-                                  writes: Flags.on("note-tools"))
+        runner = ToolSet.standard(network: network, with: [
+            NoteTools(memories: memories, writes: Flags.on("note-tools"))])
     }
 
     func open(importing dir: String?) async {
@@ -43,43 +42,56 @@ import LLM
 
     func newChat() {
         recalled = []
+        memories.forgetSeen()
         said = []
         chat = UUID()
     }
 
     func before(_ user: String, pp: Double) async -> Asked {
         var out = Asked(text: user)
-        said.append(user)
+        heard(user)
         let rate = pp > 0 ? pp : MemoryDrill.pp
+        let own = ConversationNote.id(chat)
         let found = await memories.recall(user, also: [], pp: rate,
-                                          excluding: recalled)
+                                          excluding: recalled.union([own]))
         if let found {
             recalled.formUnion(found.ids)
             err("[recall] \(found.ids.joined(separator: " ")) ~"
                 + "\(found.tokens) tok, standout "
                 + String(format: "%.1f", found.standout) + "\n")
-            out = Asked(text: found.block + user, ids: found.ids,
-                        block: found.block)
+            out = Asked(text: TypedTurn.text(user, block: found.block),
+                        ids: found.ids, block: found.block)
         } else {
             err("[recall] nothing\n")
         }
         return out
     }
 
-    func after(_ session: ChatSession) async -> [String] {
+    func heard(_ user: String) { said.append(user) }
+
+    func note(whole: Bool = false) -> ConversationNote? {
+        ConversationNote.made(chat, title: "", said: said,
+                              last: whole ? nil : said.last ?? "")
+    }
+
+    func after(_ session: ChatSession,
+               whole: Bool = false) async -> [String] {
         let began = Date()
-        let note = ConversationNote(conversation: chat, title: "",
-                                    asked: said, concludes: true)
-        let lines = await memories.lines(of: note, from: session,
-                                         brief: brief)
-        let kept = await memories.keep(note, lines, title: "",
-                                       recalled: recalled)
         let id = ConversationNote.id(chat)
-        err(String(format: "[episode] %@ %d line(s), %@ in %.1fs; %@\n",
-                   id, lines.count, kept ? "kept" : "not kept",
-                   Date().timeIntervalSince(began),
-                   String(ConversationNote.body(lines).prefix(240))
-                       .replacingOccurrences(of: "\n", with: " | ")))
+        var kept = false
+        if let note = note(whole: whole), note.concludes {
+            let lines = await memories.lines(of: note, from: session,
+                                             brief: brief)
+            kept = await memories.keep(note, lines, title: "",
+                                       recalled: recalled)
+            err(String(format: "[episode] %@ %d line(s), %@ in %.1fs; %@\n",
+                       id, lines.count, kept ? "kept" : "not kept",
+                       Date().timeIntervalSince(began),
+                       String(ConversationNote.body(lines).prefix(240))
+                           .replacingOccurrences(of: "\n", with: " | ")))
+        } else {
+            err("[episode] \(id) not asked, the last message is short\n")
+        }
         return kept ? [id] : []
     }
 
@@ -87,7 +99,8 @@ import LLM
                  answer: String) async {
         let began = Date()
         let caption = NoteFind.cut(
-            await session.conclude(Memories.captionInstruction), limit: 400)
+            await session.ask(.sentence(Memories.captionInstruction)),
+            limit: 400)
         let data = (try? Data(contentsOf: URL(fileURLWithPath: picture)))
             ?? Data()
         await memories.keepPicture(names: [picture],

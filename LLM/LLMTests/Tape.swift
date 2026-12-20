@@ -1,5 +1,23 @@
-import Foundation
+import XCTest
 @testable import LLM
+
+func fixture(_ path: String) -> URL {
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("fixtures/" + path)
+}
+
+func pinned(_ url: URL, _ got: String) throws -> String? {
+    let old = try? String(contentsOf: url, encoding: .utf8)
+    if old == nil {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try Data(got.utf8).write(to: url)
+        XCTFail("WROTE \(url.path), run again to compare")
+    }
+    return old
+}
 
 extension ChatSession {
     init(backend: some Loom & Tokenizing, template: String, system: String,
@@ -11,18 +29,21 @@ extension ChatSession {
          runner: (any ToolRunner)? = nil,
          readGuard: (@Sendable () -> String?)? = nil,
          chatGuard: (@Sendable () -> String?)? = nil,
-         context: Int = 0, shift: ShiftMode = ChatSession.shiftKnob) {
+         context: Int = 0, shift: ShiftMode = ChatSession.shiftKnob,
+         readRate: Double = ReadBudget.defaultRate,
+         conversation: UUID? = nil) {
         self.init(
             backend: Lane(engine: backend, tokenizer: backend),
             template: template, system: system, systemTail: systemTail,
             vocabSize: vocabSize, presets: presets,
-            enableThinking: enableThinking,
-            suppressReasoning: suppressReasoning,
-            reasoningEffort: reasoningEffort, maxTokens: maxTokens,
-            maxReasoning: maxReasoning, softReasoningCap: softReasoningCap,
-            overthink: overthink, seed: seed, runner: runner,
+            settings: ChatSettings(
+                thinking: enableThinking, suppressed: suppressReasoning,
+                effort: reasoningEffort, softCap: softReasoningCap,
+                hardCap: maxReasoning, maxTokens: maxTokens, runner: runner,
+                readRate: readRate),
+            overthink: overthink, seed: seed,
             readGuard: readGuard, chatGuard: chatGuard, context: context,
-            shift: shift)
+            shift: shift, conversation: conversation)
     }
 }
 
@@ -51,8 +72,11 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
     var controlIds: Set<Int32> { marks }
     var loseState = false
     var faultAt: Int? = nil
-    private var decodes = 0
+    var stopAt: Int? = nil
+    var forwardOnly = false
+    private(set) var decodes = 0
     private var failed = false
+    private var halted = false
     var refusal: EngineError? { failed ? .stopped : nil }
 
     static let image: Int32 = 999
@@ -91,6 +115,8 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
     }
 
     var extendDelayMs: UInt64 = 0
+    var reply: (@Sendable (String) -> [Int32])? = nil
+    private var said: [Int32]? = nil
 
     func encode(_ text: String) -> [Int32] {
         encode(text, addSpecial: true)
@@ -206,7 +232,7 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
     }
 
     private func script() -> [Int32] {
-        round >= 0 && round < scripts.count ? scripts[round] : []
+        said ?? (round >= 0 && round < scripts.count ? scripts[round] : [])
     }
 
     private func nextScripted() -> Int32 {
@@ -216,10 +242,13 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
         return out
     }
 
-    func shouldStop() -> Bool { failed }
+    func shouldStop() -> Bool { failed || halted }
+
+    func requestStop() { halted = true }
 
     func extend(_ ids: [Int32]) -> Int32 {
         failed = false
+        halted = false
         if extendDelayMs > 0 {
             Thread.sleep(forTimeInterval: Double(extendDelayMs) / 1000)
         }
@@ -231,6 +260,11 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
         }
         tape.append(contentsOf: ids)
         grew()
+        if let reply {
+            said = reply(text(tape))
+            cursor = 1
+            decoding = false
+        }
         let s = script()
         let out = decoding ? nextScripted() : (s.isEmpty ? eosId : s[0])
         log.append("extend " + Tape.show(ids) + " -> "
@@ -252,15 +286,14 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
         marked = marked >= keep + count ? marked - count : marked
         shifts += 1
         log.append("shift \(keep) \(count)")
+        slots.shift(keep: keep, count: count) { b in
+            shifted(b, keep: keep, count: count)
+        }
         return true
     }
 
     func shifted(_ slot: Int, keep: Int, count: Int) -> Bool {
-        let moved = slots.get(slot).flatMap { b in
-            shifted(b, keep: keep, count: count)
-        }
-        if let moved { slots.set(slot, moved) }
-        return moved != nil
+        slots.get(slot) != nil
     }
 
     private func shifted(_ b: Bookmark, keep: Int,
@@ -281,6 +314,7 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
     func decode(_ token: Int32) -> Int32 {
         decodes += 1
         failed = decodes == faultAt
+        halted = decodes == stopAt
         return failed ? eosId : laid(token)
     }
 
@@ -345,10 +379,21 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
 
     private var slots = Slots<Bookmark>()
 
-    func mark() -> Int { slots.put(bookmark()) }
+    func mark() -> Int {
+        let at = tape.count
+        return slots.put(bookmark(), at: at)
+    }
 
     func back(_ slot: Int) {
         if let b = slots.get(slot) { restore(b) }
+    }
+
+    func hold(_ kept: [Int]) { slots.keep(kept) }
+
+    func restorable(_ slot: Int) -> Bool {
+        slots.get(slot).map { b in
+            !forwardOnly || b.tape.count <= tape.count
+        } ?? false
     }
 
     private struct Blob: Codable { let tape: [Int32]; let marked: Int }

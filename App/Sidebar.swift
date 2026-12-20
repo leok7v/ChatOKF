@@ -79,11 +79,11 @@ struct Sidebar: View {
     private var sectionKey: SectionKey {
         SectionKey(asked: asked, trash: showingTrash, tab: tab,
                    chats: ConversationStore.shared.revision,
-                   memories: model.memoryRevision,
+                   memories: model.memories.revision,
                    current: model.currentConversationId)
     }
 
-    private var tab: SidebarTab { model.memoriesOn ? chosen : .chats }
+    private var tab: SidebarTab { model.memories.active ? chosen : .chats }
 
     private var searching: Bool { ConversationSearch.active(asked) }
 
@@ -91,12 +91,12 @@ struct Sidebar: View {
 
     private var hasItems: Bool {
         tab == .chats ? !ConversationStore.shared.list.isEmpty
-                      : !model.memoryList.isEmpty
+                      : !model.memories.list.isEmpty
     }
 
     private var trashCount: Int {
         tab == .chats ? ConversationStore.shared.trashed.count
-                      : model.memoryTrash.count
+                      : model.memories.trashed.count
     }
 
     var body: some View {
@@ -150,8 +150,9 @@ struct Sidebar: View {
         case "memories": chosen = .memories
         case "trash": showingTrash = true
         case "back": showingTrash = false
-        case "note": openNote = model.memoryList.first
+        case "note": openNote = model.memories.list.first
         case "closenote": openNote = nil
+        case "restore": if let first { putBack(first) }
         case "delete": if let first { requestDelete(first) }
         case "confirm":
             if let row = built?.items.flatMap({ s in s.rows })
@@ -164,7 +165,7 @@ struct Sidebar: View {
 
     @ViewBuilder
     private var tabPicker: some View {
-        if model.memoriesOn {
+        if model.memories.active {
             Picker("Show", selection: $chosen) {
                 ForEach(SidebarTab.allCases) { option in
                     Text(Words.say(option.rawValue)).tag(option)
@@ -205,9 +206,9 @@ struct Sidebar: View {
 
     private var memorySections: [SidebarSection] {
         let items = showingTrash
-            ? model.memoryTrash
-            : (searching ? MemorySearch.rank(model.memoryList, asked)
-                         : model.memoryList)
+            ? model.memories.trashed
+            : (searching ? MemorySearch.rank(model.memories.list, asked)
+                         : model.memories.list)
         return sectioned(items, row: { note in memoryRow(note) }) { list in
             Sidebar.byArea(list).map { group in
                 SidebarSection(id: Sidebar.areaTitle(group.area),
@@ -253,13 +254,15 @@ struct Sidebar: View {
             Button(action: toggleTrash) {
                 Label("Trash", systemImage: "chevron.left")
                     .appFont(.callout)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .modifier(Tappable(name: "Back", act: toggleTrash))
             Spacer()
             emptyButton
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
         .animation(.easeInOut(duration: 0.15), value: armedEmpty)
     }
 
@@ -283,10 +286,9 @@ struct Sidebar: View {
     }
 
     private func emptyNow() {
-        if tab == .chats {
-            model.emptyTrash()
-        } else {
-            model.emptyMemoriesTrash()
+        switch tab {
+        case .chats: model.edit(chats: .emptyTrash)
+        case .memories: model.edit(memories: .emptyTrash)
         }
     }
 
@@ -313,13 +315,14 @@ struct Sidebar: View {
                 Button(action: toggleTrash) {
                     Text("Trash")
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 10)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .modifier(Tappable(name: "Trash", act: toggleTrash))
                 emptyButton
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
             .animation(.easeInOut(duration: 0.15), value: armedEmpty)
         }
     }
@@ -370,11 +373,14 @@ struct Sidebar: View {
                 Spacer()
                 Button(action: onClose) {
                     Image(systemName: "xmark")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .modifier(Tappable(name: "Menu Close", act: onClose))
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.bottom, -12)
         } else {
             Color.clear.frame(height: 12)
         }
@@ -474,12 +480,13 @@ struct Sidebar: View {
     }
 
     private func putBack(_ row: SidebarRow) {
-        if tab == .chats {
+        switch tab {
+        case .chats:
             if let uuid = UUID(uuidString: row.id) {
-                model.restoreConversation(uuid)
+                model.edit(chats: .restore(uuid))
             }
-        } else {
-            model.restoreMemory(row.id)
+        case .memories:
+            model.edit(memories: .restore(row.id))
         }
     }
 
@@ -498,6 +505,8 @@ struct Sidebar: View {
             if armedDelete == row.id {
                 Button { confirmArmed(row) } label: { capsuleLabel("Delete") }
                     .buttonStyle(.plain)
+                    .modifier(Tappable(name: "Delete",
+                                       act: { confirmArmed(row) }))
                     .disabled(blocked(row))
                     .help("Click to delete; this cannot be undone")
             } else if !isOS {
@@ -624,7 +633,7 @@ struct Sidebar: View {
 
     static func sourceChat(_ model: ChatModel, _ id: String) -> UUID? {
         var out: UUID? = nil
-        if let source = model.memoryList.first(where: { n in n.id == id })?
+        if let source = model.memories.list.first(where: { n in n.id == id })?
             .source,
            ConversationStore.shared.list.contains(where: { c in
                c.id == source
@@ -660,7 +669,8 @@ struct Sidebar: View {
         if tab == .chats {
             if let id = UUID(uuidString: row.id) { onOpen(id) }
         } else {
-            openNote = (showingTrash ? model.memoryTrash : model.memoryList)
+            let memories = model.memories
+            openNote = (showingTrash ? memories.trashed : memories.list)
                 .first { note in note.id == row.id }
         }
     }
@@ -700,18 +710,15 @@ struct Sidebar: View {
     }
 
     private func remove(_ id: String) {
-        if tab == .chats {
+        switch tab {
+        case .chats:
             if let uuid = UUID(uuidString: id) {
-                if showingTrash {
-                    model.deleteForever(uuid)
-                } else {
-                    model.deleteConversation(uuid)
-                }
+                model.edit(chats: showingTrash ? .deleteForever(uuid)
+                                               : .trash(uuid))
             }
-        } else if showingTrash {
-            model.deleteMemoryForever(id)
-        } else {
-            model.forgetMemory(id)
+        case .memories:
+            model.edit(memories: showingTrash ? .deleteForever(id)
+                                              : .trash(id))
         }
     }
 

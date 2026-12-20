@@ -1,14 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ComposerMenuStyle: ViewModifier {
-
-    func body(content: Content) -> some View {
-        content.menuStyle(.borderlessButton)
-    }
-
-}
-
 struct AttachButton: View {
 
     let model: ChatModel
@@ -16,7 +8,7 @@ struct AttachButton: View {
 
     var body: some View {
         Button { showImporter = true } label: {
-            Image(systemName: model.attachGlyph)
+            Image(systemName: model.draft.glyph)
                 .frame(width: 22, height: 22)
         }
         .buttonStyle(.plain)
@@ -27,7 +19,7 @@ struct AttachButton: View {
                       allowedContentTypes: model.attachableTypes,
                       allowsMultipleSelection: true) { result in
             if case let .success(urls) = result {
-                model.handleDrop(urls, at: model.caret)
+                model.handleDrop(urls, at: model.draft.caret)
             }
         }
     }

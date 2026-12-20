@@ -21,9 +21,10 @@ struct BatAndBallTests {
             backend: chat.backend(), template: chat.chatTemplate,
             system: "You are a helpful assistant.",
             vocabSize: chat.tokenizer.vocabCount,
-            presets: chat.samplingPresets, enableThinking: true,
-            maxTokens: 2048,
-            runner: tools ? SafeToolRunner(network: false) : nil)
+            presets: chat.samplingPresets,
+            settings: ChatSettings(
+                thinking: true, maxTokens: 2048,
+                runner: tools ? ToolSet.standard(network: false) : nil))
         var out = ""
         for await piece in session.reply(BatAndBallTests.question) {
             out += piece

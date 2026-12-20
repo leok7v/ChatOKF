@@ -11,10 +11,12 @@ final class ExportAndHighlightTests: XCTestCase {
     func testHtmlLinksKeepOnlySafeSchemes() {
         let out = html("[a](https://a.b) [m](mailto:a@b) [r](../x.md) "
             + "[f](#top) [bad](javascript:alert(1))")
-        for href in ["https://a.b", "mailto:a@b", "../x.md", "#top"] {
+        for href in ["https://a.b", "mailto:a@b"] {
             XCTAssertTrue(out.contains("href=\"\(href)\""), href)
         }
-        XCTAssertFalse(out.contains("javascript"), out)
+        for href in ["../x.md", "#top", "javascript"] {
+            XCTAssertFalse(out.contains(href), href)
+        }
     }
 
     func testAQuoteWithACombiningMarkIsEscapedInAnAttribute() {
@@ -67,13 +69,7 @@ final class ExportAndHighlightTests: XCTestCase {
         }
         XCTAssertTrue(links.contains("https://example.com"), "\(links)")
         XCTAssertFalse(links.contains { link in link.hasPrefix("javascript") })
-        var media = CGRect(x: 0, y: 0, width: 600, height: 800)
-        let buffer = NSMutableData()
-        let consumer = try XCTUnwrap(CGDataConsumer(data: buffer))
-        let ctx = try XCTUnwrap(CGContext(consumer: consumer,
-                                          mediaBox: &media, nil))
-        let renderer = PDFRenderer(ctx: ctx, pageSize: media.size,
-                                   title: "t", images: [:])
+        let renderer = try renderer()
         var bold = false
         if case .paragraph(let attr)? = Markdown.parse("See **bold** here.")
             .items.first?.block {
@@ -86,6 +82,44 @@ final class ExportAndHighlightTests: XCTestCase {
             }
         }
         XCTAssertTrue(bold, "the bold run lost its weight")
+    }
+
+    func testAPdfTableCellKeepsItsScriptUnderlineAndLink() throws {
+        let table = PDFTable(renderer: try renderer(), headers: ["a"],
+                             rows: [], aligns: [.right], cols: 1)
+        let cell = table.cellAttributed(
+            "m<sup>2</sup> <u>under</u> [site](https://x.org) 1,234.5 `code`",
+            bold: false, col: 0)
+        func value(_ key: NSAttributedString.Key, _ needle: String) -> Any? {
+            cell.attribute(key, at: (cell.string as NSString)
+                               .range(of: needle).location,
+                           effectiveRange: nil)
+        }
+        XCTAssertNotNil(value(.baselineOffset, "2"), "the script level")
+        XCTAssertNotNil(value(.underlineStyle, "under"), "the underline")
+        XCTAssertEqual((value(.link, "site") as? URL)?.absoluteString,
+                       "https://x.org")
+        XCTAssertNotNil(value(.backgroundColor, "code"))
+        XCTAssertEqual((value(.paragraphStyle, "m") as? NSParagraphStyle)?
+                           .alignment, .right)
+        XCTAssertTrue(cell.string.contains(
+            "1\u{2060},\u{2060}234\u{2060}.\u{2060}5"), cell.string)
+        let data = try XCTUnwrap(MarkdownPDF.data(Markdown.parse(
+            "| a |\n|---|\n| [the site](https://example.com) |"), title: "t"))
+        let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
+        XCTAssertTrue(page.annotations.contains { note in
+            note.url?.absoluteString == "https://example.com"
+        }, "the link of a cell is not clickable")
+    }
+
+    private func renderer() throws -> PDFRenderer {
+        var media = CGRect(x: 0, y: 0, width: 600, height: 800)
+        let buffer = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: buffer))
+        let ctx = try XCTUnwrap(CGContext(consumer: consumer,
+                                          mediaBox: &media, nil))
+        return PDFRenderer(ctx: ctx, pageSize: media.size, title: "t",
+                           images: [:])
     }
 
     private let mono = PlatformFont.monospacedSystemFont(ofSize: 12,

@@ -6,22 +6,24 @@ import XCTest
 // A tape that lifts the modality markers out of a render ATOMICALLY wherever
 // they occur, the way a real tokenizer does.
 private final class GemmaRunner: ToolRunner, @unchecked Sendable {
-    let tools: [ToolSpec]
+    private static let spec = ToolSpec(
+        name: "calculator", description: "evaluate math.",
+        parametersJSON: "{\"type\":\"object\",\"properties\":"
+            + "{\"expression\":{\"type\":\"string\","
+            + "\"description\":\"the expression\"}},"
+            + "\"required\":[\"expression\"]}")
     private let reply: String
     private(set) var calls: [String] = []
 
     init(reply: String) {
-        self.tools = [ToolSpec(
-            name: "calculator", description: "evaluate math.",
-            parametersJSON: "{\"type\":\"object\",\"properties\":"
-                + "{\"expression\":{\"type\":\"string\","
-                + "\"description\":\"the expression\"}},"
-                + "\"required\":[\"expression\"]}")]
         self.reply = reply
     }
-    func execute(_ name: String, _ args: [ToolArg]) async -> String {
-        calls.append(name)
-        return reply
+
+    var tools: [Tool] {
+        [Tool(GemmaRunner.spec) { _, _ in
+            self.calls.append(GemmaRunner.spec.name)
+            return ToolResult(self.reply)
+        }]
     }
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-public final class InklingEngine {
+package final class InklingEngine {
 
     struct Slot: Sendable {
         var k: [[Float]] = []
@@ -8,16 +8,16 @@ public final class InklingEngine {
         var past: [[Float]]
     }
 
-    public struct Bookmark: @unchecked Sendable {
+    package struct Bookmark: @unchecked Sendable {
         let pos: Int
         let slots: [Slot]
     }
 
     let model: InklingModel
-    public let cfg: InklingConfig
+    package let cfg: InklingConfig
     var slots: [Slot]
-    public private(set) var pos = 0
-    public var sampler: Sampler?
+    package private(set) var pos = 0
+    package var sampler: Sampler?
     var tap: ((String, Int, [Float]) -> Void)?
     private let stopSignal = MetalStopSignal()
 
@@ -31,7 +31,7 @@ public final class InklingEngine {
         slots = InklingEngine.fresh(model.cfg)
     }
 
-    public convenience init(path: String) throws {
+    package convenience init(path: String) throws {
         self.init(try InklingModel(path: path))
     }
 
@@ -52,37 +52,37 @@ public final class InklingEngine {
         return [Slot](repeating: Slot(past: past), count: c.slots)
     }
 
-    public func requestStop() { stopSignal.raise() }
-    public func shouldStop() -> Bool { stopSignal.raisedNow }
+    package func requestStop() { stopSignal.raise() }
+    package func shouldStop() -> Bool { stopSignal.raisedNow }
 
-    public func reset() {
+    package func reset() {
         pos = 0
         stopSignal.clear()
         slots = InklingEngine.fresh(cfg)
     }
 
-    public func bookmark() -> Bookmark { Bookmark(pos: pos, slots: slots) }
+    package func bookmark() -> Bookmark { Bookmark(pos: pos, slots: slots) }
 
-    public func restore(_ b: Bookmark) {
+    package func restore(_ b: Bookmark) {
         pos = b.pos
         slots = b.slots
     }
 
     private var marks = Slots<Bookmark>()
 
-    public func mark() -> Int { marks.put(bookmark()) }
+    package func mark() -> Int { marks.put(bookmark()) }
 
-    public func back(_ slot: Int) {
+    package func back(_ slot: Int) {
         if let b = marks.get(slot) { restore(b) }
     }
 
-    public func hold(_ kept: [Int]) { marks.keep(kept) }
+    package func hold(_ kept: [Int]) { marks.keep(kept) }
 
-    public func restorable(_ slot: Int) -> Bool { marks.get(slot) != nil }
+    package func restorable(_ slot: Int) -> Bool { marks.get(slot) != nil }
 
-    public func drop(_ slot: Int) { marks.drop(slot) }
+    package func drop(_ slot: Int) { marks.drop(slot) }
 
-    public func extend(_ ids: [Int32]) -> Int32 {
+    package func extend(_ ids: [Int32]) -> Int32 {
         stopSignal.clear()
         var hidden = [Float]()
         var i = 0
@@ -93,7 +93,7 @@ public final class InklingEngine {
         return hidden.isEmpty ? 0 : sampled(logits(hidden))
     }
 
-    public func decode(_ token: Int32) -> Int32 {
+    package func decode(_ token: Int32) -> Int32 {
         sampled(logits(forward(token: Int(token))))
     }
 
@@ -299,8 +299,8 @@ public final class InklingEngine {
         let lb = cfg.situLinear
         let n = cfg.nFFExp
         var out = [Float](repeating: 0, count: cfg.nEmbd)
-        let gateUp = chosen.map { e in InklingModel.expert(L.gateUp, e) }
-        let down = chosen.map { e in InklingModel.expert(L.down, e) }
+        let gateUp = chosen.map { e in Moe.slice(L.gateUp, e) }
+        let down = chosen.map { e in Moe.slice(L.down, e) }
         let scales = chosen.map { e in L.gateUpScale?[e] ?? 1 }
         let outs: [[Float]] = (0..<chosen.count).map { i in
             let both = InklingEngine.linear(gateUp[i], x)
@@ -406,7 +406,7 @@ public final class InklingEngine {
         return x
     }
 
-    public func logits(_ hidden: [Float]) -> [Float] {
+    package func logits(_ hidden: [Float]) -> [Float] {
         var out = InklingEngine.linear(model.output, hidden)
         let cap = cfg.softcap
         if cap > 0 {

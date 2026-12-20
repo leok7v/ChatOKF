@@ -108,6 +108,7 @@ final class PDFTable {
             fs, CFRange(location: 0, length: 0), path, nil)
         let used = r.lineHeightUsed(frame: frame, in: rect)
         CTFrameDraw(frame, r.ctx)
+        r.annotateLinks(frame, in: rect)
         return used
     }
 
@@ -126,7 +127,7 @@ final class PDFTable {
         return r.lineHeightUsed(frame: frame, in: rect)
     }
 
-    private func cellAttributed(_ text: String, bold: Bool,
+    func cellAttributed(_ text: String, bold: Bool,
                                 col: Int) -> NSAttributedString {
         let parsed = Markdown.parseCell(text)
         var attr = AttributedString(text)
@@ -134,54 +135,19 @@ final class PDFTable {
            case .paragraph(let a) = first.block {
             attr = a
         }
-        let base = bold ? r.bodyFontBold() : r.bodyFont()
-        let baseSize = CTFontGetSize(base)
+        let m = r.styled(attr, base: bold ? r.bodyFontBold() : r.bodyFont(),
+                         color: r.textColor)
+        for run in attr.runs
+            where run.inlinePresentationIntent?.contains(.code) == true {
+            m.addAttribute(.backgroundColor, value: r.codeBgColor,
+                           range: NSRange(run.range, in: attr))
+        }
         let para = NSMutableParagraphStyle()
         para.alignment = alignment(col)
-        let m = NSMutableAttributedString()
-        for run in attr.runs {
-            let intent = run.inlinePresentationIntent ?? []
-            let small = run[SmallAttribute.self] == true
-            let font = runFont(intent: intent,
-                               size: small ? (baseSize * 0.85).rounded()
-                                           : baseSize,
-                               bold: bold)
-            var attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: r.textColor,
-                .paragraphStyle: para,
-            ]
-            if intent.contains(.code) {
-                attrs[.backgroundColor] = r.codeBgColor
-            }
-            if intent.contains(.strikethrough) {
-                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                attrs[.strikethroughColor] = r.textColor
-            }
-            let segment = protectNumerics(String(attr[run.range].characters))
-            m.append(NSAttributedString(string: segment, attributes: attrs))
-        }
+        m.addAttribute(.paragraphStyle, value: para,
+                       range: NSRange(location: 0, length: m.length))
+        protectNumerics(m)
         return m
-    }
-
-    private func runFont(intent: InlinePresentationIntent, size: CGFloat,
-                         bold: Bool) -> CTFont {
-        let result: CTFont
-        if intent.contains(.code) {
-            result = CTFontCreateWithName("Menlo" as CFString, size, nil)
-        } else {
-            let wantBold = bold || intent.contains(.stronglyEmphasized)
-            let wantItalic = intent.contains(.emphasized)
-            var traits: CTFontSymbolicTraits = []
-            if wantBold { traits.insert(.traitBold) }
-            if wantItalic { traits.insert(.traitItalic) }
-            let plain = CTFontCreateUIFontForLanguage(.system, size, nil)
-                ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
-            result = traits.isEmpty ? plain
-                : (CTFontCreateCopyWithSymbolicTraits(plain, size, nil,
-                    traits, traits) ?? plain)
-        }
-        return result
     }
 
     private func alignment(_ col: Int) -> NSTextAlignment {
@@ -197,26 +163,22 @@ final class PDFTable {
 
     // Word-join '.' and ',' between digits (U+2060) so CoreText cannot split
     // a number like "70.1" or "1,234.56" across lines in a narrow cell.
-    private func protectNumerics(_ s: String) -> String {
-        var result = s
+    private func protectNumerics(_ m: NSMutableAttributedString) {
         if let re = PDFTable.numeric {
-            let ns = s as NSString
+            let ns = NSString(string: m.string)
             let full = NSRange(location: 0, length: ns.length)
-            let matches = re.matches(in: s, range: full)
-            if !matches.isEmpty {
-                let m = NSMutableString(string: s)
-                for match in matches.reversed() {
-                    let token = ns.substring(with: match.range)
-                    let joined = token
-                        .replacingOccurrences(of: ".",
-                            with: "\u{2060}.\u{2060}")
-                        .replacingOccurrences(of: ",",
-                            with: "\u{2060},\u{2060}")
-                    m.replaceCharacters(in: match.range, with: joined)
+            for match in re.matches(in: ns as String, range: full).reversed() {
+                let token = match.range
+                for at in (token.location..<NSMaxRange(token)).reversed() {
+                    let mark = ns.substring(
+                        with: NSRange(location: at, length: 1))
+                    if mark == "." || mark == "," {
+                        m.replaceCharacters(
+                            in: NSRange(location: at, length: 1),
+                            with: "\u{2060}" + mark + "\u{2060}")
+                    }
                 }
-                result = m as String
             }
         }
-        return result
     }
 }

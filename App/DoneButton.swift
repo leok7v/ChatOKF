@@ -27,6 +27,7 @@ struct DoneButton: View {
         .keyboardShortcut(.defaultAction)
         .help("Done")
         .accessibilityLabel("Done")
+        .modifier(Tappable(name: "Done", act: action))
     }
 
 }
@@ -43,6 +44,7 @@ struct CloseButton: View {
         .keyboardShortcut(.defaultAction)
         .help("Close")
         .accessibilityLabel("Close")
+        .modifier(Tappable(name: "Close", act: action))
     }
 
 }

@@ -91,15 +91,17 @@ tokens (`tg128`), in tokens per second. These are the models the app offers,
 measured on 2026-12-03: the median of three rounds, the machine idle for two
 minutes before every run.
 
-| Model | Download GB | Prefill pp512 | Decode tg128 | Decode, drafting |
+| Model | GB | Prefill pp512 | Decode tg128 | Drafting |
 |---|--:|--:|--:|--:|
-| Bonsai 2 2B | 0.80 | 832 tok/s | 103.5 tok/s |  |
-| Bonsai 2 4B | 1.45 | 326 tok/s | 51.1 tok/s | 53.9 tok/s |
-| Gemma 4 E2B | 2.67 | 626 tok/s | 57.1 tok/s |  |
-| Bonsai 2 9B | 2.89 | 178 tok/s | 29.7 tok/s | 33.1 tok/s |
-| Gemma 4 E4B | 3.79 | 313 tok/s | 27.7 tok/s |  |
-| Gemma 4 12B | 6.82 | 125 tok/s | 11.8 tok/s |  |
-| Bonsai 2.5 27B | 6.87 | 51 tok/s | 9.8 tok/s | 13.0 tok/s |
+| Bonsai 2 2B | 0.80 | 832 | 103.5 |  |
+| Bonsai 2 4B | 1.45 | 326 | 51.1 | 53.9 |
+| Gemma 4 E2B | 2.67 | 626 | 57.1 |  |
+| Bonsai 2 9B | 2.89 | 178 | 29.7 | 33.1 |
+| Gemma 4 E4B | 3.79 | 313 | 27.7 |  |
+| Gemma 4 12B | 6.82 | 125 | 11.8 |  |
+| Bonsai 2.5 27B | 6.87 | 51 | 9.8 | 13.0 |
+
+<sub>Prefill, decode and drafting speeds are in tokens per second.</sub>
 
 The last column is decoding with one token drafted ahead, which the app does
 on an M3 or M4, an A17 Pro and an A18, for the Bonsai models that carry a
@@ -110,19 +112,35 @@ On a MacBook Pro (M5 Max, 48 GB), measured on 2026-12-04. On an M5 the
 prefill runs through the Metal 4 tensor API, which reaches the neural
 accelerators in its GPU cores:
 
-| Model | Download GB | Prefill pp512 | Decode tg128 | Decode, drafting |
+| Model | GB | Prefill pp512 | Decode tg128 | Drafting |
 |---|--:|--:|--:|--:|
-| Bonsai 2 2B | 0.80 | 9323 tok/s | 300 tok/s |  |
-| Bonsai 2 4B | 1.45 | 4164 tok/s | 183 tok/s |  |
-| Gemma 4 E2B | 2.67 | 3269 tok/s | 123 tok/s |  |
-| Bonsai 2 9B | 2.89 | 2481 tok/s | 124 tok/s |  |
-| Gemma 4 E4B | 3.79 | 2073 tok/s | 81.5 tok/s |  |
-| Gemma 4 12B | 6.82 | 1688 tok/s | 49.6 tok/s |  |
-| Bonsai 2.5 27B | 6.87 | 766 tok/s | 48.9 tok/s | 52.4 tok/s |
+| Bonsai 2 2B | 0.80 | 9323 | 300 |  |
+| Bonsai 2 4B | 1.45 | 4164 | 183 |  |
+| Gemma 4 E2B | 2.67 | 3269 | 123 |  |
+| Bonsai 2 9B | 2.89 | 2481 | 124 |  |
+| Gemma 4 E4B | 3.79 | 2073 | 81.5 |  |
+| Bonsai 2.5 27B | 6.87 | 766 | 48.9 | 52.4 |
+| Gemma 4 12B | 7.06 | 1690 | 50.7 | 64.7 |
+| Gemma 4 26B-A4B | 15.83 | 3497 | 101 | 110 |
+| Inkling 2 Mini | 16.6 | 1511 | 46.9 |  |
+| Gemma 4 31B | 19.07 | 653 | 23.6 | 34.2 |
+| Qwen4 35B-A3B | 36.5 | 2065 | 84.0 | 87.9 |
 
-On an M5 drafting helps the 27B only, so the app drafts for the 27B alone
-there. With one token drafted ahead the 4B decoded at 158 tok/s and the 9B at
-116 tok/s, slower than without.
+<sub>Prefill, decode and drafting speeds are in tokens per second.</sub>
+
+The rows of the Gemma 4 12B, 26B-A4B and 31B, of Inkling and of Qwen4 are from
+2026-12-19. Their last column is the median over five chat prompts, two rounds
+each, with the sampler and the draft width of the app. The gain depends on the
+text: on a math question Qwen4 goes from 80 to 121 tok/s, and on a short story
+it drops from 77 to 68. The 26B-A4B is a mixture of experts: a token reads 8 of its 128
+experts, so the larger model is the faster one. The Mac app offers the 26B-A4B
+from 24 GB of memory and the 31B from 32 GB.
+
+On an M5 the app drafts for these three Gemma models, for Qwen4 and for the
+Bonsai 27B.
+For the smaller Bonsai models drafting does not pay there: with one token
+drafted ahead the 4B decoded at 158 tok/s and the 9B at 116 tok/s, slower than
+without.
 
 Inkling 2 Mini is a 16.6 GB download that the Mac app offers from 24 GB of
 memory. On the M5 Max on 2026-12-06, with the context already filled to a
@@ -130,11 +148,13 @@ depth, three runs each:
 
 | Context depth | Prefill pp512 | Decode tg128 |
 |--:|--:|--:|
-| 0 | 1561 tok/s | 47.2 tok/s |
-| 8192 | 1266 tok/s | 44.1 tok/s |
-| 32768 | 875 tok/s | 37.7 tok/s |
+| 0 | 1561 | 47.2 |
+| 8192 | 1266 | 44.1 |
+| 32768 | 875 | 37.7 |
 
-With the draft head of the model, which the app does not use yet, greedy
+<sub>Prefill, decode and drafting speeds are in tokens per second.</sub>
+
+With the draft head of the model, which the app uses, greedy
 decoding of three chat prompts read 58.0 tok/s against 47.6 without, on
 2026-12-07. At the model's own sampling temperature of 1 the same runs read
 49.0 against 45.8.
@@ -146,12 +166,11 @@ already filled to a depth, three rounds each:
 
 | Context depth | Prefill pp512 | Decode tg128 |
 |--:|--:|--:|
-| 512 | 2900 tok/s | 85 tok/s |
-| 2048 | 2510 tok/s | 76 tok/s |
-| 8192 | 1650 tok/s | 75.5 tok/s |
+| 512 | 2900 | 85 |
+| 2048 | 2510 | 76 |
+| 8192 | 1650 | 75.5 |
 
-With its draft head, which the app uses, real text decodes at about 100
-tok/s after a short prompt.
+<sub>Prefill, decode and drafting speeds are in tokens per second.</sub>
 
 <sub>MacBook Air (M3): 10-core GPU; 8-core CPU (4 performance + 4
 efficiency); 100 GB/s unified-memory bandwidth; 24 GB RAM. MacBook Pro (M5
@@ -164,12 +183,14 @@ run each on 2026-12-02:
 
 | iPhone | Model | Prefill pp512 | Decode |
 |---|---|--:|--:|
-| 16e (A18, 8 GB) | Bonsai 2 2B | 347 tok/s | 42.9 tok/s |
-| 16e (A18, 8 GB) | Bonsai 2 4B | 104 to 120 tok/s | 21.3 tok/s |
-| 16e (A18, 8 GB) | Bonsai 2 9B | 53 to 59 tok/s | 12.4 tok/s |
-| 16e (A18, 8 GB) | Gemma 4 E4B | 120 tok/s | 14.7 tok/s |
-| 12 mini (A14, 4 GB) | Bonsai 2 2B | 146 tok/s | 27.7 tok/s |
-| SE 2nd generation (A13, 3 GB) | Bonsai 2 2B | 20 tok/s | 6.1 tok/s |
+| 16e (A18, 8 GB) | Bonsai 2 2B | 347 | 42.9 |
+| 16e (A18, 8 GB) | Bonsai 2 4B | 104 to 120 | 21.3 |
+| 16e (A18, 8 GB) | Bonsai 2 9B | 53 to 59 | 12.4 |
+| 16e (A18, 8 GB) | Gemma 4 E4B | 120 | 14.7 |
+| 12 mini (A14, 4 GB) | Bonsai 2 2B | 146 | 27.7 |
+| SE 2nd generation (A13, 3 GB) | Bonsai 2 2B | 20 | 6.1 |
+
+<sub>Prefill, decode and drafting speeds are in tokens per second.</sub>
 
 To measure your own Mac, download the models in the app, build the tool as
 above, and paste this into Terminal. It takes about 8 minutes a model, and
@@ -181,12 +202,14 @@ M=~/Library/Containers/io.github.leok7v.ChatOKF/Data/Library/Application\ Suppor
 for rep in 1 2 3; do for f in $M/*/*/*.ggxf; do
   sleep 120; echo "${f:t} $($T $f --bench --ctx 512 2>/dev/null | grep t/s)"
   [[ $f == *MTP* ]] && { sleep 120; echo "${f:t} $($T $f --mtp-bench --spec-n 1 2>/dev/null | grep t/s) " }
-  [[ $f == *12b*mtp* ]] && { sleep 120; echo "${f:t} drafted $($T $f --bench --ctx 512 --drafted 2>/dev/null | grep t/s)" }
+  [[ $f == *gemma*mtp* ]] && { sleep 120; echo "${f:t} drafted $($T $f --bench --ctx 512 --drafted 2>/dev/null | grep t/s)" }
 done; done
 ```
 
 `--bench` is plain decoding for every model. The second line times a
-Bonsai model with its draft head, and the third the gemma 12B with its.
+Bonsai model with its draft head, and the third a Gemma model with its. The
+bench repeats a short prompt, which is easy to draft, so a drafted number of
+the bench can be above that of a chat.
 
 Prefill speed is the number that matters most in agentic use: when the model
 searches the web, reads a Wikipedia article, or pulls in a news story, every

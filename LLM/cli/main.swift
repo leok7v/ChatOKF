@@ -9,9 +9,6 @@ if !refused.isEmpty {
     exit(2)
 }
 keepScratchClean()
-let longDoc = args.flag("--longdoc")
-let forceIngest = args.flag("--ingest")
-let noCarry = args.flag("--no-carry")
 let useGPU = !args.flag("--cpu") || args.flag("--metal")
 // No memory reason to cap: the paged KV grows lazily.
 let capVal = args.int("-n")
@@ -38,6 +35,7 @@ args.consume("--encoder-folder", hasValue: true)
 args.consume("--read-budget", hasValue: true)
 args.consume("--context", hasValue: true)
 args.consume("--shift", hasValue: true)
+args.consume("--site-answer", hasValue: true)
 let seedVal = Flags.uint64("seed") ?? 0
 let contextVal = Flags.int("context") ?? 0
 // Biases the curated branch-opening tokens down while thinking (arxiv
@@ -50,14 +48,14 @@ let softReasoning = args.int("--soft-reasoning") ?? 0
 // Leave the reasoning block open but spend none of it, which is what a
 // system-block template (gemma-4) takes mid-conversation.
 let suppressReasoning = args.flag("--no-reason")
-let systemPrompt = args.text("--system") ?? "You are a helpful assistant."
+let systemPrompt = args.text("--system") ?? ChatSetup().system
 let memoryDrill: MemoryDrill? = args.value("--memories").map { root in
     MemoryDrill(root: root, network: args.flag("--tools"),
                 brief: args.flag("--brief-notes"))
 }
 args.consume("--import", hasValue: true)
 let toolRunner: (any ToolRunner)? = args.flag("--no-tools") ? nil
-    : memoryDrill?.runner ?? SafeToolRunner(network: args.flag("--tools"))
+    : memoryDrill?.runner ?? ToolSet.standard(network: args.flag("--tools"))
 // One JSON line per turn; the captured stderr is the full log, this the
 // companion.
 let trVal = args.value("--trace")
