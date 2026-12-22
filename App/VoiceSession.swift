@@ -52,7 +52,7 @@ import TTS
         return speaks ? result! : .off
     }
 
-    private static let testHost = ProcessInfo.processInfo
+    static let testHost = ProcessInfo.processInfo
         .environment["XCTestConfigurationFilePath"] != nil
 
     var enabled: Bool { mode != .off || demoVoice != nil }

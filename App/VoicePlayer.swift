@@ -395,9 +395,10 @@ final class VoicePlayer: @unchecked Sendable {
     func endDuplex() {
         stop()
         lock.lock()
+        let opened = duplexOn
         duplexOn = false
         lock.unlock()
-        nodeQueue.async { [self] in closeDuplex() }
+        if opened { nodeQueue.async { [self] in closeDuplex() } }
     }
 
     private func closeDuplex() {

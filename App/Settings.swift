@@ -1018,7 +1018,7 @@ struct SettingsView: View {
                               "Offers models that are still on trial.",
                               $model.experimental)
                 }
-                if unlocked || model.resumable {
+                if unlocked || model.experimental || model.resumable {
                     hairline
                     resumableRow
                 }
@@ -1269,10 +1269,10 @@ struct SettingsView: View {
                 "High thinks longer, Low answers sooner. From the next "
                 + "chat.") {
             Picker("Reasoning effort", selection: Binding(
-                get: { model.reasoningEffort },
+                get: { model.shownEffort },
                 set: { level in model.setReasoningEffort(level) }
             )) {
-                ForEach(ChatModel.ReasoningEffort.allCases) { level in
+                ForEach(model.effortChoices) { level in
                     Text(level.label).tag(level)
                 }
             }

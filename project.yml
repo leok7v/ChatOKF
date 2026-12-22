@@ -2,8 +2,8 @@ name: ChatOKF
 options:
   bundleIdPrefix: io.github.leok7v
   # Pin LastUpgradeCheck to the running Xcode (encoded major/minor/patch, e.g.
-  # 27.0.0 -> "2700").
-  xcodeVersion: "2700"
+  # 27.3.0 -> "2730").
+  xcodeVersion: "2730"
   deploymentTarget:
     macOS: "15.0"
     iOS: "18.0"
@@ -14,6 +14,14 @@ settings:
   base:
     DEVELOPMENT_TEAM: 692R843P25
     DEAD_CODE_STRIPPING: YES
+    # Xcode 27.3 recommends both for a localized project. The symbols stay
+    # off: the English text is the key, and keys that differ by a case or
+    # a mark give the same symbol, which is a build error.
+    CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED: YES
+    STRING_CATALOG_GENERATE_SYMBOLS: NO
+    # A build in Xcode 27.3 adds each text of the sources to the catalog,
+    # with no translation. The catalog comes from the tables alone.
+    SWIFT_EMIT_LOC_STRINGS: NO
     # Apple Silicon only: Float16 (used throughout the engine) does not exist
     # on Intel, so any x86_64 compile fails.
     EXCLUDED_ARCHS[sdk=macosx*]: x86_64

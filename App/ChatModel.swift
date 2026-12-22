@@ -708,7 +708,7 @@ import UniformTypeIdentifiers
     }
 
     enum ReasoningEffort: String, CaseIterable, Identifiable {
-        case low = "Low", medium = "Medium", high = "High"
+        case low = "Low", medium = "Medium", high = "High", max = "Max"
         var id: String { rawValue }
         var label: String { Words.say(rawValue) }
         func wire(_ levels: [String]) -> String {
@@ -729,6 +729,15 @@ import UniformTypeIdentifiers
 
     var modelSupportsReasoningEffort: Bool {
         session.modelSupportsReasoningEffort
+    }
+
+    var effortChoices: [ReasoningEffort] {
+        let all = ReasoningEffort.allCases
+        return session.effortLevels.count > 3 ? all : Array(all.prefix(3))
+    }
+
+    var shownEffort: ReasoningEffort {
+        effortChoices.contains(reasoningEffort) ? reasoningEffort : .high
     }
 
     var thoughtsKeptByDefault: Bool? { session.thoughtsKeptByDefault }
@@ -2264,7 +2273,9 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var micPhrases: Task<Void, Never>?
     @ObservationIgnored private let micOpening = MicOpening()
     @ObservationIgnored var micAllowed: @MainActor () async -> Bool = {
-        await Microphone.permission()
+        var allowed = false
+        if !VoiceSession.testHost { allowed = await Microphone.permission() }
+        return allowed
     }
 
     var microphoneOpen: Bool { mic != nil }

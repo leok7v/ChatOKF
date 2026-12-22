@@ -313,6 +313,10 @@ private struct Listener: ToolRunner {
     }
 
     func testARunnerHearsTheLifeOfEachChat() async throws {
+        let defaults = UserDefaults.standard
+        let resumable = defaults.object(forKey: "flag.resumable")
+        defer { defaults.set(resumable, forKey: "flag.resumable") }
+        Flags.store("resumable", false)
         let diary = Diary()
         let tape = Tape(scripts: [], vocab: [:], markers: [])
         tape.reply = { _ in "Hi.".utf8.map { byte in Int32(byte) } }
