@@ -16,7 +16,6 @@ import Observation
         ?? "memories.noindex"
     static let enabledKey = "totalRecall"
     static let backupKey = "backupMemories"
-    static let bytesPerToken = 3.5
     static let recallLimit = Flags.int("recall-notes") ?? 3
     static let bodyCap = 600
     public static var supported: Bool { true }
@@ -255,6 +254,165 @@ import Observation
         return out
     }
 
+    static let toldHeading = "Earlier in this chat I told you, in my own "
+        + "words, oldest first. A later line corrects an earlier one:\n"
+    static let ownFrame = "Does this message speak of its writer, or of the "
+        + "family, pets, home, work or things of its writer? Answer with "
+        + "one word, yes or no.\n\nMessage: {item}"
+    static let ownCut = Flags.double("own-cut") ?? 0.025
+    static let matterFrame = "Fact about a person: {item}\nDoes the fact "
+        + "matter for the answer? Answer with one word, yes or no."
+    static let matterJoin = "\nQuestion of that person: "
+    static let plainAsks = [
+        "What should I eat tonight?", "What should I buy?",
+        "How do I get there?", "What is the capital of France?",
+        "Can you help me with my work?", "What should I do this weekend?"]
+    static let helpLimit = Flags.int("help-lines") ?? 4
+    static let mattersCut = Flags.double("matters-cut") ?? 1
+    static let oneHeading = "Earlier in this chat I told you, in my own "
+        + "words:\n"
+    static let nearLimit = 4
+    static let toldShare: Float = 0.6
+    static let kinFloor = Float(Flags.double("kin-floor") ?? 0.42)
+    static let kinLimit = 2
+    static let toldFloor = Float(Flags.double("told-floor") ?? 0.42)
+
+    package func told(in lines: [String], about question: String,
+                      limit: Int) async -> [ToldLine] {
+        let all = isOpen && !lines.isEmpty
+            ? await owner.liken(lines, to: question) : []
+        let top = all.max { a, b in a.score < b.score }
+        var near = Memories.near(all, top, floor: Memories.toldFloor,
+                                 limit: limit)
+        if let top, !near.isEmpty {
+            let next = await owner.liken(lines, to: top.text)
+            near.formUnion(next.indices.filter { at in
+                next[at].score >= Memories.kinFloor
+            }.sorted { a, b in next[a].score > next[b].score }
+                .prefix(Memories.kinLimit + 1))
+        }
+        let best = Memories.capped(near.map { at in (at, all[at].score) },
+                                   limit: limit).map { at in all[at] }
+        Diag.shared.report(.turn, "[told] \(all.count) line(s): "
+            + best.map { line in
+                String(format: "%.3f ", line.score) + line.text.prefix(40)
+            }.joined(separator: " | "))
+        return best
+    }
+
+    static func capped(_ scored: [(at: Int, score: Float)],
+                       limit: Int) -> [Int] {
+        scored.sorted { a, b in
+            a.score != b.score ? a.score > b.score : a.at < b.at
+        }.prefix(max(limit, 0)).map { one in one.at }.sorted()
+    }
+
+    private static func odds(_ share: [Double]) -> Double {
+        log(((share.first ?? 0) + 1e-6) / ((share.last ?? 0) + 1e-6))
+    }
+
+    package static func weighed(_ lines: [String], by judge: Judge) async
+        -> [(line: String, own: Bool, odds: Double)] {
+        let facts = lines.flatMap { line in
+            plainAsks.map { ask in line + matterJoin + ask }
+        }
+        let own = await shares(judge, JudgeTask(
+            name: "own", frame: ownFrame, options: ["yes", "no"],
+            items: lines))
+        let plain = await shares(judge, JudgeTask(
+            name: "plain", frame: matterFrame, options: ["yes", "no"],
+            items: facts))
+        let whole = own.count == lines.count && plain.count == facts.count
+        return !whole ? [] : lines.enumerated().map { at, line in
+            let yes = own[at].first ?? 0
+            Diag.shared.report(.turn, String(format: "[own] %.3f ", yes)
+                               + line.prefix(80))
+            let asks = plainAsks.count
+            return (line: line, own: yes >= ownCut,
+                    odds: plain[at * asks ..< (at + 1) * asks]
+                        .map { share in odds(share) }
+                        .reduce(0, +) / Double(asks))
+        }
+    }
+
+    private static func shares(_ judge: Judge, _ task: JudgeTask) async
+        -> [[Double]] {
+        var out: [[Double]] = []
+        if !task.items.isEmpty {
+            do {
+                out = try await judge.shares(of: task)
+            } catch {
+                Diag.shared.report("[judge] \(task.name) failed: \(error)")
+            }
+        }
+        return out
+    }
+
+    package static func rises(_ order: [String], about question: String,
+                              by judge: Judge) async -> [Double] {
+        await shares(judge, JudgeTask(
+            name: "matter", frame: matterFrame, options: ["yes", "no"],
+            items: order.map { line in line + matterJoin + question }))
+            .map { share in odds(share) }
+    }
+
+    package func matters(_ lines: [String: Double], order: [String],
+                         about question: String,
+                         by judge: Judge) async -> [ToldLine] {
+        let odds = await Memories.rises(order, about: question, by: judge)
+        let rise = zip(order, odds).map { line, odd in
+            odd - (lines[line] ?? 0)
+        }
+        let best = rise.indices.filter { at in
+            rise[at] >= Memories.mattersCut
+        }.sorted { a, b in rise[a] > rise[b] }.prefix(Memories.helpLimit)
+        Diag.shared.report(.turn, "[told] \(order.count) line(s): "
+            + best.map { at in
+                String(format: "%.2f ", rise[at]) + order[at].prefix(40)
+            }.joined(separator: " | "))
+        return best.sorted().map { at in
+            ToldLine(text: order[at], score: Float(rise[at]))
+        }
+    }
+
+    static func near(_ all: [ToldLine], _ top: ToldLine?,
+                     floor: Float, limit: Int) -> Set<Int> {
+        let least = max(floor, (top?.score ?? 0) * Memories.toldShare)
+        return Set(all.indices.filter { at in all[at].score >= least }
+            .sorted { a, b in all[a].score > all[b].score }
+            .prefix(max(min(limit, Memories.nearLimit), 0)))
+    }
+
+    package static func block(_ lines: [ToldLine]) -> String {
+        let heading = lines.count == 1 ? oneHeading : toldHeading
+        return lines.isEmpty ? "" : heading + lines.map { line in
+            "- " + line.text + "\n"
+        }.joined() + "\n"
+    }
+
+    static let turnFloor = Float(Flags.double("turn-floor") ?? 0.42)
+
+    package func turns(_ past: [PastTurn], about question: String,
+                       limit: Int, floor: Float) async -> [PastTurn] {
+        let whole = past.map { turn in
+            ChatWindow.flat(turn.said + " " + turn.answer, limit: 400)
+        }
+        let bare = past.map { turn in ChatWindow.flat(turn.said, limit: 400) }
+        let live = isOpen && !past.isEmpty
+        let wide = live ? await owner.liken(whole, to: question) : []
+        let slim = live ? await owner.liken(bare, to: question) : []
+        let scores = zip(wide, slim).map { a, b in a.score > b.score ? a : b }
+        let best = zip(past, scores).filter { _, line in
+            line.score >= floor
+        }.sorted { a, b in a.1.score > b.1.score }.prefix(limit)
+        Diag.shared.report(.turn, "[turns] \(past.count): "
+            + zip(past, scores).sorted { a, b in a.1.score > b.1.score }
+                .prefix(3).map { turn, line in
+                    String(format: "%.3f ", line.score) + turn.said.prefix(40)
+                }.joined(separator: " | "))
+        return best.map { turn, _ in turn }
+    }
+
     private func recalled(_ result: SearchResult, about question: String,
                           pp: Double,
                           excluding read: Set<String>) async -> Recall? {
@@ -376,7 +534,7 @@ import Observation
             }
             block += "\n"
         }
-        let tokens = Int(Double(block.utf8.count) / Memories.bytesPerToken)
+        let tokens = Int(Double(block.utf8.count) / TextTokens.bytesPerToken)
         return Recall(
             ids: notes.map { note in note.id }, block: block,
             standout: standout, tokens: tokens,
@@ -490,6 +648,8 @@ import Observation
         noted = []
     }
 
+    package func keepSeen(_ ids: Set<String>) { seenIds = ids }
+
     private func saw(_ id: String) {
         let source = concepts[id].flatMap { page in
             MemoryStore.resource(page)
@@ -506,21 +666,55 @@ import Observation
         return out
     }
 
+    private var refused: (chat: String, lines: Set<String>) = ("", [])
+
+    public var noteJudge: Judge?
+
+    private func judged(_ texts: [String], _ session: ChatSession) async
+        -> (shares: [[Double]], floor: Double) {
+        var out: (shares: [[Double]], floor: Double) = ([], BriefNote.floor)
+        if let aside = noteJudge, !texts.isEmpty {
+            let began = Date()
+            out = (await Memories.shares(aside, JudgeTask(
+                name: "episode", frame: BriefNote.frame,
+                options: BriefNote.options, items: texts)),
+                   BriefNote.asideFloor)
+            Diag.shared.report(.turn, String(
+                format: "[judge] episode %d item(s) aside, %.2fs",
+                texts.count, Date().timeIntervalSince(began)))
+        } else if !texts.isEmpty {
+            out.shares = await session.judge(
+                frame: BriefNote.frame, items: texts,
+                options: BriefNote.options, label: "episode")
+        }
+        return out
+    }
+
+    private func noted(_ chat: String) -> [ConversationNote.Line] {
+        concepts.values.filter { note in
+            ConversationNote.head(note.id) == chat
+        }.flatMap { note in ConversationNote.stored(note.body) }
+    }
+
     public func lines(of note: ConversationNote, from session: ChatSession,
                       brief: Bool) async -> [ConversationNote.Line] {
         var out: [ConversationNote.Line] = []
-        let id = ConversationNote.id(note.conversation)
-        if forgotten.contains(id) {
+        let id = note.id
+        if ConversationNote.barred(id, forgotten) {
             Diag.shared.report(.turn, "[episode] " + id + " was forgotten, "
                                + "no note turn runs")
         } else if brief {
             let body = concepts[id]?.body
             let old = ConversationNote.stored(body ?? "")
-            let fresh = BriefNote.fresh(note.asked, beside: old)
-            let shares = fresh.isEmpty ? [] : await session.judge(
-                frame: BriefNote.frame, items: fresh.map { l in l.text },
-                options: BriefNote.options, label: "episode")
-            out = old + BriefNote.told(fresh, shares)
+            let chat = ConversationNote.head(id)
+            if refused.chat != chat { refused = (chat, []) }
+            let fresh = BriefNote.fresh(note.asked, beside: noted(chat),
+                                        refused: refused.lines)
+            let (shares, floor) = await judged(
+                fresh.map { l in l.text }, session)
+            refused.lines.formUnion(
+                BriefNote.refused(fresh, shares, floor: floor))
+            out = old + BriefNote.told(fresh, shares, floor: floor)
         } else {
             out = ConversationNote.parsed(
                 await session.ask(.notes(ConversationNote.instruction)))

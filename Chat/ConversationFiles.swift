@@ -389,9 +389,7 @@ actor ConversationFiles {
     }
 
     static func status(_ round: ConversationStore.Round) -> ToolStatus? {
-        round.status ?? round.result.map { text in
-            text.hasPrefix("error") ? .failed : .done
-        }
+        round.status ?? round.result.map { text in ToolStatus(ofText: text) }
     }
 
     private func restored(_ s: ConversationStore.Msg) -> Message {

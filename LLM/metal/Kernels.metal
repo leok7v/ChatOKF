@@ -4282,6 +4282,21 @@ kernel void rope_gemma_batch(
     }
 }
 
+kernel void rope_norm(
+        device float           * x [[buffer(0)]],
+        constant RopeBatchArgs & a [[buffer(1)]],
+        uint gid [[thread_position_in_grid]]) {
+    const uint pairs = a.headDim / 2;
+    const uint row = gid / (a.nHead * pairs);
+    const uint i = gid % pairs;
+    if (row < a.N && 2 * i < a.nRot) {
+        const float angle = (float) (a.basePos + row)
+            * pow(a.base, -2.0f * (float) i / (float) a.nRot);
+        rope_pair(x, 2 * gid, 2 * gid + 1, precise::cos(angle),
+                  precise::sin(angle));
+    }
+}
+
 // Per-token 3D positions (t,h,w); text has t==h==w and degenerates to
 // rope_batch. Frequency i takes component i % 3 (HF apply_interleaved_mrope).
 struct RopeMBatchArgs {
@@ -4973,6 +4988,27 @@ kernel void vit_rope_adjacent_qkv(
         qkv[dst + a.e + 1] = k0 * n + k1 * c;
         qkv[dst + 2 * a.e] = v[src] + vb[i];
         qkv[dst + 2 * a.e + 1] = v[src + 1] + vb[i + 1];
+    }
+}
+
+struct VCellArgs { uint e; uint per; uint side; uint total; };
+
+kernel void vit_cells(
+        device const float * x    [[buffer(0)]],
+        device const uint  * from [[buffer(1)]],
+        device       float * out  [[buffer(2)]],
+        constant VCellArgs & a    [[buffer(3)]],
+        uint gid [[thread_position_in_grid]]) {
+    if (gid < a.total) {
+        const uint wide = a.e * a.side;
+        const uint c = (gid % wide) / a.side;
+        const uint slot = (gid / wide) * a.side + gid % a.side;
+        device const uint * rows = from + (ulong) slot * a.per;
+        float sum = 0.0f;
+        for (uint p = 0; p < a.per; p++) {
+            sum += x[(ulong) rows[p] * a.e + c];
+        }
+        out[gid] = sum / (float) a.per;
     }
 }
 

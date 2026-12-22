@@ -19,6 +19,23 @@ func pinned(_ url: URL, _ got: String) throws -> String? {
     return old
 }
 
+let fixtureDay = Calendar.current.date(from: DateComponents(
+    year: 2026, month: 12, day: 21, hour: 12)) ?? Date()
+
+func firstDifference(_ got: String, _ want: String) -> String {
+    let a = Array(got.utf8)
+    let b = Array(want.utf8)
+    var at = 0
+    while at < a.count && at < b.count && a[at] == b[at] { at += 1 }
+    let from = max(0, at - 40)
+    let near = [a, b].map { bytes in
+        String(decoding: bytes[min(from, bytes.count)
+                               ..< min(bytes.count, at + 40)], as: UTF8.self)
+    }
+    return a == b ? "equal"
+        : "at byte \(at) got [\(near[0])] and not [\(near[1])]"
+}
+
 extension ChatSession {
     init(backend: some Loom & Tokenizing, template: String, system: String,
          systemTail: String = "", vocabSize: Int,
@@ -29,6 +46,7 @@ extension ChatSession {
          runner: (any ToolRunner)? = nil,
          readGuard: (@Sendable () -> String?)? = nil,
          chatGuard: (@Sendable () -> String?)? = nil,
+         shiftGuard: (@Sendable (Int) -> String?)? = nil,
          context: Int = 0, shift: ShiftMode = ChatSession.shiftKnob,
          readRate: Double = ReadBudget.defaultRate,
          conversation: UUID? = nil) {
@@ -42,7 +60,8 @@ extension ChatSession {
                 hardCap: maxReasoning, maxTokens: maxTokens, runner: runner,
                 readRate: readRate),
             overthink: overthink, seed: seed,
-            readGuard: readGuard, chatGuard: chatGuard, context: context,
+            readGuard: readGuard, chatGuard: chatGuard,
+            shiftGuard: shiftGuard, context: context,
             shift: shift, conversation: conversation)
     }
 }
@@ -66,6 +85,7 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
     private var markSerial = -1
     private var last: Bookmark?
     private(set) var rewinds = 0
+    private(set) var resets = 0
     private(set) var longest: [Int32] = []
     private var log: [String] = []
     var marks: Set<Int32> = []
@@ -218,6 +238,7 @@ final class Tape: Loom, Tokenizing, @unchecked Sendable {
         cursor = 1
         decoding = false
         freshTurn = false
+        resets += 1
         log.append("reset")
     }
 

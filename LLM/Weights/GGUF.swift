@@ -377,6 +377,12 @@ enum GGUFErr: Error {
     case absent(tensor: String, file: String)
 }
 
+public enum ModelFile {
+    public static func isModel(_ path: String) -> Bool {
+        path.hasSuffix(".ggxf") || path.hasSuffix(".gguf")
+    }
+}
+
 final class TensorHides: @unchecked Sendable {
     private let lock = NSLock()
     private var hidden: [String: Set<String>] = [:]

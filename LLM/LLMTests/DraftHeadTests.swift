@@ -190,9 +190,9 @@ struct DraftHeadTests {
         let chat = try Qwen4Chat(ggufPath: TensorKernelTests.qwen4!)
         let e = chat.engine
         let s = try #require(try DraftShape(e.model.gguf))
-        let head = try Qwen4MetalDraft(e.model.gguf, s, ctx: e.ctx,
-                                       embed: e.model.tokEmbd,
-                                       head: e.model.output)
+        let head = try DFlashMetal(e.model.gguf, s, ctx: e.ctx,
+                                   embed: e.model.tokEmbd,
+                                   head: e.model.output)
         let span = DraftHeadTests.picture(e.model)
         let plan = SoftPlan(DraftHeadTests.ids, [span],
                             merge: try #require(e.visionMerge), base: 0,

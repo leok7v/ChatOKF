@@ -115,10 +115,12 @@ import XCTest
     }
 
     func testNoDraftingFileIsOfferedAndTheMacStartsPlain() throws {
-        XCTAssertFalse(Models.every.contains { name in name.hasSuffix("-MTP") })
+        XCTAssertFalse(Models.every.contains { name in
+            ModelTraits.of(name).headOf != nil
+        })
         try XCTSkipIf(isOS, "the iOS default is the tier rung")
-        XCTAssertFalse(Models.start.hasSuffix("-MTP"),
-                       "the Mac must never start on a drafting file")
+        XCTAssertNil(ModelTraits.of(Models.start).headOf,
+                     "the Mac must never start on a drafting file")
         let gb = installedGB
         let plain = gb >= 9 ? "Ternary-Bonsai-2.5-27B"
             : (gb >= 8 ? "Ternary-Bonsai-2-9B" : Models.fallback)

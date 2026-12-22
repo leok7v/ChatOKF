@@ -28,15 +28,15 @@ package actor Calculator {
                                   options: .regularExpression)
             .replacingOccurrences(of: "$", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        var result = ToolResult.failed("error: empty expression")
+        var result = ToolResult.failed("empty expression")
         if !text.isEmpty {
             if let eq = text.firstIndex(of: "=") {
                 let name = text[..<eq].trimmingCharacters(in: .whitespaces)
                 let rhs = String(text[text.index(after: eq)...])
                 let tail = rhs.trimmingCharacters(in: .whitespaces)
                 if name == "i" || tail == "i" {
-                    result = .failed("error: 'i' is the imaginary unit and "
-                        + "cannot be assigned")
+                    result = .failed("'i' is the imaginary unit and cannot "
+                        + "be assigned")
                 } else if Calculator.isName(name) {
                     result = assign(name, rhs)
                 } else if Calculator.isName(tail) {
@@ -44,7 +44,7 @@ package actor Calculator {
                     // X1.
                     result = assign(tail, name)
                 } else {
-                    result = .failed("error: this evaluates expressions, it "
+                    result = .failed("this evaluates expressions, it "
                         + "does not solve equations. '\(name)' is not a "
                         + "variable name. Rearrange it yourself and send only "
                         + "the right-hand side, e.g. '(1.10 - 1) / 2'. Write "
@@ -65,13 +65,13 @@ package actor Calculator {
             context[name.lowercased()] = value
             result = Calculator.shown(value)
         } else if value != nil {
-            result = .failed("error: result is not a finite number")
+            result = .failed("result is not a finite number")
         }
         return result
     }
 
     private static let unread =
-        ToolResult.failed("error: cannot evaluate the expression")
+        ToolResult.failed("cannot evaluate the expression")
 
     private func evaluated(_ expr: String) -> ToolResult {
         Calculator.value(of: expr, vars: context)
@@ -161,9 +161,9 @@ package actor Calculator {
         let result: ToolResult
         let z = snapped(v)
         if z.re.isNaN || z.im.isNaN {
-            result = .failed("error: undefined result")
+            result = .failed("undefined result")
         } else if z.re.isInfinite || z.im.isInfinite {
-            result = .failed("error: result is infinite")
+            result = .failed("result is infinite")
         } else if z.im == 0 {
             result = ToolResult(formatReal(z.re))
         } else if z.re == 0 {

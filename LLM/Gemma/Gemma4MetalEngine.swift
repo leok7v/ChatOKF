@@ -65,12 +65,18 @@ package final class Gemma4MetalEngine {
 
     private var scales: [String: SRQ] = [:]
 
+    package func context() throws -> (any Loom)? {
+        try Gemma4MetalEngine(model, pageP: pageP, sharing: ctx)
+    }
+
     package init(_ model: Gemma4Model, pageP: Int = 512,
-                drafts: Int? = nil) throws {
+                 drafts: Int? = nil,
+                 sharing: MetalContext? = nil) throws {
         self.model = model
         cfg = model.cfg
         self.pageP = pageP
-        ctx = try MetalContext(model.gguf)
+        ctx = try sharing.map { held in MetalContext(sharing: held) }
+            ?? MetalContext(model.gguf)
         work = GPUWork(ctx, timing: Gemma4MetalEngine.timing)
         try ctx.prewarm(
             (model.assist == nil ? KernelFamily.common : KernelFamily.assist)
@@ -782,16 +788,7 @@ package final class Gemma4MetalEngine {
 
     func parkHeader() -> Data {
         settle()
-        var out = Data()
-        StateBytes.putHeader(&out)
-        StateBytes.putInt(&out, pos)
-        var lens: [Int: Int] = [:]
-        for (il, pool) in kv { lens[il] = pool.len }
-        StateBytes.putKeyed(&out, lens) { out, il, len in
-            StateBytes.putInt(&out, kv[il]!.firstLive(below: len))
-            StateBytes.putInt(&out, len)
-        }
-        return out
+        return ParkRows.header(pos, kv)
     }
 
     package func flush(_ dir: URL) throws {

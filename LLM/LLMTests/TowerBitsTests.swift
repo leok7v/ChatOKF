@@ -41,6 +41,27 @@ final class TowerBitsTests: XCTestCase {
         }
     }
 
+    func testTheVisionTowerOfMuseGlimmerWritesItsRecordedBytes() throws {
+        if MuseMetalViTTests.files.isEmpty {
+            throw XCTSkip("no vision file of Muse Glimmer under "
+                + "~/huggingface.co/\(MuseViTTests.repo)")
+        }
+        for path in MuseMetalViTTests.files {
+            let eye = try MuseMetalViT(path: path)
+            var out = Bits()
+            for (w, h) in [(4, 4), (2, 2), (34, 4), (8, 12), (4, 4)] {
+                let first = MuseMetalViTTests.noise(w * 14, h * 14, 0)
+                out.fold(try eye.forward(first))
+                out.fold(try eye.state(first, layers: 2))
+                if w % 4 == 0 && h % 4 == 0 {
+                    out.fold(try eye.forward(MusePicture.pair(
+                        first, MuseMetalViTTests.noise(w * 14, h * 14, 9))))
+                }
+            }
+            try BitsGate.settle("muse-vision", file: path, out.hash)
+        }
+    }
+
     func testTheVisionTowerOfGemmaWritesItsRecordedBytes() throws {
         try BitsGate.gate("gemma-vision", "gemma-4-E4B") { path in
             let model = try GemmaChat(ggufPath: path).model

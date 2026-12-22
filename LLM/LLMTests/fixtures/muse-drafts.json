@@ -1,0 +1,93 @@
+{
+"tool": "llama-server of llama.cpp 3432cc9af on Metal with scripts/probes/llama-dflash2-draft-print.patch, temperature 0, the first draft after the prompt",
+"rows": [
+{
+"name": "short raw",
+"drafts": 3,
+"prompt": [
+200000,
+920,
+2729,
+63986,
+323,
+6945,
+341,
+1085,
+2304,
+1509,
+1789,
+26
+],
+"anchor": 330,
+"drafted": [
+29,
+26,
+220
+]
+},
+{
+"name": "short raw",
+"drafts": 7,
+"prompt": [
+200000,
+920,
+2729,
+63986,
+323,
+6945,
+341,
+1085,
+2304,
+1509,
+1789,
+26
+],
+"anchor": 330,
+"drafted": [
+29,
+26,
+220,
+29,
+26,
+220,
+220
+]
+},
+{
+"name": "short raw",
+"drafts": 15,
+"prompt": [
+200000,
+920,
+2729,
+63986,
+323,
+6945,
+341,
+1085,
+2304,
+1509,
+1789,
+26
+],
+"anchor": 330,
+"drafted": [
+29,
+1333,
+200007,
+200022,
+140680,
+328,
+76976,
+200023,
+13585,
+373,
+198,
+53,
+583,
+323,
+262
+]
+}
+]
+}

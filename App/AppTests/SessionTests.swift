@@ -586,9 +586,9 @@ func systemFirstTemplate(gen: String = "") -> String {
     }
 
     func testAProcessWithNoMemoryLimitHasNoHeadroom() {
-        XCTAssertNil(Footprint.headroom(0),
+        XCTAssertNil(MemoryFloor.headroom(0),
                      "0 is no limit, not 0 bytes left")
-        XCTAssertEqual(Footprint.headroom(300 << 20), 300 << 20)
+        XCTAssertEqual(MemoryFloor.headroom(300 << 20), 300 << 20)
     }
 
     func testATypedMessageThatBeginsAsASpokenOneReplays() {

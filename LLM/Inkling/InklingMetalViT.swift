@@ -58,10 +58,7 @@ package final class InklingMetalViT {
                 qB: b("attn_q.bias"), kB: b("attn_k.bias"),
                 vB: b("attn_v.bias"),
                 rest: TowerLayer(
-                    ln1w: b("ln1.weight"), ln1b: b("ln1.bias"),
-                    outB: b("attn_out.bias"),
-                    ln2w: b("ln2.weight"), ln2b: b("ln2.bias"),
-                    upB: b("ffn_up.bias"), downB: b("ffn_down.bias"),
+                    "v.blk.\(il).", f32,
                     out: .file(t("attn_out")), up: .file(t("ffn_up")),
                     down: .file(t("ffn_down")),
                     scale1: b("ls1.weight"), scale2: b("ls2.weight")))
@@ -183,8 +180,8 @@ package final class InklingMetalViT {
 
     private func stage(_ p: InklingPixels, _ t: TowerTables) {
         let c = cfg
-        let rows = InklingViT.patchRows(p.pixels, patch: c.patch,
-                                        gridW: t.w, gridH: t.h)
+        let rows = TowerCPU.patchRows(p.pixels, patch: c.patch,
+                                      gridW: t.w, gridH: t.h)
         let dst = bufs.rows.f32(t.order.count * patchK)
         for (s, src) in t.order.enumerated() {
             for i in 0..<patchK {
@@ -202,7 +199,8 @@ package final class InklingMetalViT {
         embed(&b)
         for l in blocks.prefix(k) {
             b.enter(l.rest)
-            keys(&b, l)
+            b.turned([.file(l.q), .file(l.k), .file(l.v)],
+                     [l.qB, l.kB, l.vB])
             b.leave(l.rest)
         }
         b.close()
@@ -220,20 +218,6 @@ package final class InklingMetalViT {
         b.add(bufs.x, b.t.posBias)
         b.norm(bufs.x, preW, preB, to: bufs.x)
         b.close()
-    }
-
-    private func keys(_ b: inout TowerBuilder, _ l: Layer) {
-        let n = b.s.rows, e = cfg.embd
-        for (weight, to) in zip([l.q, l.k, l.v], bufs.more) {
-            b.product(.file(weight), bufs.norm, to, rows: n)
-        }
-        let apart = bufs.more.map { buf in b.at(buf, n * e) }
-        let fixed = [l.qB, l.kB, l.vB, b.t.ropeCos, b.t.ropeSin]
-            .map { buf in b.w.whole(buf) }
-        b.g.kernel(.vitRopeAdjacent,
-                   apart + fixed + [b.at(bufs.qkv, 3 * n * e)],
-                   [.k(e), .k(cfg.headDim), .k(cfg.heads), .k(n)],
-                   grid: .k(n * cfg.heads * (cfg.headDim / 2)))
     }
 
     private func project(_ b: inout TowerBuilder) {

@@ -236,12 +236,21 @@ extension Session {
 
     public enum Resumed: Sendable { case live, torn, unavailable }
 
-    nonisolated static func answered(_ messages: [Message]) -> Int {
+    typealias Exchange = (said: String, answer: String)
+
+    nonisolated static func exchanges(_ messages: [Message]) -> [Exchange] {
         messages.indices.filter { i in
             messages[i].fromUser && i + 1 < messages.count
                 && !messages[i + 1].fromUser
                 && !messages[i + 1].replied.isEmpty
-        }.count
+        }.map { i in
+            (Session.spokenMark(messages[i].text) ? "" : messages[i].text,
+             messages[i + 1].replied)
+        }
+    }
+
+    nonisolated static func answered(_ messages: [Message]) -> Int {
+        exchanges(messages).count
     }
 
     public func resumeParked(_ id: UUID, _ messages: [Message],
@@ -249,15 +258,21 @@ extension Session {
                              onEvent: @escaping @MainActor (TraceEvent) -> Void
     ) async -> Resumed {
         leaveMeta()
-        let answers = Session.answered(messages)
+        let turns = Session.exchanges(messages)
         return await inLane {
-            await self.resumed(id, answers, config, onEvent: onEvent)
+            await self.resumed(id, turns, config, onEvent: onEvent)
         }.value
     }
 
-    private func resumed(_ id: UUID, _ answers: Int, _ config: SessionConfig,
+    func rewindow(_ turns: [Exchange], _ chat: ChatSession) async {
+        long?.rebuild(turns, shed: await chat.shedCount)
+    }
+
+    private func resumed(_ id: UUID, _ turns: [Exchange],
+                         _ config: SessionConfig,
                          onEvent: @escaping @MainActor (TraceEvent) -> Void
     ) async -> Resumed {
+        let answers = turns.count
         var out = Resumed.unavailable
         let url = Session.parkURL(id, modelName)
         if ggufBackend != nil,
@@ -278,6 +293,7 @@ extension Session {
                 let label = String(id.uuidString.prefix(8))
                 begun = live
                 if live {
+                    await rewindow(turns, session)
                     await tellBegun(.resumed)
                     Diag.shared.report(.load, String(
                         format: "[park] resumed %@ at %d tokens in %.2fs",

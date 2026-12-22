@@ -254,7 +254,7 @@ private struct TraceGraph: View {
         switch kind {
         case .toolCall: return .orange
         case .toolResult: return .teal
-        case .inject: return .yellow
+        case .inject, .close: return .yellow
         case .rewind, .reset: return .red
         default: return nil
         }
@@ -391,7 +391,7 @@ private struct TraceRow: View {
         case .decode: return .primary
         case .toolCall: return .orange
         case .toolResult: return .teal
-        case .inject: return .yellow
+        case .inject, .close: return .yellow
         case .rewind, .reset: return .red
         case .answer: return .green
         case .diag: return .indigo

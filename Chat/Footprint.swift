@@ -23,7 +23,7 @@ public enum Footprint {
                 dirty: UInt64(info.internal) + UInt64(info.compressed),
                 fileBacked: UInt64(info.external),
                 peak: UInt64(info.ledger_phys_footprint_peak),
-                headroomToJetsam: Footprint.availableBytes(),
+                headroomToJetsam: MemoryFloor.left,
                 systemWired: vm.wired, systemFree: vm.free)
         }
     }
@@ -144,14 +144,6 @@ public enum Footprint {
 }
 
 extension Footprint {
-
-    static func headroom(_ raw: Int) -> UInt64? {
-        raw > 0 ? UInt64(raw) : nil
-    }
-
-    static func availableBytes() -> UInt64? {
-        Footprint.headroom(Machine.left)
-    }
 
     static func hardwareID() -> String {
         var size = 0

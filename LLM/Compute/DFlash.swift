@@ -59,7 +59,7 @@ package struct DraftShape {
     }
 }
 
-final class Qwen4Draft {
+final class DFlash {
     let s: DraftShape
     let layers: [DraftLayer]
     let fc, encNorm, outNorm, selHidden, selPrev, selNext: GGUFTensor
@@ -83,6 +83,19 @@ final class Qwen4Draft {
         values = Array(repeating: [], count: s.layers)
     }
 
+    static func product(_ w: GGUFTensor, _ x: [Float]) -> [Float] {
+        var out = [Float](repeating: 0, count: w.dims[1])
+        QB.matvec(w, x: x, out: &out)
+        return out
+    }
+
+    private func feed(_ x: [Float], _ L: DraftLayer) -> [Float] {
+        var h = DFlash.product(L.gate, x)
+        let up = DFlash.product(L.up, x)
+        for i in 0..<h.count { h[i] = silu(h[i]) * up[i] }
+        return DFlash.product(L.down, h)
+    }
+
     private func norm(_ x: [Float], _ w: GGUFTensor, rows: Int) -> [Float] {
         var out = x
         Kern.rmsnormRows(&out, d: x.count / rows, rows: rows,
@@ -91,13 +104,13 @@ final class Qwen4Draft {
     }
 
     func inject(_ features: [Float], pos: Int) {
-        let g = norm(Qwen4Math.matvec(fc, features), encNorm, rows: 1)
+        let g = norm(DFlash.product(fc, features), encNorm, rows: 1)
         for (il, L) in layers.enumerated() {
-            var k = norm(Qwen4Math.matvec(L.wk, g), L.kNorm, rows: s.kv)
+            var k = norm(DFlash.product(L.wk, g), L.kNorm, rows: s.kv)
             Kern.ropeNeox(&k, headDim: s.hd, nHead: s.kv, nRot: s.hd,
                           base: s.base, pos: pos)
             keys[il].append(k)
-            values[il].append(Qwen4Math.matvec(L.wv, g))
+            values[il].append(DFlash.product(L.wv, g))
         }
     }
 
@@ -148,8 +161,8 @@ final class Qwen4Draft {
         return out
     }
 
-    func block(_ anchor: Int32, pos0: Int) -> [[Float]] {
-        let ids = [anchor] + [Int32](repeating: s.mask, count: s.block - 1)
+    func block(_ anchor: Int32, pos0: Int, rows: Int) -> [[Float]] {
+        let ids = [anchor] + [Int32](repeating: s.mask, count: rows - 1)
         var x: [[Float]] = ids.map { id in
             var row = [Float](repeating: 0, count: s.embd)
             row.withUnsafeMutableBufferPointer { b in
@@ -160,52 +173,50 @@ final class Qwen4Draft {
         }
         for (il, L) in layers.enumerated() {
             let nn = x.map { r in norm(r, L.attnNorm, rows: 1) }
-            let dyn = nn.map { r in Qwen4Math.matvec(L.attnProj, r) }
+            let dyn = nn.map { r in DFlash.product(L.attnProj, r) }
             let cin = conv(nn, dyn, L.attnBase, side: 0)
             var bk: [[Float]] = [], bv: [[Float]] = [], bq: [[Float]] = []
             for (p, r) in cin.enumerated() {
-                var q = norm(Qwen4Math.matvec(L.wq, r), L.qNorm, rows: s.heads)
-                var k = norm(Qwen4Math.matvec(L.wk, r), L.kNorm, rows: s.kv)
+                var q = norm(DFlash.product(L.wq, r), L.qNorm, rows: s.heads)
+                var k = norm(DFlash.product(L.wk, r), L.kNorm, rows: s.kv)
                 Kern.ropeNeox(&q, headDim: s.hd, nHead: s.heads, nRot: s.hd,
                               base: s.base, pos: pos0 + p)
                 Kern.ropeNeox(&k, headDim: s.hd, nHead: s.kv, nRot: s.hd,
                               base: s.base, pos: pos0 + p)
                 bq.append(q)
                 bk.append(k)
-                bv.append(Qwen4Math.matvec(L.wv, r))
+                bv.append(DFlash.product(L.wv, r))
             }
             let allK = keys[il] + bk, allV = values[il] + bv
             let att = bq.indices.map { p in
-                let r = Qwen4Draft.span(
+                let r = DFlash.span(
                     row: p, rows: bq.count, stored: keys[il].count,
                     window: s.window, causal: s.causal)
-                return Qwen4Math.matvec(L.wo, attend(bq[p], allK[r], allV[r]))
+                return DFlash.product(L.wo, attend(bq[p], allK[r], allV[r]))
             }
             let aout = conv(att, dyn, L.attnBase, side: 1)
             let fin = x.indices.map { p in
                 zip(aout[p], x[p]).map { a, b in a + b }
             }
             let mm = fin.map { r in norm(r, L.ffnNorm, rows: 1) }
-            let fd = mm.map { r in Qwen4Math.matvec(L.ffnProj, r) }
+            let fd = mm.map { r in DFlash.product(L.ffnProj, r) }
             let fcin = conv(mm, fd, L.ffnBase, side: 0)
-            let ff = fcin.map { r in
-                Qwen4Math.swiglu(r, gate: L.gate, up: L.up, down: L.down)
-            }
+            let ff = fcin.map { r in feed(r, L) }
             let fout = conv(ff, fd, L.ffnBase, side: 1)
             x = x.indices.map { p in zip(fout[p], fin[p]).map { a, b in a + b } }
         }
         return x.map { r in norm(r, outNorm, rows: 1) }
     }
 
-    func draft(_ anchor: Int32, pos0: Int) -> [Int32] {
-        let h = block(anchor, pos0: pos0)
-        let logits = h.flatMap { r in Qwen4Math.matvec(head, r) }
-        let gates = h.flatMap { r in Qwen4Math.matvec(selHidden, r) }
+    func draft(_ anchor: Int32, pos0: Int, rows: Int) -> [Int32] {
+        let h = block(anchor, pos0: pos0, rows: rows)
+        let logits = h.flatMap { r in DFlash.product(head, r) }
+        let gates = h.flatMap { r in DFlash.product(selHidden, r) }
         return logits.withUnsafeBufferPointer { lp in
             gates.withUnsafeBufferPointer { gp in
-                Qwen4Draft.walk(anchor, s, logits: lp.baseAddress!,
-                                gates: gp.baseAddress!, vocab: head.dims[1],
-                                prev: selPrev, next: selNext)
+                DFlash.walk(anchor, s, rows: rows, logits: lp.baseAddress!,
+                            gates: gp.baseAddress!, vocab: head.dims[1],
+                            prev: selPrev, next: selNext)
             }
         }
     }
@@ -241,7 +252,7 @@ final class Qwen4Draft {
         return pick
     }
 
-    static func walk(_ anchor: Int32, _ s: DraftShape,
+    static func walk(_ anchor: Int32, _ s: DraftShape, rows: Int,
                      logits: UnsafePointer<Float>,
                      gates: UnsafePointer<Float>, vocab: Int,
                      prev: GGUFTensor, next: GGUFTensor,
@@ -250,7 +261,7 @@ final class Qwen4Draft {
         var prevIds: [Int] = [Int(anchor)]
         var pick = 0
         var i = 1
-        while i < s.block {
+        while i < rows {
             let lg = logits + i * vocab
             let gate = gates + i * s.rank
             let cand = top(lg, vocab, s.top)
@@ -271,7 +282,7 @@ final class Qwen4Draft {
                 prevIds = cand
                 i += 1
             } else {
-                i = s.block
+                i = rows
             }
         }
         return out

@@ -84,6 +84,16 @@ enum Credits {
                    + "inside, on our own engine in Swift. The text model's "
                    + "weights are unchanged; the draft head's projections "
                    + "are rounded to 8 bits."),
+        Credit(name: "Muse Glimmer 1.5",
+               author: "Meta",
+               terms: "Apache-2.0",
+               source: "https://huggingface.co/meta-models/"
+                   + "Muse-Glimmer-1.5-30B",
+               changed: "Runs from the Unsloth GGUF quantization, re-hosted "
+                   + "as one file with the draft head and the vision encoder "
+                   + "inside, on our own engine in Swift. No weight is "
+                   + "changed. Your use of the model is also subject to "
+                   + "the Muse Glimmer Usage Policy of Meta."),
         Credit(name: "Supertonic 3",
                author: "Supertone Inc.",
                terms: "Open RAIL-M",

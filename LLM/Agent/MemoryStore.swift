@@ -49,7 +49,7 @@ actor MemoryStore {
         var snapshot: MemorySnapshot? = nil
 
         static func failed(_ text: String) -> ToolReply {
-            ToolReply(text: "error: " + text, status: .failed)
+            ToolReply(text: ToolStatus.failure(text), status: .failed)
         }
     }
 
@@ -206,6 +206,18 @@ actor MemoryStore {
         return f.string(from: at)
     }
 
+    func liken(_ lines: [String], to question: String) -> [ToldLine] {
+        var out: [ToldLine] = []
+        if let store {
+            let asked = store.queryTokens(question)
+            out = lines.map { line in
+                ToldLine(text: line,
+                         score: store.maxSim(asked, store.lineTokens(line)))
+            }
+        }
+        return out
+    }
+
     func scores(_ query: String, _ texts: [String]) -> [Float] {
         var out: [Float] = []
         if let embedder {
@@ -278,8 +290,8 @@ actor MemoryStore {
               title: String, recalled: Set<String>,
               by model: String) -> MemorySnapshot? {
         var out: MemorySnapshot? = nil
-        let id = ConversationNote.id(note.conversation)
-        let barred = forgotten[id] != nil
+        let id = note.id
+        let barred = ConversationNote.barred(id, Set(forgotten.keys))
         let lines = barred ? []
             : unechoed(given, said: note.asked, recalled: recalled)
         written.insert(id)

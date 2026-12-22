@@ -34,7 +34,16 @@ public struct ChatSettings: Sendable {
         suppressed = !on
     }
 
-    var reasons: Bool { thinking && !suppressed }
+    public var reasons: Bool { thinking && !suppressed }
+
+    public mutating func capThinking(_ cap: Int) {
+        softCap = cap
+        hardCap = cap * 2
+    }
+
+    public static func thinkCap(seconds: Double, rate: Double) -> Int {
+        max(300, Int((seconds * rate / 100).rounded()) * 100)
+    }
 
     var quiet: ChatSettings {
         var out = self

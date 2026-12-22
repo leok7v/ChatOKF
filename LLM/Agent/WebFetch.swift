@@ -102,7 +102,7 @@ extension Tools {
         if let secret {
             out = unsent(secret)
         } else if url.isEmpty {
-            out = .failed("error: missing 'url' argument")
+            out = .failed("missing 'url' argument")
         } else if budget.exhausted {
             turn.report("fetch_url \(url): the turn's reading budget is "
                         + "spent")
@@ -155,7 +155,7 @@ extension Tools {
     package static func websearch(_ query: String, count: Int,
                                  _ turn: ToolContext = ToolContext())
         async -> ToolResult {
-        var result = ToolResult.failed("error: missing 'query' argument")
+        var result = ToolResult.failed("missing 'query' argument")
         if !query.isEmpty {
             let raw = query
             let query = stripOperators(raw)
@@ -174,20 +174,20 @@ extension Tools {
     package static func fetch(_ url: String, limit: Int, offset: Int,
                              _ turn: ToolContext = ToolContext(),
                              objective: String = "") async -> ToolResult {
-        var result = ToolResult.failed("error: missing 'url' argument")
+        var result = ToolResult.failed("missing 'url' argument")
         if !url.isEmpty {
             var lim = limit
             if lim == 0 { lim = 16_384 }
             let href = resolveSource(url)
             if let href, local(href) {
-                result = .failed("error: '\(url)' is an address of this "
+                result = .failed("'\(url)' is an address of this "
                     + "device or of its local network. fetch_url reads the "
                     + "public web only.")
             } else if let href {
                 result = await fetchURL(href, as: url, lim, offset, turn,
                                         objective)
             } else {
-                result = .failed("error: '\(url)' is not a web address. A "
+                result = .failed("'\(url)' is not a web address. A "
                     + "picture, video or sound clip the user attached is "
                     + "already in this conversation, encoded for you: "
                     + "describe it from what you see and hear, and do not ask "
@@ -202,7 +202,7 @@ extension Tools {
                                  _ turn: ToolContext,
                                  _ objective: String) async -> ToolResult {
         let memo = turn.memo
-        var result = ToolResult.failed("error: fetch failed (network error)")
+        var result = ToolResult.failed("fetch failed (network error)")
         if memo.sliceDelivered(href, offset, for: objective) {
             turn.report("fetch_url repeat \(href) offset=\(offset) grounded")
             result = .refused("This exact page (offset \(offset)) was already "
@@ -223,13 +223,12 @@ extension Tools {
                 if let got, succeeded(got.status) {
                     text = htmlToText(got.bytes)
                 } else if let moved = got?.moved {
-                    result = .failed("error: the page moved to \(moved), "
+                    result = .failed("the page moved to \(moved), "
                         + "which is on another site. To read it, call "
                         + "fetch_url with that address.")
                 } else if let got {
                     turn.report("fetch_url \(href) -> HTTP \(got.status)")
-                    result = .failed("error: fetch failed "
-                                     + "(HTTP \(got.status))")
+                    result = .failed("fetch failed (HTTP \(got.status))")
                 }
             }
             if let text {

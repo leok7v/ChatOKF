@@ -57,6 +57,31 @@ final class JudgeTests: XCTestCase {
         XCTAssertEqual(tape.kvText, judge.prompt(task, "iron"))
     }
 
+    func testASecondTaskWithTheSameHeadLaysTheHeadOneTime() async throws {
+        let tape = Tape(scripts: [], vocab: [:])
+        let judge = Judge(backend: Lane(engine: tape, tokenizer: tape),
+                          template: chatml, vocabSize: 256)
+        let first = JudgeTask(name: "t", frame: "Is {item} a fruit?",
+                              options: ["yes", "no"], items: ["plum"])
+        let second = JudgeTask(name: "t", frame: "Is {item} a fruit?",
+                               options: ["yes", "no"], items: ["iron"])
+        _ = try await judge.shares(of: first)
+        let resets = tape.resets
+        _ = try await judge.shares(of: second)
+        XCTAssertEqual(tape.resets, resets)
+        XCTAssertEqual(tape.kvText, judge.prompt(second, "iron"))
+        let other = JudgeTask(name: "u", frame: "Does {item} rust?",
+                              options: ["yes", "no"], items: ["iron"])
+        _ = try await judge.shares(of: other)
+        XCTAssertEqual(tape.resets, resets + 1)
+        XCTAssertEqual(tape.kvText, judge.prompt(other, "iron"))
+    }
+
+    func testAnEngineWithNoSecondContextGivesNone() throws {
+        let tape = Tape(scripts: [], vocab: [:])
+        XCTAssertNil(try Lane(engine: tape, tokenizer: tape).context())
+    }
+
     func testSharesAreSoftmaxMassOverEachOptionsTokens() {
         let logits: [Float] = [0, 1, 2, 3]
         let shares = Judge.shares(logits, [[3], [1, 2], [9]])

@@ -46,10 +46,7 @@ final class TurnLog: @unchecked Sendable {
         lock.withLock {
             if event.kind == .reset { resetCount += 1 }
             if event.kind == .prefill { tally.laid += event.tokens }
-            if event.kind == .inject,
-               event.summary.hasPrefix("</think> injected") {
-                tally.closes += 1
-            }
+            if event.kind == .close { tally.closes += 1 }
         }
     }
 

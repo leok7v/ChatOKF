@@ -37,8 +37,8 @@ struct InklingGridTests {
         let px = (0..<(wide * patch * tall * patch * 3)).map { i in
             Float(i)
         }
-        let rows = InklingViT.patchRows(px, patch: patch, gridW: wide,
-                                        gridH: tall)
+        let rows = TowerCPU.patchRows(px, patch: patch, gridW: wide,
+                                      gridH: tall)
         #expect(rows.count == wide * tall * each)
         #expect(rows[0] == 0)
         #expect(rows[2 * each] == 12, "the third patch of the first row")
@@ -50,8 +50,8 @@ struct InklingGridTests {
 
     @Test func aTallGridSamplesThePositionsDownTheRows() {
         let pe: [Float] = [1, 2, 3, 4]
-        let got = InklingViT.interpolated(pe, embd: 1, side: 2,
-                                          gridW: 1, gridH: 4)
+        let got = TowerCPU.interpolated(pe, embd: 1, side: 2,
+                                        gridW: 1, gridH: 4)
         let want: [Float] = [1.5, 2, 3, 3.5]
         #expect(got.count == want.count)
         for i in 0..<min(got.count, want.count) {

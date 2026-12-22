@@ -112,6 +112,13 @@ struct PrewarmTests {
         #expect(e.ctx.late == 0)
     }
 
+    @Test(.enabled(if: museGgufPath != nil))
+    func aMuseTurnBuildsNoKernelLate() throws {
+        let e = try MuseMetalEngine(MuseModel(path: museGgufPath!))
+        PrewarmTests.turn(e)
+        #expect(e.ctx.late == 0)
+    }
+
     @Test(.enabled(if: PrewarmTests.qwenTower != nil))
     func aPictureThroughTheQwenTowerBuildsNoKernelLate() throws {
         #expect(try PrewarmTests.lateAfterAPicture(PrewarmTests.qwenTower!)
@@ -131,6 +138,18 @@ struct PrewarmTests {
         _ = try gpu.forward(InklingPixels(
             pixels: MetalGolden.fill(80 * 80 * 3, seed: 7), width: 80,
             height: 80))
+        #expect(ctx.late == 0)
+    }
+
+    @Test(arguments: MuseMetalViTTests.files)
+    func aPictureThroughTheMuseTowerBuildsNoKernelLate(_ path: String)
+        throws {
+        let g = try GGUF(path: path)
+        let ctx = try MetalContext(g)
+        let gpu = try MuseMetalViT(g, ctx: ctx)
+        let frame = MuseMetalViTTests.noise(8 * 14, 4 * 14, 5)
+        _ = try gpu.forward(MuseMetalViTTests.noise(34 * 14, 4 * 14, 5))
+        _ = try gpu.forward(MusePicture.pair(frame, frame))
         #expect(ctx.late == 0)
     }
 }

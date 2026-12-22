@@ -66,7 +66,7 @@ package final class Qwen4MetalEngine {
     package var table = true
     private var scratch: Q4Scratch?
     private var scratchRows = 0
-    private(set) var drafter: Qwen4MetalDraft?
+    private(set) var drafter: DFlashMetal?
     private var vLogits: MTLBuffer?
     private let savedHist: MTLBuffer
     private var cycle: Cycle?
@@ -81,7 +81,12 @@ package final class Qwen4MetalEngine {
         let slot0: Int
     }
 
-    package init(_ model: QwenModel) throws {
+    package func context() throws -> (any Loom)? {
+        try Qwen4MetalEngine(model, sharing: ctx)
+    }
+
+    package init(_ model: QwenModel,
+                 sharing: MetalContext? = nil) throws {
         self.model = model
         cfg = model.cfg
         if let shape = model.cfg.q4, let w = model.q4 {
@@ -97,7 +102,8 @@ package final class Qwen4MetalEngine {
         }
         try MetalEnc.folds(model.hadamard)
         map = model.gguf.map
-        ctx = try MetalContext(model.gguf)
+        ctx = try sharing.map { held in MetalContext(sharing: held) }
+            ?? MetalContext(model.gguf)
         work = GPUWork(ctx)
         try ctx.prewarm(KernelFamily.qwen4 | KernelFamily.gdn
                         | KernelFamily.moe)
@@ -124,9 +130,10 @@ package final class Qwen4MetalEngine {
         dEu = ctx.makeF32(most * used * shape.expertFF)
         dEy = ctx.makeF32(most * used * c.nEmbd)
         if let ds = try DraftShape(model.gguf) {
-            drafter = try Qwen4MetalDraft(model.gguf, ds, ctx: ctx,
-                                          embed: model.tokEmbd,
-                                          head: model.output)
+            drafter = try DFlashMetal(model.gguf, ds, ctx: ctx,
+                                      embed: model.tokEmbd,
+                                      head: model.output)
+            drafter?.floor = Float(Flags.double("q4-floor") ?? 0.5)
             tapLayers = ds.targets
         }
         reset()

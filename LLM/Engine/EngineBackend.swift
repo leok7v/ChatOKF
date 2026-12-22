@@ -69,6 +69,7 @@ package protocol Loom: AnyObject {
     func export(_ dir: URL) throws
     func detach()
     var stateBytes: Int { get }
+    func context() throws -> (any Loom)?
 }
 
 package extension Loom {
@@ -114,6 +115,7 @@ package extension Loom {
     func export(_ dir: URL) throws {}
     func detach() {}
     var stateBytes: Int { 0 }
+    func context() throws -> (any Loom)? { nil }
 }
 
 package protocol Tokenizing: Sendable {

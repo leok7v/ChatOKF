@@ -14,6 +14,7 @@ public struct Mind: Sendable {
 
     init<C: Fronted>(_ c: C) throws {
         let f = c.shared, e = c.engine, head = c.headCount
+        try ChatWire.check(f.template, file: c.file.file)
         backend  = Lane(engine: e, tokenizer: f.tokens)
         template = f.template
         vocab    = f.vocab
@@ -28,7 +29,7 @@ public struct Mind: Sendable {
 }
 
 package enum ModelKind {
-    case gemma, inkling, qwen4, qwen
+    case gemma, inkling, qwen4, qwen, muse
 
     package var headDrafts: Int {
         let out: Int
@@ -37,6 +38,7 @@ package enum ModelKind {
         case .inkling: out = InklingChat.headDrafts
         case .qwen4: out = Qwen4Chat.drafts
         case .qwen: out = 2
+        case .muse: out = MuseMetalEngine.width
         }
         return out
     }
@@ -58,6 +60,9 @@ public enum Family {
         },
         QwenMetalChat.hybrid: qwen,
         QwenMetalChat.dense: qwen,
+        MuseModel.architecture: { path in
+            try Mind(MuseChat(ggufPath: path))
+        },
     ]
 
     package static func architecture(_ path: String) -> String {
@@ -86,6 +91,7 @@ public enum Family {
         case InklingModel.architecture: out = .inkling
         case Qwen4Chat.architecture: out = .qwen4
         case QwenMetalChat.hybrid, QwenMetalChat.dense: out = .qwen
+        case MuseModel.architecture: out = .muse
         default: throw stranger(g, name)
         }
         return out
@@ -100,7 +106,8 @@ public enum Family {
         let tokens: any Tokenizing
         switch try kind(path) {
         case .gemma: tokens = try GemmaTokenizer(gguf: g)
-        case .inkling, .qwen4, .qwen: tokens = try Tokenizer(gguf: g)
+        case .inkling, .qwen4, .qwen, .muse:
+            tokens = try Tokenizer(gguf: g)
         }
         let template = g.string("tokenizer.chat_template") ?? ""
         return WireFacts(tokens: tokens, template: template,

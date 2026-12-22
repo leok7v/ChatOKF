@@ -34,7 +34,7 @@ extension Tools {
         }
         let what = location.isEmpty ? "your location" : location
         return found.map { text in ToolResult(text) }
-            ?? .failed("error: could not get weather for \(what)")
+            ?? .failed("could not get weather for \(what)")
     }
 
     static func isLatLon(_ s: String) -> Bool {

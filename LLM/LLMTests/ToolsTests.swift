@@ -756,7 +756,8 @@ final class ToolsTests: XCTestCase {
                        ReadBudget.ceilingChars)
         let budget = ReadBudget(rate: 200)
         XCTAssertEqual(budget.articleChars,
-                       Int(200 * ReadBudget.seconds * ReadBudget.bytesPerToken))
+                       Int(200 * ReadBudget.seconds
+                           * TextTokens.bytesPerToken))
         XCTAssertEqual(budget.room, budget.turnChars)
         budget.charge(budget.turnChars - 100)
         XCTAssertTrue(budget.exhausted)

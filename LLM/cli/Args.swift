@@ -2,10 +2,6 @@ import Foundation
 
 func err(_ s: String) { FileHandle.standardError.write(Data(s.utf8)) }
 
-func isModelFile(_ path: String) -> Bool {
-    path.hasSuffix(".ggxf") || path.hasSuffix(".gguf")
-}
-
 let aliases: [String: [String]] = [
     "--q4-taps": ["--taps"],
     "--q4-greedy": ["--probe", "--raw", "--cpu"],

@@ -30,8 +30,7 @@ package struct QwenMetalChat: QwenFronted {
         let names = (try? FileManager.default
             .contentsOfDirectory(atPath: dir)) ?? []
         return names
-            .first { n in n.contains("mmproj")
-                && (n.hasSuffix(".ggxf") || n.hasSuffix(".gguf")) }
+            .first { n in n.contains("mmproj") && ModelFile.isModel(n) }
             .map { n in dir + "/" + n }
     }
 

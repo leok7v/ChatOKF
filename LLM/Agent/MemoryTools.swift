@@ -191,7 +191,7 @@ package enum MemoryTools {
     }
 
     private static let failures = [
-        "error", "That is enough reading for this answer.",
+        ToolStatus.mark, "That is enough reading for this answer.",
         "This exact page", "No web results", "No section named \"",
         "No Simple English Wikipedia article matches \"",
         "No Wikipedia article matches \"",

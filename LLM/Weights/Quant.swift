@@ -125,6 +125,26 @@ enum PTQ1_0 {
     }
 }
 
+enum Q4_1 {
+    static let qk = 32
+    static let blockBytes = 20
+
+    static func dequant(_ base: UnsafeRawPointer, blocks: Int,
+                        into out: UnsafeMutablePointer<Float>) {
+        for b in 0..<blocks {
+            let p = base + b * blockBytes
+            let d = Float(p.loadUnaligned(as: Float16.self))
+            let m = Float(p.loadUnaligned(fromByteOffset: 2,
+                                          as: Float16.self))
+            for j in 0..<16 {
+                let byte = p.load(fromByteOffset: 4 + j, as: UInt8.self)
+                out[b * qk + j] = Float(byte & 0x0f) * d + m
+                out[b * qk + j + 16] = Float(byte >> 4) * d + m
+            }
+        }
+    }
+}
+
 enum QB {
     static func matvec(_ w: GGUFTensor, x: [Float], out: inout [Float]) {
         GQ.matvec(w, x: x, out: &out)
@@ -158,11 +178,15 @@ enum Dense {
     }
 
     static let types: [GGUFType] = [.f32, .f16, .bf16, .q8_0]
+    static let cpuTypes: [GGUFType] = types + [.q4_1]
 
     static func floats(_ t: GGUFTensor) -> [Float] {
         let n = t.count
         return [Float](unsafeUninitializedCapacity: n) { buf, cnt in
             switch t.type {
+            case .q4_1:
+                Q4_1.dequant(t.base, blocks: n / Q4_1.qk,
+                             into: buf.baseAddress!)
             case .f32:
                 memcpy(buf.baseAddress!, t.base, n * 4)
             case .f16:

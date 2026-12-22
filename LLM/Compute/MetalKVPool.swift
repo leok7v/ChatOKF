@@ -479,6 +479,19 @@ struct ParkRows {
         let rows = StateBytes.keyed(&r) { r in (first: r.int(), len: r.int()) }
         return ParkRows(pos: at, rows: rows, marks: [])
     }
+
+    static func header(_ pos: Int, _ kv: [Int: MetalKVPool]) -> Data {
+        var out = Data()
+        StateBytes.putHeader(&out)
+        StateBytes.putInt(&out, pos)
+        var lens: [Int: Int] = [:]
+        for (il, pool) in kv { lens[il] = pool.len }
+        StateBytes.putKeyed(&out, lens) { out, il, len in
+            StateBytes.putInt(&out, kv[il]!.firstLive(below: len))
+            StateBytes.putInt(&out, len)
+        }
+        return out
+    }
 }
 
 protocol Parked: AnyObject {

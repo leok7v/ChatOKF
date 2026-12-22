@@ -248,6 +248,7 @@ public actor ChatSession {
         softTurns > 0 || history.contains { m in m.contentParts != nil }
     }
     private var genStartsThink = false
+    private var genLead = ""
     private let readGuard: (@Sendable () -> String?)?
     private let chatGuard: (@Sendable () -> String?)?
     public enum TurnOutcome: String, Sendable {
@@ -310,7 +311,11 @@ public actor ChatSession {
     public nonisolated var lastMetrics: TurnMetrics { signals.lastMetrics }
     private let systemStable: String
     private let systemTail: String
+    private let clock: @Sendable () -> Date
+    private var born: Date
     private var priming: Task<Void, Never>?
+    private let shiftGuard: (@Sendable (Int) -> String?)?
+    private var ceiling = 0
 
     public init(backend: Lane, template: String, system: String,
                 systemTail: String = "", vocabSize: Int,
@@ -319,16 +324,22 @@ public actor ChatSession {
                 overthink: Float = 0, seed: UInt64 = 0,
                 readGuard: (@Sendable () -> String?)? = nil,
                 chatGuard: (@Sendable () -> String?)? = nil,
+                shiftGuard: (@Sendable (Int) -> String?)? = nil,
                 breakers: Set<Int32>? = nil,
                 grammarVocab: GrammarVocab? = nil, context: Int = 0,
                 shift: ShiftMode = ChatSession.shiftKnob,
-                conversation: UUID? = nil) {
+                conversation: UUID? = nil,
+                clock: (@Sendable () -> Date)? = nil) {
         self.backend = backend
+        let read = clock ?? { Flags.now() }
+        self.clock = read
+        self.born = read()
         self.conversation = conversation
         self.context = max(context, 0)
         self.shiftMode = shift
         self.readGuard = readGuard
         self.chatGuard = chatGuard
+        self.shiftGuard = shiftGuard
         self.breakers = breakers
         self.grammarVocab = grammarVocab
         self.template = template
@@ -453,6 +464,7 @@ public actor ChatSession {
         var out = message
         out.content = clean(message.content).text
         out.name = message.name.map { name in clean(name).text }
+        out.reasoning = message.reasoning.map { text in clean(text).text }
         out.contentParts = message.contentParts?.map { part in
             if case .text(let said) = part {
                 return ContentPart.text(clean(said).text)
@@ -574,7 +586,9 @@ public actor ChatSession {
         rows = []
         toolTokens = 0
         shed = 0
+        ceiling = 0
         attachmentCounts = [:]
+        born = clock()
         await backend.reset()
         Diag.memory?("session reset")
         turn.lastMetrics = TurnMetrics(ctx: 0, thinkTokens: 0,
@@ -594,6 +608,7 @@ public actor ChatSession {
         let tools: Int
         let shed: Int
         let unanswered: String
+        let born: Date
     }
 
     package func park() async throws -> ChatContext {
@@ -603,7 +618,7 @@ public actor ChatSession {
                            attachments: attachmentCounts, rows: rows,
                            starts: starts, primed: systemMark,
                            soft: softTurns, tools: toolTokens,
-                           shed: shed, unanswered: unanswered)
+                           shed: shed, unanswered: unanswered, born: born)
     }
 
     package func resume(_ context: ChatContext) async throws {
@@ -618,7 +633,9 @@ public actor ChatSession {
         softTurns = context.soft
         toolTokens = context.tools
         shed = context.shed
+        ceiling = 0
         unanswered = context.unanswered
+        born = context.born
         try await markReply()
     }
 
@@ -640,13 +657,15 @@ public actor ChatSession {
         let tools: Int
         let soft: Int
         let attachments: [String: Int]
+        let unanswered: String
     }
 
     private func saveMark() async throws -> Mark {
         let ids = backend.fed
         return Mark(state: try await backend.checkpoint(), ids: ids,
                     messages: history.count, tools: toolTokens,
-                    soft: softTurns, attachments: attachmentCounts)
+                    soft: softTurns, attachments: attachmentCounts,
+                    unanswered: unanswered)
     }
 
     private func loadMark(_ mark: Mark) async throws {
@@ -756,6 +775,8 @@ public actor ChatSession {
         let places: [Stretch]?
         let unanswered: String?
         let shed: Int?
+        let thoughts: [String?]?
+        let born: Date?
     }
 
     public private(set) var lastSaved: (tokens: Int, bytes: Int)?
@@ -790,7 +811,8 @@ public actor ChatSession {
             bytes: await backend.stateBytes, primed: systemMark,
             soft: softTurns, tools: toolTokens, starts: starts,
             places: rows.map { r in r.place }, unanswered: unanswered,
-            shed: shed))
+            shed: shed, thoughts: history.map { m in m.reasoning },
+            born: born))
     }
 
     private static func readMeta(_ data: Data,
@@ -802,8 +824,11 @@ public actor ChatSession {
     private func adopt(_ meta: ContextMeta) async {
         var restored: [AgentMessage] = []
         for i in 0 ..< meta.roles.count {
-            restored.append(AgentMessage(role: meta.roles[i],
-                                         content: meta.contents[i]))
+            restored.append(AgentMessage(
+                role: meta.roles[i], content: meta.contents[i],
+                reasoning: meta.thoughts.flatMap { all in
+                    i < all.count ? all[i] : nil
+                }))
         }
         history = restored
         committed = meta.committed
@@ -815,6 +840,8 @@ public actor ChatSession {
         rows = (meta.places ?? []).map { p in Rows(place: p, spans: nil) }
         unanswered = meta.unanswered ?? ""
         shed = meta.shed ?? 0
+        born = meta.born ?? born
+        ceiling = 0
         turn.lastMetrics = TurnMetrics(ctx: await backend.position,
                                        thinkTokens: 0, contentTokens: 0)
     }
@@ -932,7 +959,15 @@ public actor ChatSession {
         return (try? renderPrompt(
             template: template, messages: read, tools: tools,
             addGenerationPrompt: generation, enableThinking: thinking,
-            reasoningEffort: effort, bosToken: backend.bosToken)) ?? ""
+            reasoningEffort: effort, bosToken: backend.bosToken,
+            preserveThinking: ChatSession.preserveThinking, now: born)) ?? ""
+    }
+
+    package static var preserveThinking: Bool? {
+        Flags.value("reasoning-preserve").flatMap { text in
+            ["1", "on", "true", "yes"].contains(text) ? true
+                : ["0", "off", "false", "no"].contains(text) ? false : nil
+        }
     }
 
     private func leadIn() -> String {
@@ -950,7 +985,9 @@ public actor ChatSession {
 
     private func opened(_ gen: String, _ kind: Opening) -> String {
         var out = gen
-        if wire.segmented && gen.isEmpty {
+        if kind == .answer && !wire.led(gen).isEmpty {
+            out = String(gen.dropLast(wire.lead.count)) + wire.answerOpen
+        } else if wire.segmented && gen.isEmpty {
             switch kind {
             case .thought: out = wire.header + wire.reasoningOpen
             case .answer: out = wire.header + wire.answerOpen
@@ -958,6 +995,11 @@ public actor ChatSession {
             }
         }
         return out
+    }
+
+    private func started(_ gen: String) {
+        genStartsThink = wire.startsInReasoning(genPrompt: gen, enabled: true)
+        genLead = wire.led(gen)
     }
 
     private var closing: String {
@@ -1002,7 +1044,7 @@ public actor ChatSession {
                                                : thinks ? .thought : .free)
         if current.metaTurn { out += ChatSession.titleSeed(out, wire) }
         out = reasoningSeed(out)
-        genStartsThink = wire.startsInReasoning(genPrompt: out, enabled: true)
+        started(out)
         return out
     }
 
@@ -1239,8 +1281,8 @@ public actor ChatSession {
         var out = gen
         let wanted = current.settings.reasons
             && !current.metaTurn
-            && wire.derivedReasoning && !wire.opensReasoning(gen)
-            && !wire.closesReasoning(gen)
+            && wire.derivedReasoning && !wire.segmented
+            && !wire.opensReasoning(gen) && !wire.closesReasoning(gen)
         if wanted { out += wire.reasoningOpen + "\n" }
         return out
     }
@@ -1330,8 +1372,7 @@ public actor ChatSession {
                 } else if end.overrun == 1, laid.first == end.stopToken {
                     head = Array(laid.dropFirst())
                 }
-                genStartsThink = wire.startsInReasoning(genPrompt: gen,
-                                                        enabled: true)
+                started(gen)
                 out = head.map { ids in ids + backend.encode(gen) }
             }
         }
@@ -1778,7 +1819,7 @@ public actor ChatSession {
                 let tool = ChatSession.resolveTool(call.functionName, tools)
                 let policy = tool?.policy ?? .standard
                 let replays = policy.rounds.contains(.replayed)
-                let laying = roundCall(call, tool, step.preamble, said)
+                let laying = roundCall(call, tool, step, said)
                 let resolved = tool?.name
                 let url = policy.pagedBy.flatMap { name in
                     Tools.findArg(call.params, name)
@@ -1855,7 +1896,7 @@ public actor ChatSession {
             }
             if let call = step.pending {
                 let tool = ChatSession.resolveTool(call.functionName, tools)
-                let laying = roundCall(call, tool, step.preamble, said)
+                let laying = roundCall(call, tool, step, said)
                 onToolRound?(ToolRoundEvent(round + 1, call, tool, laying)
                     .ended(.refused(ChatSession.toolBudgetNudge)))
                 trace(.toolResult, summary: "tool budget spent -> nudge",
@@ -1868,7 +1909,8 @@ public actor ChatSession {
                                        onReasoning: onReasoning, yield)
                 if step.pending != nil {
                     history.append(AgentMessage(role: "assistant",
-                                                content: step.preamble))
+                                                content: step.preamble,
+                                                reasoning: step.thought))
                 }
             }
             let empty = history.last.map { last in
@@ -1898,10 +1940,11 @@ public actor ChatSession {
         history.append(AgentMessage(
             role: "assistant",
             content: laid > 0 ? ChatSession.stoppedAnswer : ""))
-        return (nil, "", 0)
+        return (nil, "", 0, nil)
     }
 
-    private typealias Step = (pending: ToolCall?, preamble: String, said: Int)
+    private typealias Step = (pending: ToolCall?, preamble: String, said: Int,
+                              thought: String?)
 
     private typealias Continued = (seed: Int32, pp: Double, full: Bool,
                                    laid: Int)
@@ -1914,7 +1957,7 @@ public actor ChatSession {
         onReasoning: (@Sendable (String) -> Void)?,
         _ yield: @Sendable (String) -> Void)
         async -> Step {
-        var out: Step = (nil, "", 0)
+        var out: Step = (nil, "", 0, nil)
         if cont.full {
             await starve(contextFull)
         } else {
@@ -2024,7 +2067,11 @@ public actor ChatSession {
 
     static let replyRoom = 2048
 
-    private var room: Int { min(context / 4, ChatSession.replyRoom) }
+    private var room: Int { room(context) }
+
+    private func room(_ limit: Int) -> Int {
+        min(limit / 4, ChatSession.replyRoom)
+    }
 
     private var contextFull: String {
         "the conversation reached the context of \(context) tokens"
@@ -2034,24 +2081,70 @@ public actor ChatSession {
         context == 0 || count + 1 < context
     }
 
+    public var shedCount: Int { shed }
+
+    public func makeRoom(for text: String, beside extra: Int) async -> Int {
+        await priming?.value
+        enterEngine()
+        defer { leaveEngine() }
+        _ = await shift(adding: backend.encode(text).count + extra)
+        return shed
+    }
+
+    public func roomNeeded(for text: String, beside extra: Int) -> Bool {
+        let need = backend.encode(text).count + extra
+        return shiftMode != .off && exchanges().count > 1
+            && over(bound(adding: need), adding: need)
+    }
+
+    private func exchanges() -> [Start] {
+        starts.filter { s in s.at <= committed.count }
+    }
+
+    static let ceilingRooms = 4
+
+    private func leastCeiling(adding need: Int) -> Int {
+        let prefix = exchanges().first?.at ?? pending.count
+        return prefix
+            + ChatSession.ceilingRooms * (need + ChatSession.replyRoom)
+    }
+
+    private func bound(adding need: Int) -> Int {
+        if ceiling == 0, shiftMode != .off,
+           let why = shiftGuard?(pending.count) {
+            ceiling = max(pending.count, leastCeiling(adding: need))
+            Diag.shared.report(.turn, "[shift] the floor sets a ceiling of "
+                + "\(ceiling) tokens at \(pending.count): " + why)
+        }
+        return ceiling > 0 && (context == 0 || ceiling < context)
+            ? ceiling : context
+    }
+
+    private func over(_ limit: Int, adding need: Int) -> Bool {
+        limit > 0 && pending.count + need + room(limit) > limit
+    }
+
     private func shift(adding need: Int) async -> String? {
-        let kept = starts.filter { s in s.at <= committed.count }
-        let over = context > 0 && pending.count + need + room > context
+        let kept = exchanges()
+        let limit = bound(adding: need)
+        let over = over(limit, adding: need)
         let full = over && shiftMode == .off && !kept.isEmpty
             ? contextFull : nil
         if let full {
             Diag.shared.report(.turn, "[chat] cut: " + full)
         } else if over, kept.count > 1 {
-            await dropOldest(kept, need: need, room: room)
+            await dropOldest(kept, need: need, limit: limit)
         }
         return full
     }
 
-    private func dropOldest(_ kept: [Start], need: Int, room: Int) async {
-        let goal = context - context / 4
+    private func dropOldest(_ kept: [Start], need: Int,
+                            limit: Int) async {
+        let goal = limit - limit / 4
+        let spare = room(limit)
         var to = 1
         while to + 1 < kept.count
-              && pending.count - (kept[to].at - kept[0].at) + need + room
+              && pending.count - (kept[to].at - kept[0].at) + need + spare
                   > goal {
             to += 1
         }
@@ -2067,7 +2160,7 @@ public actor ChatSession {
             format: "[shift] %@ dropped %d messages, %d tokens, %d kept "
                 + "of %d in %.0f ms", soft ? "soft" : "exact",
             kept[to].message - kept[0].message, kept[to].at - kept[0].at,
-            committed.count, context, Date().timeIntervalSince(t0) * 1000))
+            committed.count, limit, Date().timeIntervalSince(t0) * 1000))
     }
 
     private func softCut(from first: Start, to last: Start) async -> Bool {
@@ -2463,6 +2556,18 @@ public actor ChatSession {
               summary: "turn rollback (\(why.rawValue))")
     }
 
+    package func takeBack() async -> Int {
+        await priming?.value
+        enterEngine()
+        defer { leaveEngine() }
+        let before = history.count
+        if let mark = userMark, mark.messages <= before {
+            await rollbackTurn(why: .answered)
+            unanswered = mark.unanswered
+        }
+        return before - history.count
+    }
+
     private static let greedyConfig: SamplerConfig = {
         var c = SamplerConfig.default
         c.temperature = 0
@@ -2680,7 +2785,8 @@ public actor ChatSession {
         let startCtx = await backend.position
         var cur = seed
         var ids: [Int32] = []
-        var bytes: [UInt8] = []
+        var bytes: [UInt8] = Array(genLead.utf8)
+        let led = bytes.count
         var emitted = 0
         var closeAt: Int? = nil
         let set = current.settings
@@ -2710,6 +2816,7 @@ public actor ChatSession {
         var thoughtGap = false
         var replyGap = false
         var said: [UInt8] = []
+        var thought: [UInt8] = []
         var pieceAt = 0
         var stray: Range<Int>? = nil
         var nameFrom: Int? = wire.nameLeads && !startsInThink
@@ -2718,6 +2825,7 @@ public actor ChatSession {
         let headerTag = Array(wire.header.utf8)
         let answerTag = Array(wire.answerOpen.utf8)
         let answerEnd = Array(wire.answerClose.utf8)
+        let headEnd = Array(wire.headEnd.utf8)
         let g0 = Date()
         var steady: Date? = nil
         var lap = g0
@@ -2803,11 +2911,11 @@ public actor ChatSession {
                 let cut = again.map { at in at < end } == true
                 if let again, cut { end = again }
                 if end > emitted, !openerPending {
-                    if thoughtGap { onReasoning?("\n\n") }
+                    thought += ChatSession.reason(
+                        Array(bytes[emitted ..< end]), gap: thoughtGap,
+                        onReasoning)
                     thoughtGap = false
                     reasoned = true
-                    onReasoning?(String(decoding: bytes[emitted ..< end],
-                                        as: UTF8.self))
                     emitted = end
                 }
                 if let again, cut, emitted == again {
@@ -2817,11 +2925,11 @@ public actor ChatSession {
                 if let at = closeAt, emitted <= at {
                     let flush = min(at, toolAt ?? Int.max)
                     if flush > emitted {
-                        if thoughtGap { onReasoning?("\n\n") }
+                        thought += ChatSession.reason(
+                            Array(bytes[emitted ..< flush]), gap: thoughtGap,
+                            onReasoning)
                         thoughtGap = false
                         reasoned = true
-                        onReasoning?(String(decoding: bytes[emitted ..< flush],
-                                            as: UTF8.self))
                     }
                     emitted = at + thinkClose.count
                 }
@@ -2860,11 +2968,18 @@ public actor ChatSession {
                     }
                     var end = min(toolAt ?? Int.max, n - hold)
                     if let from = nameFrom {
+                        let named = headEnd.isEmpty ? nil
+                            : ChatSession.index(bytes, headEnd, from)
                         if let open = toolAt {
                             emitted = max(emitted, open)
                             nameFrom = nil
-                        } else if markAt == from
-                                    || n - from > ChatSession.nameSpan {
+                        } else if markAt == from {
+                            nameFrom = nil
+                        } else if n - from > ChatSession.nameSpan {
+                            emitted = max(emitted, min(led, n))
+                            nameFrom = nil
+                        } else if let named, named + headEnd.count <= n {
+                            emitted = max(emitted, named + headEnd.count)
                             nameFrom = nil
                         } else {
                             end = min(end, from)
@@ -3024,7 +3139,7 @@ public actor ChatSession {
                     for id in close {
                         bytes.append(contentsOf: backend.tokenBytes(id))
                     }
-                    trace(.inject,
+                    trace(.close,
                           summary: "</think> injected (think \(think))")
                     await backend.settle(cur)
                     fed = await backend.position
@@ -3044,7 +3159,7 @@ public actor ChatSession {
                     for id in close {
                         bytes.append(contentsOf: backend.tokenBytes(id))
                     }
-                    trace(.inject,
+                    trace(.close,
                           summary: "</think> injected (eos inside think)")
                     cur = (try? await backend.extend(close)) ?? backend.eos
                     fed += close.count
@@ -3063,7 +3178,8 @@ public actor ChatSession {
             }
         }
         let whole = Tokenizer.completeUTF8Count(bytes)
-        let readable = min(toolAt ?? whole, whole)
+        let held = headEnd.isEmpty ? whole : nameFrom ?? whole
+        let readable = min(toolAt ?? whole, held, whole)
         if pending == nil, emitted < readable, thinkDecided,
            closeAt != nil || !inThinkRegion {
             var tail = String(decoding: bytes[emitted ..< readable],
@@ -3122,7 +3238,8 @@ public actor ChatSession {
                 answer = answer.trimmingCharacters(
                     in: .whitespacesAndNewlines)
             }
-            history.append(AgentMessage(role: "assistant", content: answer))
+            history.append(AgentMessage(role: "assistant", content: answer,
+                                        reasoning: ChatSession.kept(thought)))
             committedAnswer = answer
         } else {
             preamble = String(decoding: said, as: UTF8.self)
@@ -3147,7 +3264,7 @@ public actor ChatSession {
                   summary: "\(committedAnswer.count) chars",
                   text: committedAnswer)
         }
-        return (pending, preamble, said.count)
+        return (pending, preamble, said.count, ChatSession.kept(thought))
     }
 
     static func steadyRate(_ steps: Int, _ since: Date?) -> Double {
@@ -3246,7 +3363,7 @@ public actor ChatSession {
                          _ tool: Tool?,
                          progress: @escaping @Sendable (ToolProgress) -> Void)
         async -> ToolResult {
-        var result = ToolResult.failed("error: no tool runner")
+        var result = ToolResult.failed("no tool runner")
         if let runner = current.settings.runner {
             if let tool {
                 var given = toolTurn
@@ -3255,7 +3372,7 @@ public actor ChatSession {
                                               given)
             } else {
                 let names = toolSpecs.map { spec in spec.name }
-                result = .failed("error: no tool named "
+                result = .failed("no tool named "
                     + "'\(call.emitted)'. Available tools: "
                     + "\(names.joined(separator: ", ")). If none of them "
                     + "fit, answer the user directly from your own "
@@ -3304,9 +3421,10 @@ public actor ChatSession {
 
     static let toolCut = "\n[The result was cut here, the context of the "
         + "conversation is almost full. Answer from this part.]"
-    static let toolRefused = "error: the result does not fit in what is "
-        + "left of the context of this conversation. Do not call more "
-        + "tools. Answer the user from what you already have."
+    static let toolRefused = ToolStatus.failure(
+        "the result does not fit in what is left of the context of this "
+            + "conversation. Do not call more tools. Answer the user from "
+            + "what you already have.")
 
     private func trimmed(_ result: String, by over: Int) -> String {
         let ids = backend.encode(result)
@@ -3317,11 +3435,27 @@ public actor ChatSession {
             : ChatSession.toolRefused
     }
 
+    private static func reason(_ piece: [UInt8], gap: Bool,
+                               _ onReasoning: (@Sendable (String) -> Void)?)
+        -> [UInt8] {
+        let out = (gap ? Array("\n\n".utf8) : []) + piece
+        if gap { onReasoning?("\n\n") }
+        onReasoning?(String(decoding: piece, as: UTF8.self))
+        return out
+    }
+
+    private static func kept(_ thought: [UInt8]) -> String? {
+        let text = String(decoding: thought, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     private func roundCall(_ call: ToolCall, _ tool: Tool?,
-                           _ preamble: String, _ said: Int) -> RoundCall {
-        RoundCall(preamble: preamble, emitted: call.functionName,
+                           _ step: Step, _ said: Int) -> RoundCall {
+        RoundCall(preamble: step.preamble, emitted: call.functionName,
                   resolved: tool?.name ?? call.functionName,
-                  arguments: sanitizedArgs(call, tool), said: said)
+                  arguments: sanitizedArgs(call, tool), said: said,
+                  thought: step.thought)
     }
 
     private func toolRound(_ call: RoundCall,
@@ -3329,7 +3463,8 @@ public actor ChatSession {
         [
             AgentMessage(role: "assistant", content: call.preamble,
                          toolCalls: [AgentToolCall(
-                             name: call.emitted, arguments: call.arguments)]),
+                             name: call.emitted, arguments: call.arguments)],
+                         reasoning: call.thought),
             AgentMessage(role: "tool", content: result, name: call.resolved),
         ]
     }

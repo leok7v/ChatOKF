@@ -6,6 +6,22 @@ struct HalfMatrix {
     let buf: MTLBuffer
     let k: Int
     let m: Int
+
+    static func halves(_ dev: MTLDevice, _ v: [Float]) -> MTLBuffer {
+        let buf = dev.makeBuffer(length: v.count * 2,
+                                 options: .storageModeShared)!
+        v.withUnsafeBufferPointer { src in
+            var s = vImage_Buffer(
+                data: UnsafeMutableRawPointer(mutating: src.baseAddress!),
+                height: 1, width: vImagePixelCount(v.count),
+                rowBytes: v.count * 4)
+            var d = vImage_Buffer(data: buf.contents(), height: 1,
+                                  width: vImagePixelCount(v.count),
+                                  rowBytes: v.count * 2)
+            _ = vImageConvert_PlanarFtoPlanar16F(&s, &d, 0)
+        }
+        return buf
+    }
 }
 
 enum TowerWeight {
@@ -17,6 +33,23 @@ struct TowerLayer {
     let ln1w, ln1b, outB, ln2w, ln2b, upB, downB: MTLBuffer
     let out, up, down: TowerWeight
     let scale1, scale2: MTLBuffer?
+
+    init(_ at: String, _ f32: (String) throws -> MTLBuffer,
+         out: TowerWeight, up: TowerWeight, down: TowerWeight,
+         scale1: MTLBuffer? = nil, scale2: MTLBuffer? = nil) throws {
+        ln1w = try f32(at + "ln1.weight")
+        ln1b = try f32(at + "ln1.bias")
+        outB = try f32(at + "attn_out.bias")
+        ln2w = try f32(at + "ln2.weight")
+        ln2b = try f32(at + "ln2.bias")
+        upB = try f32(at + "ffn_up.bias")
+        downB = try f32(at + "ffn_down.bias")
+        self.out = out
+        self.up = up
+        self.down = down
+        self.scale1 = scale1
+        self.scale2 = scale2
+    }
 }
 
 struct TowerShape {
@@ -146,15 +179,35 @@ struct TowerBuilder {
         g.kernel(s.curve, [at(x, total)], [.k(total)], grid: .k(total))
     }
 
-    private mutating func attend() {
+    mutating func turned(_ weights: [TowerWeight], _ biases: [MTLBuffer]) {
+        let total = s.rows * s.embd
+        var bound: [Operand] = []
+        for i in 0 ..< 3 {
+            product(weights[i], b.norm, b.more[i], rows: s.rows)
+        }
+        for i in 0 ..< 3 { bound.append(at(b.more[i], total)) }
+        for fixed in biases + [t.ropeCos, t.ropeSin] {
+            bound.append(w.whole(fixed))
+        }
+        bound.append(at(b.qkv, 3 * total))
+        g.kernel(.vitRopeAdjacent, bound,
+                 [.k(s.embd), .k(s.headDim), .k(s.heads), .k(s.rows)],
+                 grid: .k(s.rows * s.heads * (s.headDim / 2)))
+    }
+
+    private mutating func attend(_ spans: [Range<Int>]) {
         let lanes = 16
         let floats = (2 * 32 + lanes) * s.headDim
-        g.kernel(.vitAttn, [at(b.qkv, 3 * s.rows * s.embd),
-                            at(b.ctx, s.rows * s.embd)],
-                 [.k(s.rows), .k(s.embd), .k(s.headDim), .k(s.heads),
-                  .f(1 / Float(s.headDim).squareRoot())],
-                 grid: .k(s.rows), high: .k(s.heads), per: lanes,
-                 tgmem: (floats * 4 + 15) & ~15)
+        for span in spans {
+            let from = span.lowerBound * s.embd
+            let count = span.count * s.embd
+            g.kernel(.vitAttn, [at(b.qkv, 3 * count, skip: 3 * from),
+                                at(b.ctx, count, skip: from)],
+                     [.k(span.count), .k(s.embd), .k(s.headDim), .k(s.heads),
+                      .f(1 / Float(s.headDim).squareRoot())],
+                     grid: .k(span.count), high: .k(s.heads), per: lanes,
+                     tgmem: (floats * 4 + 15) & ~15)
+        }
     }
 
     private mutating func residual(_ shift: MTLBuffer, _ scale: MTLBuffer?) {
@@ -175,8 +228,8 @@ struct TowerBuilder {
         norm(b.x, l.ln1w, l.ln1b, to: b.norm)
     }
 
-    mutating func leave(_ l: TowerLayer) {
-        attend()
+    mutating func leave(_ l: TowerLayer, spans: [Range<Int>]? = nil) {
+        attend(spans ?? [0 ..< s.rows])
         product(l.out, b.ctx, b.tmp, rows: s.rows)
         residual(l.outB, l.scale1)
         norm(b.x, l.ln2w, l.ln2b, to: b.norm)

@@ -59,7 +59,7 @@ extension Tools {
 
     static func runWikipedia(_ args: [ToolArg],
                              _ turn: ToolContext) async -> ToolResult {
-        var result = ToolResult.failed("error: missing 'query' argument")
+        var result = ToolResult.failed("missing 'query' argument")
         if let query = findArg(args, "query"), !query.isEmpty {
             result = await wikipediaQuery(
                 query, simple: isOn(args, "simple"),
@@ -270,7 +270,7 @@ extension Tools {
         async -> ToolResult {
         let wiki = simple ? wikis.simple : wikis.english
         var result = ToolResult.failed(
-            "error: Wikipedia lookup failed (network error)")
+            "Wikipedia lookup failed (network error)")
         if turn.budget.exhausted {
             turn.report("wikipedia_query \"\(query)\": the turn's reading "
                         + "budget is spent")
@@ -281,7 +281,7 @@ extension Tools {
                 if !succeeded(got.status) {
                     turn.report("wikipedia_query \"\(query)\" -> "
                                 + "HTTP \(got.status)")
-                    result = .failed("error: Wikipedia lookup failed "
+                    result = .failed("Wikipedia lookup failed "
                                      + "(HTTP \(got.status))")
                 } else if let page = got.page {
                     result = await article(page, wiki: wiki, query: query,
@@ -416,7 +416,7 @@ extension Tools {
     }
 
     package static func news(_ topic: String?) async -> ToolResult {
-        var result = ToolResult.failed("error: news request failed")
+        var result = ToolResult.failed("news request failed")
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.timeZone = TimeZone(identifier: "UTC")

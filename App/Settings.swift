@@ -875,6 +875,15 @@ struct SettingsView: View {
                 hairline
                 reasoningEffortRow
             }
+            if let kept = model.thoughtsKeptByDefault {
+                hairline
+                switchRow("Preserve Thinking",
+                          "Keeps the thinking of earlier answers in the "
+                          + "conversation. Fills memory sooner.", Binding(
+                    get: { model.keptThoughts ?? kept },
+                    set: { on in model.keptThoughts = on }
+                ))
+            }
             hairline
             switchRow("Export Reasoning",
                       "Keep the thinking in exported transcripts.",

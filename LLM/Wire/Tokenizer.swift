@@ -16,6 +16,7 @@ package struct Tokenizer: Sendable {
     private let wholeFirst: Bool
     package let eosId: Int32
     package private(set) var eosIds: Set<Int32>
+    package let bosToken: String
 
     package init(modelsDir: URL) throws {
         let url = modelsDir.appendingPathComponent("tokenizer.json")
@@ -66,6 +67,7 @@ package struct Tokenizer: Sendable {
         self.wholeFirst = false
         self.eosId = v["<|im_end|>"] ?? 0
         self.eosIds = [self.eosId]
+        self.bosToken = ""
         addStops(Tokenizer.stopIds(besideSet: modelsDir))
     }
 
@@ -146,8 +148,13 @@ package struct Tokenizer: Sendable {
         self.eosId = Int32(stops?.first
             ?? (g.int("tokenizer.ggml.eos_token_id") ?? 0))
         self.eosIds = Set((stops ?? [Int(self.eosId)]).map(Int32.init))
+        let bos = g.int("tokenizer.ggml.bos_token_id") ?? -1
+        let opens = g.bool("tokenizer.ggml.add_bos_token") ?? false
+        self.bosToken = opens && tokens.indices.contains(bos)
+            ? tokens[bos] : ""
         addStops((g.ints("tokenizer.ggml.eos_token_ids") ?? [])
             .map(Int32.init))
+        addStops([Int32(g.int("tokenizer.ggml.eot_token_id") ?? -1)])
         addStops([specialSet.contains(Tokenizer.endOfText)
             ? (v[Tokenizer.endOfText] ?? -1) : -1])
         addStops(Tokenizer.stopIds(
@@ -301,6 +308,4 @@ package struct StreamDecoder {
     }
 }
 
-extension Tokenizer: Tokenizing {
-    package var bosToken: String { "" }
-}
+extension Tokenizer: Tokenizing {}

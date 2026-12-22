@@ -437,6 +437,7 @@ struct MetalGraphTests {
             ("gemma audio",
              shared + MetalGraphTests.numbers(GemmaAudioSlot.self)),
             ("qwen4", MetalGraphTests.numbers(Q4Slot.self) + layers),
+            ("muse", MetalGraphTests.numbers(MuseSlot.self)),
         ]
         for (name, slots) in graphs {
             #expect(slots == Array(0 ..< slots.count), "the graph of \(name)")

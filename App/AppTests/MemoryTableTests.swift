@@ -1,3 +1,4 @@
+import LLM
 import XCTest
 @testable import Chat
 @testable import ChatOKF
@@ -21,7 +22,7 @@ final class MemoryTableTests: XCTestCase {
             let ram = row.gb << 30
             let said = "\(row.gb) GB"
             let budget = ParkBudget(free: Int.max, ram: ram)
-            XCTAssertEqual(Session.chatFloorMB(row.gb), row.floor, said)
+            XCTAssertEqual(MemoryFloor.chatMB(row.gb), row.floor, said)
             XCTAssertEqual(Session.warmRoom(ram), row.warm, said)
             XCTAssertNil(budget.refusal(for: row.park), said)
             XCTAssertNotNil(budget.refusal(for: row.park + 1), said)

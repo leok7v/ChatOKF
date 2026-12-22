@@ -405,7 +405,11 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
                effort: reasoningEffort, maxTokens: maxTokens,
                maxReasoning: maxReasoning, softReasoning: softReasoning,
                overthink: overthink, seed: seedVal, runner: toolRunner,
-               context: contextVal))
+               context: contextVal,
+               shift: ModelTraits.shift(ModelTraits.of(file: arg1).name),
+               readGuard: MemoryFloor.readGuard,
+               chatGuard: MemoryFloor.chatGuard,
+               shiftGuard: MemoryFloor.softGuard))
 }
 
 @MainActor func runChat(_ loaded: LoadedChat) async throws {
@@ -417,6 +421,18 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
     if let pkVal { try await primeOrCook(session, pkVal) }
     if let drill = memoryDrill {
         await drill.open(importing: args.value("--import"))
+        if LongChat.on, drill.long.judges(thinking: enableThinking),
+           let side = try loaded.backend.context() {
+            drill.long.judged(by: Judge(backend: side,
+                                        template: loaded.template,
+                                        vocabSize: loaded.vocabCount))
+        }
+        if ModelTraits.of(file: arg1).brief, Flags.on("judge-aside"),
+           let side = try loaded.backend.context() {
+            drill.memories.noteJudge = Judge(backend: side,
+                                             template: loaded.template,
+                                             vocabSize: loaded.vocabCount)
+        }
     }
     if let script = args.value("--script") {
         await runScript(loaded, script)
@@ -425,18 +441,27 @@ func benchIds(_ encode: (String) -> [Int32]) -> [Int32] {
         + "\(templateSupportsThinking(loaded.template)), soft tokens "
         + "\(await session.supportsSoftTokens()), tools "
         + "\(toolRunner?.tools.count ?? 0)\n")
-    var index = 0
     if !turnArgs.isEmpty {
-        for turn in turnArgs {
-            await runTurn(session, loaded, turn, index)
-            index += 1
+        let fills = turnArgs.prefix { turn in askedBack(turn) == nil }.count
+        let fillDir = Flags.value("fill-dir").flatMap { path in
+            path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true)
+        }
+        let resumed = await resumedFill(session, fillDir)
+        let script = scripted(turnArgs, fills: fills, resumed: resumed)
+        for line in script.fills {
+            await runLine(session, loaded, line.text, line.index)
+        }
+        if !resumed, let fillDir { await parkFill(session, fillDir) }
+        for line in script.asks {
+            await runLine(session, loaded, line.text, line.index)
         }
     } else {
         err("enter messages (Ctrl-D to end):\n")
+        var index = 0
         var line = readLine(strippingNewline: true)
         while let text = line, text != "/quit" {
             if !text.isEmpty {
-                await runTurn(session, loaded, text, index)
+                await runLine(session, loaded, text, index)
                 index += 1
             }
             line = readLine(strippingNewline: true)
@@ -461,9 +486,82 @@ struct TurnRecord {
     var content = ""
 }
 
+let fillStamp = "fill"
+
+@MainActor func resumedFill(_ session: ChatSession, _ dir: URL?) async
+    -> Bool {
+    var out = Fill.fresh
+    if let dir, FileManager.default.fileExists(
+        atPath: dir.appendingPathComponent("state").path) {
+        let state = (try? await session.resume(
+            from: dir.appendingPathComponent("state"), stamp: fillStamp))
+            ?? false
+        let window = state && memoryDrill.map { drill in
+            drill.load(from: dir.appendingPathComponent("window.json"))
+        } ?? state
+        out = fill(state: state, window: window)
+        err("[fill] \(out) from \(dir.path)\n")
+    }
+    if out == .torn {
+        err("[fill] the state resumed and window.json did not load. Remove "
+            + "the folder, or run with the --memories of the park.\n")
+        exit(2)
+    }
+    return out == .resumed
+}
+
+@MainActor func parkFill(_ session: ChatSession, _ dir: URL) async {
+    let state = dir.appendingPathComponent("state")
+    try? FileManager.default.createDirectory(
+        at: state, withIntermediateDirectories: true)
+    let parked = (try? await session.park(to: state, stamp: fillStamp)) != nil
+    let saved = memoryDrill.map { drill in
+        drill.save(to: dir.appendingPathComponent("window.json"))
+    } ?? true
+    err("[fill] parked \(parked), window \(saved) at \(dir.path)\n")
+}
+
+let askBackMark = "?? "
+let thinkBackMark = "??+ "
+
+func askedBack(_ user: String) -> (text: String, thinks: Bool)? {
+    var out: (text: String, thinks: Bool)? = nil
+    if Flags.on("ask-back") {
+        if user.hasPrefix(thinkBackMark) {
+            out = (String(user.dropFirst(thinkBackMark.count)), true)
+        } else if user.hasPrefix(askBackMark) {
+            out = (String(user.dropFirst(askBackMark.count)), false)
+        }
+    }
+    return out
+}
+
+@MainActor func runLine(_ session: ChatSession, _ loaded: LoadedChat,
+                        _ user: String, _ index: Int) async {
+    if let asked = askedBack(user) {
+        await askBack(session, loaded, asked, index)
+    } else {
+        await runTurn(session, loaded, user, index)
+    }
+}
+
+@MainActor private func askBack(_ session: ChatSession, _ loaded: LoadedChat,
+                                _ asked: (text: String, thinks: Bool),
+                                _ index: Int) async {
+    let drill = memoryDrill
+    let held = drill?.long.held()
+    await withThought(session, asked.thinks) {
+        await runTurn(session, loaded, asked.text, index, back: true)
+    }
+    let taken = await session.takeBack()
+    if let drill, let held { drill.long.restore(held) }
+    err("[ask-back] took back \(taken) message(s)\n")
+}
+
 @discardableResult
 @MainActor func runTurn(_ session: ChatSession, _ loaded: LoadedChat,
-                        _ user: String, _ index: Int) async -> TurnRecord {
+                        _ user: String, _ index: Int,
+                        back: Bool = false) async -> TurnRecord {
     var record = TurnRecord()
     let t0 = Date()
     let reasoning = Acc()
@@ -537,7 +635,8 @@ struct TurnRecord {
         if let letters, let row = first.value {
             reportLetters(loaded, letters, row)
         }
-        if let drill = memoryDrill {
+        if !back, let drill = memoryDrill {
+            await drill.long.answered(user, content)
             await drilled(drill, session, user, content)
         }
     }

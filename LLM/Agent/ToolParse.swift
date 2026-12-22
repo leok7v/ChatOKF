@@ -32,6 +32,8 @@ extension Tools {
             result = parseJSON(block)
         } else if let gemma = parseGemma(block, most) {
             result = gemma
+        } else if let invoke = parseInvoke(String(block), most) {
+            result = invoke
         } else if let fn = functionName(cs) {
             result = ToolCall(functionName: fn.name,
                               params: foldArgPairs(params(cs, fn.next, most)),
@@ -50,6 +52,49 @@ extension Tools {
             if parts.count == 3 { out = String(parts[1]) }
         } else {
             out = parse(Substring(body))?.functionName
+        }
+        return out
+    }
+
+    private static let invokeOpener = "invoke name=\""
+
+    static func parseInvoke(_ text: String, _ most: Int) -> ToolCall? {
+        var result: ToolCall? = nil
+        if let head = text.range(of: invokeOpener),
+           let lt = text[..<head.lowerBound].lastIndex(of: "<"),
+           let end = text.range(of: "\">",
+                                range: head.upperBound ..< text.endIndex) {
+            let space = String(text[text.index(after: lt)
+                                    ..< head.lowerBound])
+            let name = String(text[head.upperBound ..< end.lowerBound])
+            let plain = !space.contains { c in
+                c == ">" || c == "<" || blanks.contains(c)
+            }
+            if plain, !name.isEmpty {
+                result = ToolCall(
+                    functionName: name,
+                    params: invokeArgs(text[end.upperBound...], space, most),
+                    rawBlock: text)
+            }
+        }
+        return result
+    }
+
+    private static func invokeArgs(_ body: Substring, _ space: String,
+                                   _ most: Int) -> [ToolArg] {
+        let open = "<" + space + "parameter name=\""
+        let shut = "</" + space + "parameter>"
+        var out: [ToolArg] = []
+        var rest = body
+        while out.count < most, let at = rest.range(of: open),
+              let end = rest.range(of: "\">",
+                                   range: at.upperBound ..< rest.endIndex),
+              let close = rest.range(
+                  of: shut, range: end.upperBound ..< rest.endIndex) {
+            out.append(ToolArg(
+                name: String(rest[at.upperBound ..< end.lowerBound]),
+                value: String(rest[end.upperBound ..< close.lowerBound])))
+            rest = rest[close.upperBound...]
         }
         return out
     }

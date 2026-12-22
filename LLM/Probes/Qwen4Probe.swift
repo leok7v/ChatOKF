@@ -71,30 +71,4 @@ package enum Qwen4Probe {
             + "\(found.sets) with another set of experts than a decode, "
             + "\(found.orders) with another order"
     }
-
-    package static func drafter(path: String, prompt: String) throws
-        -> String {
-        let engine = Qwen4Engine(try QwenModel(path: path))
-        let head = try Family.reference(of: engine)
-        var last: [Float] = []
-        for id in try ids(path, prompt) {
-            last = head.follow(id, on: engine, behind: 0).logits
-        }
-        let anchor = Int32(Vectors.argmax(last))
-        var cur = anchor
-        var greedy: [Int32] = []
-        while greedy.count < head.size - 1 {
-            cur = engine.decode(cur)
-            greedy.append(cur)
-        }
-        let drafted = head.draft(anchor: anchor, count: head.size - 1,
-                                 rows: nil, along: []).ids
-        var accepted = 0
-        while accepted < drafted.count
-              && drafted[accepted] == greedy[accepted] {
-            accepted += 1
-        }
-        return "anchor \(anchor) greedy \(greedy) drafted \(drafted) "
-            + "accepted \(accepted) of \(drafted.count)"
-    }
 }

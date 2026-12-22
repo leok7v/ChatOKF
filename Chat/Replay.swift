@@ -8,10 +8,13 @@ public struct PlannedTurn: Sendable {
     public let soft: URL?
     public let images: [CGImage]
     public let rounds: [LaidRound]
+    public let said: String
 
     public init(prompt: String, answer: String, soft: URL?,
-                images: [CGImage], rounds: [LaidRound] = []) {
+                images: [CGImage], rounds: [LaidRound] = [],
+                said: String = "") {
         self.rounds = rounds
+        self.said = said
         self.prompt = prompt
         self.answer = answer
         self.soft = soft
@@ -99,7 +102,7 @@ extension Session {
                             == Session.towerFamily(loaded) {
                             turns.append(PlannedTurn(
                                 prompt: m.laid, answer: answer, soft: soft,
-                                images: [], rounds: rounds))
+                                images: [], rounds: rounds, said: m.text))
                         } else {
                             needs = model
                         }
@@ -117,7 +120,7 @@ extension Session {
                 } else {
                     turns.append(PlannedTurn(prompt: m.laid, answer: answer,
                                              soft: nil, images: m.images,
-                                             rounds: rounds))
+                                             rounds: rounds, said: m.text))
                 }
             }
             i += 1
@@ -171,6 +174,9 @@ extension Session {
                     job.cancel()
                 }
                 let tokens = try await session.replay(laid)
+                await rewindow(turns.map { turn in
+                    (turn.said, turn.answer)
+                }, session)
                 Diag.shared.report(.load, String(
                     format: "[replay] %d turn(s), %d tokens in %.1fs",
                     turns.count, tokens, Date().timeIntervalSince(t0)))

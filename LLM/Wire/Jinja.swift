@@ -29,8 +29,10 @@ package protocol JinjaHost {
 }
 
 package func jinjaRender(_ tmpl: String, host: JinjaHost,
-                        vars: [(String, JinjaValue)]) throws -> String {
+                        vars: [(String, JinjaValue)],
+                        now: Date = Date()) throws -> String {
     let engine = JinjaEngine(tmpl, host)
+    engine.now = now
     for (name, value) in vars {
         engine.vars[name] = value
     }
@@ -110,6 +112,7 @@ private final class JinjaEngine {
     private let host: JinjaHost
     private let src: [UInt8]
     var vars: [String: JinjaValue] = [:]
+    var now = Date()
     private var dicts: [Box] = []
     private var macros: [Macro] = []
     private var out: [UInt8] = []
@@ -623,15 +626,22 @@ private final class JinjaEngine {
         return it
     }
 
+    private func folded(_ v: JinjaValue, _ exact: Bool) -> JinjaValue {
+        var result = v
+        if case .str(let s) = v, !exact { result = .str(s.lowercased()) }
+        return result
+    }
+
     private func filterSort(_ v: JinjaValue, _ attr: JinjaValue,
-                            _ rev: Bool) -> JinjaValue {
+                            _ rev: Bool, exact: Bool) -> JinjaValue {
         var items = listItems(materialize(v))
         var i = 1
         while i < items.count {
             let cur = items[i]
-            let ck = sortKey(cur, attr)
+            let ck = folded(sortKey(cur, attr), exact)
             var j = i - 1
-            while j >= 0 && sortShift(sortKey(items[j], attr), ck, rev) {
+            while j >= 0 && sortShift(
+                folded(sortKey(items[j], attr), exact), ck, rev) {
                 items[j + 1] = items[j]
                 j -= 1
             }
@@ -646,10 +656,12 @@ private final class JinjaEngine {
         rev ? cmpJv(a, b) < 0 : cmpJv(a, b) > 0
     }
 
-    private func filterUnique(_ v: JinjaValue) -> JinjaValue {
+    private func filterUnique(_ v: JinjaValue, exact: Bool) -> JinjaValue {
         var items: [JinjaValue] = []
         for e in listItems(materialize(v)) {
-            let seen = items.contains(where: { x in jvEq(x, e) })
+            let seen = items.contains(where: { x in
+                jvEq(folded(x, exact), folded(e, exact))
+            })
             if !seen { items.append(e) }
         }
         return .list(items)
@@ -719,7 +731,7 @@ private final class JinjaEngine {
 
     private func filterGroupby(_ v: JinjaValue,
                                _ attr: JinjaValue) -> JinjaValue {
-        let sorted = listItems(filterSort(v, attr, false))
+        let sorted = listItems(filterSort(v, attr, false, exact: true))
         var groups: [JinjaValue] = []
         var i = 0
         while i < sorted.count {
@@ -847,7 +859,11 @@ private final class JinjaEngine {
             case "\n": emit("\\n")
             case "\r": emit("\\r")
             case "\t": emit("\\t")
-            default: emit(String(ch))
+            case "\u{08}": emit("\\b")
+            case "\u{0C}": emit("\\f")
+            default:
+                emit(ch.value < 0x20 ? String(format: "\\u%04x", ch.value)
+                                     : String(ch))
             }
         }
         emit("\"")
@@ -1012,8 +1028,11 @@ private final class JinjaEngine {
         case "reverse": result = reverseSeq(v)
         case "sort":
             result = filterSort(v, kwGet(ca, "attribute"),
-                                truthy(kwGet(ca, "reverse")))
-        case "unique": result = filterUnique(v)
+                                truthy(kwGet(ca, "reverse")),
+                                exact: truthy(kwGet(ca, "case_sensitive")))
+        case "unique":
+            result = filterUnique(
+                v, exact: truthy(kwGet(ca, "case_sensitive")))
         case "min": result = filterMinMax(v, false)
         case "max": result = filterMinMax(v, true)
         case "sum": result = .int(filterSum(v))
@@ -1114,12 +1133,28 @@ private final class JinjaEngine {
         }
     }
 
+    private func same(_ a: JinjaValue, _ b: JinjaValue) -> Bool {
+        var result = false
+        switch (a, b) {
+        case (.bool(let x), .bool(let y)): result = x == y
+        case (.int(let x), .int(let y)): result = x == y
+        case (.str(let x), .str(let y)): result = x == y
+        case (.node(let x, let s), .node(let y, let t)):
+            result = x == y && s == t
+        case (.none, .none): result = true
+        default: result = false
+        }
+        return result
+    }
+
     private func compareTest(_ v: JinjaValue, _ name: String,
                              _ arg: JinjaValue,
                              _ hasArg: Bool) throws -> Bool {
         var result = false
-        if !hasArg && isComparisonName(name) {
+        if !hasArg && (isComparisonName(name) || name == "sameas") {
             try unsupported("test", name)
+        } else if name == "sameas" {
+            result = same(v, arg)
         } else if name == "equalto" || name == "eq" {
             result = jvEq(v, arg)
         } else if name == "ne" {
@@ -1242,7 +1277,7 @@ private final class JinjaEngine {
     private func strftimeNow(_ fmt: String) -> String {
         let cal = Calendar.current
         let c = cal.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second], from: Date())
+            [.year, .month, .day, .hour, .minute, .second], from: now)
         var out = ""
         let chars = Array(fmt)
         var i = 0
@@ -1682,8 +1717,17 @@ private final class JinjaEngine {
         if neg { lex() }
         let nm = text
         lex()
-        let r = try doTest(v, nm, .undefined, false)
+        let given = (nm == "sameas" || isComparisonName(nm)) && atOperand()
+        let arg = given ? try evalPostfix() : JinjaValue.undefined
+        let r = try doTest(v, nm, arg, given)
         return .bool(r != neg)
+    }
+
+    private func atOperand() -> Bool {
+        let word = kind == .id && !isId("else") && !isId("or")
+            && !isId("and")
+        return word || kind == .str || kind == .int || kind == .real
+            || isOp("(") || isOp("[") || isOp("{")
     }
 
     private func atCmpOp() -> Bool {

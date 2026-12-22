@@ -135,6 +135,8 @@ final class ChatWireTests: XCTestCase {
         XCTAssertEqual(w.toolCallOpen, "<|content_invoke_tool_json|>")
         XCTAssertEqual(w.toolCallClose, "<|end_message|>")
         XCTAssertTrue(w.nameLeads)
+        XCTAssertEqual(w.lead, "")
+        XCTAssertEqual(w.headEnd, "")
         XCTAssertEqual(w.turnOpen, "<|message_user|><|content_text|>")
         XCTAssertEqual(w.turnClose, "<|end_message|>")
         XCTAssertTrue(w.derivedReasoning)
@@ -225,6 +227,31 @@ final class ChatWireTests: XCTestCase {
         XCTAssertTrue(ChatWire.derive(t).reasons(template: t))
         XCTAssertTrue(templateSupportsThinking(t),
                       "gemma's reasoning capability is still invisible")
+    }
+
+    func testThinkingWithUnreadMarkersFailsTheLoadByName() {
+        let t = "{% for m in messages %}"
+            + "<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
+            + "{% endfor %}{% if add_generation_prompt %}"
+            + "<|im_start|>assistant\n"
+            + "{% if enable_thinking %}<reason>\n{% endif %}{% endif %}"
+        let named = WireErr.unreadThinking(file: "planted.gguf")
+        XCTAssertThrowsError(try ChatWire.check(t, file: "planted.gguf")) {
+            error in
+            XCTAssertEqual("\(error)", "\(named)")
+        }
+    }
+
+    func testTemplateThatDoesNotThinkLoads() {
+        XCTAssertNoThrow(try ChatWire.check(silent, file: "silent.gguf"))
+    }
+
+    func testEveryShippedTemplateLoads() throws {
+        for name in ["bonsai25-27b", "gemma4", "inkling2", "muse-glimmer",
+                     "qwen35", "qwen4", "qwen4-file"] {
+            XCTAssertNoThrow(try ChatWire.check(try fixture(name),
+                                                file: name), name)
+        }
     }
 
     // The dense-Qwen3 shape (a baked CLOSED empty block, enable_thinking

@@ -73357,6 +73357,191 @@
         }
       }
     },
+    "Runs from the Unsloth GGUF quantization, re-hosted as one file with the draft head and the vision encoder inside, on our own engine in Swift. No weight is changed. Your use of the model is also subject to the Muse Glimmer Usage Policy of Meta." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يعمل من تكميم GGUF من Unsloth، أُعيدت استضافته كملف واحد يتضمن رأس المسودة ومُرمِّز الرؤية، على محركنا الخاص المكتوب بلغة Swift. لم يُغيَّر أي وزن. يخضع استخدامك للنموذج أيضًا لسياسة الاستخدام Muse Glimmer Usage Policy من Meta."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работи с GGUF квантуването на Unsloth, качено повторно като един файл с черновата глава и визуалния енкодер вътре, на нашия собствен двигател на Swift. Нито едно тегло не е променено. Използването на модела от вас се подчинява и на правилата за използване Muse Glimmer Usage Policy на Meta."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Běží na kvantizaci GGUF od Unsloth, znovu nahrané jako jeden soubor s hlavou konceptu a vizuálním kodérem uvnitř, na našem vlastním enginu ve Swiftu. Žádná váha není změněna. Vaše používání modelu se řídí také zásadami používání Muse Glimmer Usage Policy společnosti Meta."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kører på Unsloths GGUF-kvantisering, genudgivet som én fil med draft-hovedet og visionsencoderen indeni, på vores egen motor i Swift. Ingen vægt er ændret. Din brug af modellen er også underlagt Metas brugspolitik Muse Glimmer Usage Policy."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Läuft mit der GGUF-Quantisierung von Unsloth, neu bereitgestellt als eine Datei mit Draft-Head und Vision-Encoder darin, auf unserer eigenen Engine in Swift. Kein Gewicht ist verändert. Ihre Nutzung des Modells unterliegt außerdem der Nutzungsrichtlinie Muse Glimmer Usage Policy von Meta."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Εκτελείται από τον κβαντισμό GGUF της Unsloth, αναδημοσιευμένο ως ένα αρχείο με την κεφαλή προσχεδίου και τον κωδικοποιητή όρασης μέσα, στη δική μας μηχανή σε Swift. Κανένα βάρος δεν έχει αλλάξει. Η χρήση του μοντέλου από εσάς υπόκειται επίσης στην πολιτική χρήσης Muse Glimmer Usage Policy της Meta."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funciona con la cuantización GGUF de Unsloth, realojada como un solo archivo con la cabeza de borrador y el codificador de visión dentro, en nuestro propio motor en Swift. No se cambia ningún peso. Tu uso del modelo también está sujeto a la política de uso Muse Glimmer Usage Policy de Meta."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Töötab Unslothi GGUF-kvantimisel, mis on uuesti üles laaditud ühe failina koos mustandipea ja nägemiskodeerijaga, meie enda Swiftis kirjutatud mootoril. Ühtegi kaalu pole muudetud. Mudeli kasutamisele kehtib ka Meta kasutuspoliitika Muse Glimmer Usage Policy."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toimii Unslothin GGUF-kvantisoinnilla, julkaistu uudelleen yhtenä tiedostona luonnospään ja näkökooderin kanssa, omalla Swiftillä tehdyllä moottorillamme. Yhtään painoa ei ole muutettu. Mallin käyttöäsi koskee myös Metan käyttökäytäntö Muse Glimmer Usage Policy."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fonctionne à partir de la quantification GGUF d'Unsloth, rehébergée en un seul fichier avec la tête de brouillon et l'encodeur visuel inclus, sur notre propre moteur en Swift. Aucun poids n'est modifié. Votre utilisation du modèle est aussi soumise à la politique d'utilisation Muse Glimmer Usage Policy de Meta."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsloth के GGUF क्वांटाइज़ेशन से चलता है, जिसे ड्राफ़्ट हेड और विज़न एनकोडर के साथ एक फ़ाइल के रूप में दोबारा होस्ट किया गया है, और यह Swift में हमारे अपने इंजन पर चलता है। कोई वेट नहीं बदला गया है। मॉडल का आपका उपयोग Meta की उपयोग नीति Muse Glimmer Usage Policy के भी अधीन है।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokreće se iz Unslothove GGUF kvantizacije, ponovno objavljene kao jedna datoteka s glavom za nacrte i vizualnim koderom unutra, na našem vlastitom pogonu u Swiftu. Nijedna težina nije promijenjena. Vaša upotreba modela podliježe i Metinim pravilima upotrebe Muse Glimmer Usage Policy."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az Unsloth GGUF-kvantálásából fut, egyetlen fájlként újra közzétéve, benne a vázlatfejjel és a látáskódolóval, a saját Swift-motorunkon. Egyetlen súly sem változott. A modell használatára a Meta Muse Glimmer Usage Policy használati szabályzata is vonatkozik."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berjalan dari kuantisasi GGUF Unsloth, di-hosting ulang sebagai satu file dengan kepala draf dan encoder visi di dalamnya, di mesin kami sendiri dalam Swift. Tidak ada bobot yang diubah. Penggunaan model oleh Anda juga tunduk pada kebijakan penggunaan Muse Glimmer Usage Policy dari Meta."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Funziona con la quantizzazione GGUF di Unsloth, ripubblicata come un unico file con la testa di bozza e l'encoder visivo all'interno, sul nostro motore in Swift. Nessun peso è modificato. Il tuo uso del modello è soggetto anche alla politica d'uso Muse Glimmer Usage Policy di Meta."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsloth による GGUF 量子化版で動作します。ドラフトヘッドとビジョンエンコーダを含む 1 つのファイルとして再ホストし、Swift で書いた独自のエンジンで実行します。重みは一切変更していません。モデルの利用には Meta の利用ポリシー Muse Glimmer Usage Policy も適用されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsloth의 GGUF 양자화로 실행됩니다. 드래프트 헤드와 비전 인코더를 포함한 하나의 파일로 다시 호스팅했으며, Swift로 작성한 자체 엔진에서 실행합니다. 가중치는 전혀 변경하지 않았습니다. 모델 사용에는 Meta의 사용 정책 Muse Glimmer Usage Policy도 적용됩니다."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Veikia naudojant Unsloth GGUF kvantavimą, perkeltą į vieną failą su juodraščio galva ir vaizdo koduotuvu viduje, mūsų pačių Swift variklyje. Nė vienas svoris nepakeistas. Jūsų naudojimuisi modeliu taip pat taikoma Meta naudojimo politika Muse Glimmer Usage Policy."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Darbojas ar Unsloth GGUF kvantējumu, pārpublicētu kā vienu failu ar melnraksta galvu un vizuālo kodētāju iekšā, mūsu pašu Swift dzinējā. Neviens svars nav mainīts. Uz jūsu modeļa lietošanu attiecas arī Meta lietošanas politika Muse Glimmer Usage Policy."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Draait op de GGUF-quantisatie van Unsloth, opnieuw gehost als één bestand met de draft-head en de vision-encoder erin, op onze eigen engine in Swift. Geen enkel gewicht is gewijzigd. Op je gebruik van het model is ook het gebruiksbeleid Muse Glimmer Usage Policy van Meta van toepassing."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Działa na kwantyzacji GGUF od Unsloth, udostępnionej ponownie jako jeden plik z głowicą szkicową i koderem wizyjnym w środku, na naszym własnym silniku w Swift. Żadna waga nie jest zmieniona. Twoje korzystanie z modelu podlega także zasadom użytkowania Muse Glimmer Usage Policy firmy Meta."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Executado a partir da quantização GGUF da Unsloth, republicada como um único arquivo com a cabeça de rascunho e o codificador de visão dentro, em nosso próprio mecanismo em Swift. Nenhum peso foi alterado. Seu uso do modelo também está sujeito à política de uso Muse Glimmer Usage Policy da Meta."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rulează din cuantizarea GGUF de la Unsloth, republicată ca un singur fișier cu capul de ciornă și encoderul vizual înăuntru, pe propriul nostru motor în Swift. Nicio pondere nu este schimbată. Utilizarea modelului de către tine este supusă și politicii de utilizare Muse Glimmer Usage Policy a Meta."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Работает на квантовании GGUF от Unsloth, перевыложенном одним файлом с головой черновика и визуальным кодировщиком внутри, на нашем собственном движке на Swift. Ни один вес не изменён. На ваше использование модели распространяется также политика использования Muse Glimmer Usage Policy компании Meta."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beží na kvantizácii GGUF od Unsloth, znova nahranej ako jeden súbor s hlavou konceptu a vizuálnym kódovačom vnútri, na našom vlastnom engine vo Swifte. Žiadna váha nie je zmenená. Vaše používanie modelu sa riadi aj zásadami používania Muse Glimmer Usage Policy spoločnosti Meta."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Teče na kvantizaciji GGUF od Unsloth, ponovno objavljeni kot ena datoteka z glavo osnutka in vizualnim kodirnikom, na našem lastnem pogonu v Swiftu. Nobena utež ni spremenjena. Za vašo uporabo modela velja tudi Metin pravilnik o uporabi Muse Glimmer Usage Policy."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Körs från Unsloths GGUF-kvantisering, publicerad på nytt som en fil med utkasthuvudet och visionskodaren inuti, på vår egen motor i Swift. Ingen vikt är ändrad. Din användning av modellen omfattas också av Metas användningspolicy Muse Glimmer Usage Policy."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsloth GGUF nicemlemesinden, taslak başlığı ve görüntü kodlayıcısı içinde olmak üzere tek dosya olarak yeniden yayımlanmış haliyle, Swift ile yazılmış kendi motorumuzda çalışır. Hiçbir ağırlık değiştirilmemiştir. Modeli kullanımınız ayrıca Meta'nın Muse Glimmer Usage Policy kullanım politikasına tabidir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Працює на квантуванні GGUF від Unsloth, перевикладеному одним файлом із головою чернетки та візуальним енкодером усередині, на нашому власному рушії на Swift. Жодну вагу не змінено. На ваше використання моделі поширюється також політика використання Muse Glimmer Usage Policy компанії Meta."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chạy từ bản lượng tử hóa GGUF của Unsloth, được lưu trữ lại thành một tệp có đầu nháp và bộ mã hóa thị giác bên trong, trên công cụ viết bằng Swift của chính chúng tôi. Không trọng số nào bị thay đổi. Việc bạn sử dụng mô hình cũng tuân theo chính sách sử dụng Muse Glimmer Usage Policy của Meta."
+          }
+        }
+      }
+    },
     "Runs from the Unsloth GGUF quantization, re-hosted as one file with the draft head and the vision encoder inside, on our own engine in Swift. The text model's weights are unchanged; the draft head's projections are rounded to 8 bits." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -90928,6 +91113,191 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Suy nghĩ trước mỗi câu trả lời. Nhanh trong các cuộc trò chuyện dài."
+          }
+        }
+      }
+    },
+    "Thinks before every answer. Reads pictures and video." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يفكر قبل كل إجابة. يقرأ الصور والفيديو."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Мисли преди всеки отговор. Чете изображения и видео."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Přemýšlí před každou odpovědí. Čte obrázky a video."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tænker før hvert svar. Læser billeder og video."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denkt vor jeder Antwort nach. Liest Bilder und Video."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Σκέφτεται πριν από κάθε απάντηση. Διαβάζει εικόνες και βίντεο."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Razona antes de cada respuesta. Lee imágenes y vídeo."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mõtleb enne iga vastust. Loeb pilte ja videot."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajattelee ennen jokaista vastausta. Lukee kuvia ja videota."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réfléchit avant chaque réponse. Lit les images et la vidéo."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हर जवाब से पहले सोचता है। इमेज और वीडियो पढ़ता है।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Razmišlja prije svakog odgovora. Čita slike i video."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minden válasz előtt gondolkodik. Képeket és videót olvas."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berpikir sebelum setiap jawaban. Membaca gambar dan video."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ragiona prima di ogni risposta. Legge immagini e video."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "毎回考えてから回答します。画像とビデオを読み取ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "매번 답하기 전에 생각합니다. 이미지와 비디오를 읽습니다."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mąsto prieš kiekvieną atsakymą. Skaito vaizdus ir vaizdo įrašus."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Domā pirms katras atbildes. Lasa attēlus un video."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denkt na voor elk antwoord. Leest afbeeldingen en video."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Myśli przed każdą odpowiedzią. Czyta obrazy i wideo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pensa antes de cada resposta. Lê imagens e vídeo."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gândește înainte de fiecare răspuns. Citește imagini și video."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Думает перед каждым ответом. Читает изображения и видео."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Premýšľa pred každou odpoveďou. Číta obrázky a video."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Razmišlja pred vsakim odgovorom. Bere slike in video."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tänker före varje svar. Läser bilder och video."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Her yanıttan önce düşünür. Görüntüleri ve videoyu okur."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Думає перед кожною відповіддю. Читає зображення та відео."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suy nghĩ trước mỗi câu trả lời. Đọc hình ảnh và video."
           }
         }
       }

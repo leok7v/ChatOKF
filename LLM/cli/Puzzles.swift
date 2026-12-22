@@ -28,7 +28,7 @@ func runPuzzleGate(_ args: CommandArgs) async {
     let model = args.rest.first ?? ""
     let cap = capVal ?? 4096
     var status: Int32 = 0
-    if !isModelFile(model) {
+    if !ModelFile.isModel(model) {
         err("usage: chatokf-cli <model.gguf> --puzzle-gate [label] "
             + "[--json out.json], -n caps the turn, --quick-after N "
             + "presses Quick Answer after N reasoning pieces\n")
@@ -293,7 +293,7 @@ enum RecallBench {
     RecallBench.style = args.value("--ask") ?? "cloze"
     let model = args.rest.first ?? ""
     var status: Int32 = 0
-    if !isModelFile(model) {
+    if !ModelFile.isModel(model) {
         err("usage: chatokf <model> --recall-bench N [--per-turn F] "
             + "[--seed S] [--greedy] [--think]\n")
         status = 2

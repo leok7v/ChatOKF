@@ -16,14 +16,18 @@ public struct ConversationNote: Sendable {
     public let title: String
     public let asked: [String]
     public let concludes: Bool
+    public let part: Int
 
     package init(conversation: UUID, title: String, asked: [String],
-                concludes: Bool) {
+                concludes: Bool, part: Int = 1) {
         self.conversation = conversation
         self.title = title
         self.asked = asked
         self.concludes = concludes
+        self.part = part
     }
+
+    public var id: String { ConversationNote.id(conversation, part: part) }
 
     package static let area = "chat"
     package static let type = "Episode"
@@ -34,8 +38,20 @@ public struct ConversationNote: Sendable {
     static let promptCount = 12
     static let describedLimit = 220
 
-    public static func id(_ conversation: UUID) -> String {
-        area + "/" + String(conversation.uuidString.lowercased().prefix(8))
+    static let shortId = 8
+
+    public static func id(_ conversation: UUID, part: Int = 1) -> String {
+        area + "/"
+            + String(conversation.uuidString.lowercased().prefix(shortId))
+            + (part > 1 ? "-\(part)" : "")
+    }
+
+    package static func head(_ id: String) -> String {
+        String(id.prefix(area.count + 1 + shortId))
+    }
+
+    package static func barred(_ id: String, _ marks: Set<String>) -> Bool {
+        marks.contains(id) || marks.contains(head(id))
     }
 
     package static func isChat(_ concept: Concept) -> Bool {
@@ -57,14 +73,15 @@ public struct ConversationNote: Sendable {
     public static func made(_ conversation: UUID, title: String,
                             said: [String], last: String?,
                             samples: Set<String> = [],
-                            writes: Bool = true) -> ConversationNote? {
+                            writes: Bool = true,
+                            part: Int = 1) -> ConversationNote? {
         let kept = asked(said, samples: samples)
         let counts = last.map { text in
             asked([text], samples: []) == kept.suffix(1)
         } ?? true
         return kept.isEmpty ? nil : ConversationNote(
             conversation: conversation, title: title, asked: kept,
-            concludes: writes && counts)
+            concludes: writes && counts, part: part)
     }
 
     static func wordRanges(_ text: String) -> [Range<String.Index>] {

@@ -8,6 +8,7 @@ struct MemoryCostTests {
     static let models = ["Ternary-Bonsai-2-4B", "gemma-4-E4B",
                          "Inkling-2-Mini", "Qwen4-35B-A3B"]
         .compactMap { name in TestWeights.find(name) }
+        + [museGgufPath].compactMap { path in path }
 
     static let ids = DraftHeadBitsTests.ids(0, count: 1500)
 
@@ -16,6 +17,7 @@ struct MemoryCostTests {
         case let e as QwenMetalEngine: PagedStore.cost(e.stores)
         case let e as Qwen4MetalEngine: PagedStore.cost(e.stores)
         case let e as Gemma4MetalEngine: PagedStore.cost(e.stores)
+        case let e as MuseMetalEngine: PagedStore.cost(e.stores)
         case let e as InklingMetal: InklingMetal.cost(e.cfg, half: e.half)
         default: MemoryCost(row: 0, fixed: 0)
         }

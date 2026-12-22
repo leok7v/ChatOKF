@@ -95,6 +95,14 @@ public enum Flags {
             "megabytes of jetsam headroom under which a chat turn ends and "
             + "keeps what it answered (iOS); empty is 50 a gigabyte of RAM, "
             + "250 at most", scope: .engine, defaultValue: ""),
+        Knob(name: "shift-floor-mb", takesValue: true, help:
+            "megabytes of jetsam headroom under which a chat that can shift "
+            + "drops its oldest exchanges one time (iOS); empty is the chat "
+            + "floor plus 100", scope: .engine, defaultValue: ""),
+        Knob(name: "floor-at-tokens", takesValue: true, help:
+            "the count of tokens at which a chat reads as under the shift "
+            + "floor, with no read of the memory, for a test on a Mac",
+            scope: .diagnostic, defaultValue: ""),
         Knob(name: "search-parallel", takesValue: false, help:
             "use the Parallel web search service", scope: .engine,
             defaultValue: "1"),
@@ -173,6 +181,84 @@ public enum Flags {
             + "no episode note and no caption, so a scripted "
             + "run of questions leaves the notes as it found them",
             scope: .diagnostic, defaultValue: "1"),
+        Knob(name: "long-chat", takesValue: false, help:
+            "the stretch of a chat that leaves a full context keeps its "
+            + "episode note, and the rest of the chat writes a new one",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "search-words", takesValue: false, help:
+            "before the recall a side turn asks the model for other words "
+            + "of the subject, and the search takes them with the message",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "search-words-frame", takesValue: true, help:
+            "the words of that side turn, with {message} in them",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "reasoning-preserve", takesValue: true, help:
+            "on or off: keep or drop the thoughts of earlier replies in a "
+            + "template that asks; unset, the template decides",
+            scope: .engine, defaultValue: ""),
+        Knob(name: "judge-aside", takesValue: false, help:
+            "the judge of the brief note reads a message in a context of "
+            + "its own, which holds the question one time",
+            scope: .engine, defaultValue: "1"),
+        Knob(name: "fill-dir", takesValue: true, help:
+            "a folder of a filled chat: the tool resumes it when it holds "
+            + "one, and else parks the chat there before the first question "
+            + "asked back", scope: .experiment, defaultValue: ""),
+        Knob(name: "sealed-recall", takesValue: false, help:
+            "under long-chat, the recall may bring the episode notes of the "
+            + "parts of this chat that left the context",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "ask-back", takesValue: false, help:
+            "a turn of the tool that starts with \"?? \" is a question: it "
+            + "runs as a turn, and then the chat goes back to the state "
+            + "before it, so no later turn sees it",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "told-answers", takesValue: false, help:
+            "under long-chat, how many earlier turns about the message ride "
+            + "with their answers, as --told-answers=N; --no-told-answers is "
+            + "none; empty is the value of the model", scope: .experiment,
+            defaultValue: ""),
+        Knob(name: "episode-tool", takesValue: false, help:
+            "under long-chat, offer the model recall_episode",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "episode-tool-name", takesValue: true, help:
+            "the name of the tool that reads an earlier part of the chat",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "episode-tool-words", takesValue: true, help:
+            "the description of that tool", scope: .experiment,
+            defaultValue: ""),
+        Knob(name: "episode-tool-miss", takesValue: true, help:
+            "what that tool answers when it finds nothing, with {about} in "
+            + "it", scope: .experiment, defaultValue: ""),
+        Knob(name: "turn-floor", takesValue: true, help:
+            "under long-chat, the least likeness of an earlier turn to the "
+            + "message", scope: .experiment, defaultValue: ""),
+        Knob(name: "kin-floor", takesValue: true, help:
+            "under long-chat, the least likeness of a line to the best line "
+            + "that brings it along", scope: .experiment, defaultValue: ""),
+        Knob(name: "told-early", takesValue: false, help:
+            "under long-chat, lines of the user ride before any shift too",
+            scope: .experiment, defaultValue: "1"),
+        Knob(name: "told-mode", takesValue: true, help:
+            "under long-chat, who picks the lines: rank, own "
+            + "or helps",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "own-cut", takesValue: true, help:
+            "the least share of yes of a message about its writer",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "matters-cut", takesValue: true, help:
+            "under told-mode helps, the least rise of a line over its mean",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "help-lines", takesValue: true, help:
+            "under told-mode helps, how many lines the model may pick",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "told-lines", takesValue: true, help:
+            "under long-chat, the most lines of the user that ride with a "
+            + "message, the related lines counted; empty is the value of the "
+            + "model", scope: .experiment, defaultValue: ""),
+        Knob(name: "told-floor", takesValue: true, help:
+            "under long-chat, the least likeness of such a line to the "
+            + "message", scope: .experiment, defaultValue: ""),
         Knob(name: "note-tools", takesValue: false, help:
             "offer the model the tools that write, replace and retire "
             + "notes; off, the episode note is the only writer",
@@ -403,6 +489,10 @@ public enum Flags {
             "run a product of 64 rows or fewer through the wide tensor "
             + "tile in the bench of Inkling, in place of the narrow one",
             scope: .diagnostic, defaultValue: "0"),
+        Knob(name: "muse-drafts", takesValue: true, help:
+            "the tokens that the draft head of Muse Glimmer drafts in one "
+            + "cycle, at most its block less 1; 0 loads no head",
+            scope: .engine, defaultValue: ""),
     ]
 
     private static let byName: [String: Knob] = {

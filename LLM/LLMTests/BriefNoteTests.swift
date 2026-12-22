@@ -59,6 +59,59 @@ final class BriefNoteTests: XCTestCase {
         XCTAssertEqual(BriefNote.told([fact(aggie)], [[]]), [])
     }
 
+    private func judged(_ log: [String], _ word: String) -> Int {
+        log.filter { line in
+            line.hasPrefix("extend") && line.contains(word)
+        }.count
+    }
+
+    private func note(_ chat: UUID, _ asked: [String],
+                      part: Int = 1) -> ConversationNote {
+        ConversationNote(conversation: chat, title: "", asked: asked,
+                         concludes: true, part: part)
+    }
+
+    @MainActor func testAMessageOfTheUserIsJudgedOneTime() async {
+        let tape = Tape(scripts: [], vocab: [:])
+        tape.reply = { _ in "Ok.".utf8.map { byte in Int32(byte) } }
+        let session = ChatSession(backend: tape, template: Tape.chatml(),
+                                  system: "You are a bot.", vocabSize: 256)
+        for await _ in session.reply("Hello there.") {}
+        let memories = Memories(
+            root: FileManager.default.temporaryDirectory
+                .appendingPathComponent("brief-" + UUID().uuidString,
+                                        isDirectory: true))
+        let chat = UUID()
+        let sea = "Why is the sea salty?"
+        let planes = "How do planes stay up?"
+        let moon = "How deep is Lake Baikal?"
+        _ = tape.drainLog()
+        _ = await memories.lines(of: note(chat, [sea]), from: session,
+                                 brief: true)
+        let first = tape.drainLog()
+        _ = await memories.lines(of: note(chat, [sea, planes]),
+                                 from: session, brief: true)
+        let second = tape.drainLog()
+        let sealed = ConversationNote.id(chat)
+        memories.concepts[sealed] = Concept(
+            id: sealed, path: URL(fileURLWithPath: "/" + sealed + ".md"),
+            type: ConversationNote.type, title: "", description: "",
+            tags: [], status: "", staleAfter: nil, generatedBy: "m",
+            verifiers: [], extraFrontmatter: [], body: "facts: " + move,
+            links: [], hash: 0)
+        _ = await memories.lines(of: note(chat, [move, moon], part: 2),
+                                 from: session, brief: true)
+        let third = tape.drainLog()
+        XCTAssertEqual(judged(first, "sea salty"), 1)
+        XCTAssertEqual(judged(second, "sea salty"), 0,
+                       "a message that the judge refused is judged again")
+        XCTAssertEqual(judged(second, "planes"), 1)
+        XCTAssertEqual(judged(third, "Leipzig"), 0,
+                       "a message of the note of a part that left is "
+                           + "judged again")
+        XCTAssertEqual(judged(third, "Baikal"), 1)
+    }
+
     func testANoteWithNoTitleIsDescribedByItsFirstFact() {
         XCTAssertEqual(ConversationNote.described([fact(aggie), fact(move)]),
                        aggie)

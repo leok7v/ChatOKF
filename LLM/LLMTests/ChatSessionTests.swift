@@ -2292,6 +2292,35 @@ final class ChatSessionTests: XCTestCase {
                        "conversation did not recover after the empty turn")
     }
 
+    func testATakenBackTurnLeavesTheChatAsItWasBeforeTheTurn()
+        async throws {
+        let tape = Tape(
+            scripts: [[1001], [1002], [1003]],
+            vocab: vocab([(1001, "One."), (1002, "Two."), (1003, "Three.")]))
+        let session = ChatSession(
+            backend: tape, template: chatml, system: "You are a bot.",
+            vocabSize: 256)
+        _ = await drain(session.reply("first"))
+        let ids = tape.kvIds
+        let messages = await session.messageCount
+        let committed = await session.committedCount
+        let asked = await drain(session.reply("a question"))
+        let taken = await session.takeBack()
+        let idsAfter = tape.kvIds
+        let messagesAfter = await session.messageCount
+        let committedAfter = await session.committedCount
+        let next = await drain(session.reply("second"))
+        XCTAssertEqual(asked, "Two.")
+        XCTAssertEqual(taken, 2, "the take-back removed no exchange")
+        XCTAssertEqual(idsAfter, ids,
+                       "the take-back left another state in the engine")
+        XCTAssertEqual(messagesAfter, messages)
+        XCTAssertEqual(committedAfter, committed)
+        XCTAssertEqual(next, "Three.")
+        XCTAssertFalse(tape.kvText.contains("a question"), tape.kvText)
+        XCTAssertFalse(tape.kvText.contains("Two."), tape.kvText)
+    }
+
     private func forwardOnlyChat(_ later: [[Int32]])
         -> (tape: Tape, session: ChatSession) {
         let thought = (0 ..< 120).map { i in (Int32(1100 + i), "r\(i) ") }

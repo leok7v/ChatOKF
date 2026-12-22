@@ -41,6 +41,7 @@ package final class InklingMetal {
     let capacity: Int
     let batch: Int
     let half: Bool
+    private let opening: Int
     var width: Int
     private var count = 1
 
@@ -153,11 +154,22 @@ package final class InklingMetal {
     private let hidden: MTLBuffer
     private let logitsBuf: MTLBuffer
 
-    package init(path: String, capacity: Int = 2048,
-                batch: Int = InklingMetal.widest,
-                half: Bool = false,
-                start: Int = InklingMetal.start) throws {
-        let m = try InklingModel(path: path)
+    package convenience init(path: String, capacity: Int = 2048,
+                             batch: Int = InklingMetal.widest,
+                             half: Bool = false,
+                             start: Int = InklingMetal.start) throws {
+        try self.init(InklingModel(path: path), capacity: capacity,
+                      batch: batch, half: half, start: start)
+    }
+
+    package func context() throws -> (any Loom)? {
+        try InklingMetal(model, capacity: capacity, batch: batch,
+                         half: half, start: opening, sharing: ctx)
+    }
+
+    init(_ m: InklingModel, capacity: Int, batch: Int, half: Bool,
+         start: Int, sharing: MetalContext? = nil) throws {
+        let path = m.gguf.file
         if m.cfg.nHead != 3 * m.cfg.nHeadKV {
             throw GGUFErr.parse("\(path): the kernels read 3 query heads "
                                 + "for a key head")
@@ -171,9 +183,11 @@ package final class InklingMetal {
         self.capacity = capacity
         self.batch = batch
         self.half = half
+        opening = start
         width = batch
         let c = m.cfg
-        let context = try MetalContext(m.gguf)
+        let context = try sharing.map { held in MetalContext(sharing: held) }
+            ?? MetalContext(m.gguf)
         ctx = context
         work = GPUWork(context)
         try context.prewarm(KernelFamily.inkling)

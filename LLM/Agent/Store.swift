@@ -989,13 +989,13 @@ package final class Store {
         }
     }
 
-    private func hold(_ concept: Concept, _ states: [Float]) {
+    private func hold(_ key: UInt64, _ states: [Float], kept: Bool) {
         let bytes = states.count * MemoryLayout<Float>.stride
         encodedUses += 1
-        if noteStates[concept.hash] != nil {
-            noteStates[concept.hash]?.used = encodedUses
-        } else if !unheld.contains(concept.type) && bytes <= stateBudget {
-            noteStates[concept.hash] = Held(states: states, used: encodedUses)
+        if noteStates[key] != nil {
+            noteStates[key]?.used = encodedUses
+        } else if kept && bytes <= stateBudget {
+            noteStates[key] = Held(states: states, used: encodedUses)
             heldBytes += bytes
             if heldBytes > stateBudget { shed() }
         }
@@ -1039,7 +1039,7 @@ package final class Store {
             try? Store.halfData(states).write(to: tokenFile(concept.hash),
                                               options: .atomic)
         }
-        hold(concept, states)
+        hold(concept.hash, states, kept: !unheld.contains(concept.type))
         return states
     }
 
@@ -1063,6 +1063,14 @@ package final class Store {
         }
         for concept in missing.prefix(limit) { _ = noteTokens(concept) }
         return max(0, missing.count - limit)
+    }
+
+    package func lineTokens(_ text: String) -> [Float] {
+        let key = fnv1a(Data(text.utf8))
+        let states = noteStates[key]?.states
+            ?? tokenStates(embedder.passagePrefix, text)
+        hold(key, states, kept: true)
+        return states
     }
 
     package func queryTokens(_ text: String) -> [Float] {

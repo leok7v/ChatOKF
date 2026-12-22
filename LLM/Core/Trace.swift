@@ -11,6 +11,7 @@ public struct TraceEvent: Sendable, Identifiable {
         case toolCall = "tool"
         case toolResult = "result"
         case inject
+        case close
         case rewind
         case reset
         case answer

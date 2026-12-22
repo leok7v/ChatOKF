@@ -80,8 +80,8 @@ struct Qwen4MetalEngineTests {
 
     @Test func aBlockRowOfTheDraftHeadReadsItsOwnWindowAndNoLaterRow() {
         let span = { (r: Int, stored: Int, window: Int, causal: Bool) in
-            Qwen4Draft.span(row: r, rows: 8, stored: stored, window: window,
-                            causal: causal)
+            DFlash.span(row: r, rows: 8, stored: stored, window: window,
+                        causal: causal)
         }
         let deep = (0 ..< 8).map { r in span(r, 8940, 2048, true) }
         let whole = (0 ..< 8).map { r in span(r, 8940, 2048, false) }
@@ -113,7 +113,7 @@ struct Qwen4MetalEngineTests {
         pool.refreshTable()
         let q = ctx.makeF32(N * hd), out = ctx.makeF32(N * hd)
         let blocks = ctx.makeU32(2 * (N + 8))
-        Qwen4MetalDraft.bound(blocks, rows: N, at: stored, causal: causal)
+        DFlashMetal.bound(blocks, rows: N, at: stored, causal: causal)
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder()!
         MetalEnc(ctx: ctx, e: e).attnBatch(
@@ -127,8 +127,8 @@ struct Qwen4MetalEngineTests {
         let got = out.f32(N * hd)
         #expect(cb.error == nil)
         for r in 0 ..< N {
-            let keys = Qwen4Draft.span(row: r, rows: N, stored: stored,
-                                       window: window, causal: causal)
+            let keys = DFlash.span(row: r, rows: N, stored: stored,
+                                   window: window, causal: causal)
             let sum = keys.reduce(0, +)
             let squares = keys.reduce(0) { acc, t in acc + t * t }
             #expect(abs(got[r * hd] * Float(keys.count) - Float(sum)) < 0.01)

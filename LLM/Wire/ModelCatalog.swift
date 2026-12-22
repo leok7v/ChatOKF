@@ -132,6 +132,11 @@ public enum ModelCatalog {
             revision: "d6b5ce09fd6c947833cdbf1b20490286291250f7",
             bytes: 19_073_630_208,
             files: ["gemma-4-31b-it-qat-mtp.ggxf"]),
+        "Muse-Glimmer-1.5-30B": Source(
+            repo: "leok7v/Muse-Glimmer-1.5-30B",
+            revision: "08139dbc731215c5015e4166d5fc56dd5791aa44",
+            bytes: 19_231_358_976,
+            files: ["Muse-Glimmer-1.5-30B-UD-Q4_K_XL-ALL.ggxf"]),
         "gemma-4-E2B-MTP": Source(
             repo: "leok7v/gemma-4-e2b-it-qat",
             revision: "9572f8df2aa70e2ca5a10faa680bfe1e52563328",

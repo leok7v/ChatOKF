@@ -87,8 +87,7 @@ package struct InklingChat: Fronted {
         let found = names.sorted().map { name in
             (dir as NSString).appendingPathComponent(name)
         }.filter { file in
-            file != path && ["gguf", "ggxf"].contains(
-                (file as NSString).pathExtension)
+            file != path && ModelFile.isModel(file)
                 && InklingDraft.isDraft(path: file)
         }
         return found.first

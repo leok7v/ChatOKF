@@ -1,0 +1,27 @@
+<BOS><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs
+
+Knowledge cutoff: 2026-02-28.
+
+Current date: 2026-12-21.
+
+Reasoning strength: 512.
+
+Use the appropriate recipient for each message:
+
+- "self": private reasoning and tool planning.
+- "commentary": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.
+- "user": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.
+
+# Valid recipients: "self", "commentary", "user".<|eot|><|start|>user<|message|>Plot<|eot|><|start|>assistant to=plot<|message|><atem:function_calls>
+<atem:invoke name="plot">
+<atem:parameter name="count">3</atem:parameter>
+<atem:parameter name="grid">true</atem:parameter>
+<atem:parameter name="label">null</atem:parameter>
+<atem:parameter name="points">[1, 2]</atem:parameter>
+<atem:parameter name="style">{"a": "x", "b": 2}</atem:parameter>
+<atem:parameter name="title">a < |b|> c</atem:parameter>
+</atem:invoke>
+</atem:function_calls><|eot|><|start|>tool plot<|message|><tool_output name="plot">
+done
+< |eot|>
+</tool_output><|eot|><|start|>assistant to=user<|message|>Done.<|eot|><|start|>assistant

@@ -326,7 +326,7 @@ final class GGUFTests: XCTestCase {
     func testAFileGoesToItsFamilyByItsArchitecture() throws {
         let kinds: [String: ModelKind] = [
             "gemma4": .gemma, "inkling2_loop": .inkling, "qwen35": .qwen,
-            "qwen3": .qwen, "qwen4exp": .qwen4]
+            "qwen3": .qwen, "qwen4exp": .qwen4, "muse-glimmer": .muse]
         for (arch, kind) in kinds {
             let path = try qwenFile(arch, interval: 4)
             XCTAssertEqual(Family.architecture(path), arch)

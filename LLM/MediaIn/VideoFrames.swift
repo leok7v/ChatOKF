@@ -24,6 +24,19 @@ public enum VideoFrames {
     package static func stream(url: URL, count: Int,
                               _ each: (CGImage, Double) throws -> Void)
         async throws {
+        try await stream(url: url, pick: { total, _ in
+            let take = min(count, total)
+            return (0..<take).map { i in
+                take == 1 ? 0
+                    : Int((Double(i) * Double(total - 1)
+                           / Double(take - 1)).rounded())
+            }
+        }, each)
+    }
+
+    package static func stream(url: URL, pick: (Int, Float) -> [Int],
+                              _ each: (CGImage, Double) throws -> Void)
+        async throws {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         if tracks.isEmpty {
@@ -32,18 +45,14 @@ public enum VideoFrames {
             let duration = try await asset.load(.duration).seconds
             let rate = try await tracks[0].load(.nominalFrameRate)
             let total = max(1, Int((duration * Double(rate)).rounded()))
-            let take = min(count, total)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             // Exact frames, not the nearest keyframe: a 19 s clip has few
             // keyframes and snapping would sample the same picture repeatedly.
             gen.requestedTimeToleranceBefore = .zero
             gen.requestedTimeToleranceAfter = .zero
-            for i in 0..<take {
+            for index in pick(total, rate) {
                 try Task.checkCancellation()
-                let index = take == 1 ? 0
-                    : Int((Double(i) * Double(total - 1)
-                           / Double(take - 1)).rounded())
                 let at = Double(index) / Double(max(rate, 1))
                 let time = CMTime(seconds: at, preferredTimescale: 600)
                 if let img = try? await gen.image(at: time).image {

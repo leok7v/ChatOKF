@@ -63,6 +63,76 @@ func probeWrap(_ user: String) -> String {
     }
 }
 
+func tapSums(_ name: String, _ x: [Float]) {
+    var sum = 0.0
+    var sq = 0.0
+    for v in x {
+        sum += Double(v)
+        sq += Double(v) * Double(v)
+    }
+    print(String(format: "TAP %@ n=%d sum=%.6f sumsq=%.6f",
+                 name, x.count, sum, sq))
+}
+
+func dumpedRows(_ path: String) throws
+    -> (rows: Int, width: Int, values: [Float]) {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let head = data.withUnsafeBytes { p in
+        (Int(p.loadUnaligned(fromByteOffset: 0, as: Int32.self)),
+         Int(p.loadUnaligned(fromByteOffset: 4, as: Int32.self)))
+    }
+    var ref = [Float](repeating: 0, count: (data.count - 8) / 4)
+    _ = ref.withUnsafeMutableBytes { b in
+        data.copyBytes(to: b, from: 8..<data.count)
+    }
+    return (head.0, head.1, ref)
+}
+
+struct RowsApart {
+    let whole: Double
+    let least: Double
+    let median: Double
+}
+
+func rowsApart(_ tag: String, _ out: [Float], _ ref: [Float],
+               width d: Int) -> RowsApart {
+    let rows = out.count / d
+    var each = [Double](repeating: 0, count: rows)
+    var apart: Float = 0
+    for r in 0..<rows {
+        each[r] = Vectors.cosine(Array(out[(r * d)..<((r + 1) * d)]),
+                                 Array(ref[(r * d)..<((r + 1) * d)]))
+    }
+    for i in 0..<out.count { apart = max(apart, abs(out[i] - ref[i])) }
+    let least = each.min() ?? 0
+    let sorted = each.sorted()
+    let found = RowsApart(whole: Vectors.cosine(out, ref), least: least,
+                          median: rows > 0 ? sorted[rows / 2] : 0)
+    print(String(format: "%@ rows cos min=%.7f (row %d) mean=%.7f "
+                 + "median=%.7f maxdiff=%.5f", tag, least,
+                 each.firstIndex(of: least) ?? 0,
+                 each.reduce(0, +) / Double(max(1, rows)), found.median,
+                 apart))
+    return found
+}
+
+func rowsApartFromDump(_ tag: String, _ out: [Float], width d: Int,
+                       dump: String) throws -> RowsApart {
+    let ref = try dumpedRows(dump)
+    print("\(tag) ref tokens=\(ref.rows) embd=\(ref.width)")
+    precondition(ref.width == d && ref.values.count == out.count,
+                 "ref \(ref.rows)x\(ref.width) != out \(out.count / d)x\(d)")
+    return rowsApart(tag, out, ref.values, width: d)
+}
+
+func verdict(_ tag: String, _ found: RowsApart?, _ match: Bool) -> Int32 {
+    if let found {
+        print(String(format: "%@ whole cos=%.7f %@", tag, found.whole,
+                     match ? "MATCH" : "MISMATCH"))
+    }
+    return match ? 0 : 1
+}
+
 @MainActor func probeCost(_ path: String) {
     let mind = loadedOrExit(path)
     let file = (try? FileManager.default.attributesOfItem(

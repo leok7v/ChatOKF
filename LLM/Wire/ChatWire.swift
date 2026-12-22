@@ -1,5 +1,19 @@
 import Foundation
 
+enum WireErr: Error, CustomStringConvertible {
+    case unreadThinking(file: String)
+
+    var description: String {
+        let out: String
+        switch self {
+        case .unreadThinking(let file):
+            out = "the chat template of \(file) thinks, but its think "
+                + "markers cannot be read from it"
+        }
+        return out
+    }
+}
+
 struct ChatWire: Sendable {
     let reasoningOpen: String
     let reasoningClose: String
@@ -12,8 +26,15 @@ struct ChatWire: Sendable {
     var answerOpen = ""
     var answerClose = ""
     var nameLeads = false
+    var markersRead = false
+    var lead = ""
+    var headEnd = ""
 
     var segmented: Bool { !header.isEmpty }
+
+    func led(_ gen: String) -> String {
+        !lead.isEmpty && gen.hasSuffix(header + lead) ? lead : ""
+    }
 
     static let defaultReasoningOpen = "<think>"
     static let defaultReasoningClose = "</think>"
@@ -31,8 +52,8 @@ struct ChatWire: Sendable {
 
     static func derive(_ template: String) -> ChatWire {
         let reason = deriveReasoning(template)
-        let call = deriveToolCall(template)
         let turn = deriveTurn(template)
+        let call = deriveToolCall(template, framing: tags(turn?.open ?? ""))
         let body = deriveBody(template, turn?.close ?? "")
         let shared = sharedTags(reason?.open ?? "", body?.open ?? "")
         let open = reason.map { r in
@@ -54,7 +75,35 @@ struct ChatWire: Sendable {
             wire.answerClose = tags(body.close).first ?? ""
         }
         wire.nameLeads = call?.leads ?? false
+        wire.markersRead = reason != nil || always != nil
+        wire.lead = deriveLead(template, wire)
+        wire.headEnd = deriveHeadEnd(wire)
         return wire
+    }
+
+    private static func deriveLead(_ t: String, _ wire: ChatWire) -> String {
+        let user = [AgentMessage(role: "user", content: sUser)]
+        let shut = render(t, user, think: true)
+        let full = render(t, user, think: true, gen: true)
+        var out = ""
+        if wire.segmented, full.hasPrefix(shut) {
+            let gen = full.dropFirst(shut.count)
+            let rest = String(gen.dropFirst(wire.header.count))
+            if gen.hasPrefix(wire.header), !rest.isEmpty,
+               wire.reasoningOpen.hasPrefix(rest),
+               wire.answerOpen.hasPrefix(rest) {
+                out = rest
+            }
+        }
+        return out
+    }
+
+    private static func deriveHeadEnd(_ wire: ChatWire) -> String {
+        let last = tags(wire.answerOpen).last ?? ""
+        let named = wire.nameLeads && !last.isEmpty
+            && last != wire.answerOpen && wire.answerOpen.hasSuffix(last)
+            && wire.reasoningOpen.hasSuffix(last)
+        return named ? last : ""
     }
 
     private static func sharedTags(_ a: String, _ b: String) -> String {
@@ -125,7 +174,7 @@ struct ChatWire: Sendable {
     }
 
     private static func deriveToolCall(
-        _ t: String
+        _ t: String, framing: [String]
     ) -> (open: String, close: String, leads: Bool)? {
         let user = AgentMessage(role: "user", content: sUser)
         let bare = AgentMessage(role: "assistant", content: sBody)
@@ -138,7 +187,9 @@ struct ChatWire: Sendable {
         let b = render(t, [user, bare], think: false)
         return span(a, b, sTool).map { pair in
             let after = trimWhitespace(pair.close)
-            let next = after.hasPrefix("<") ? tags(after).first ?? "" : ""
+            let next = after.hasPrefix("<") ? tags(after).first { tag in
+                !framing.contains(tag)
+            } ?? "" : ""
             let leads = !next.isEmpty && after.contains(sTool)
             return (leads ? next : headTag(pair.open), tailTag(pair.close),
                     leads)
@@ -164,10 +215,27 @@ struct ChatWire: Sendable {
     }
 
     private static func render(_ t: String, _ msgs: [AgentMessage],
-                               think: Bool) -> String {
+                               think: Bool, gen: Bool = false) -> String {
         (try? renderPrompt(template: t, messages: msgs, tools: [],
-                           addGenerationPrompt: false,
+                           addGenerationPrompt: gen,
                            enableThinking: think)) ?? ""
+    }
+
+    private static func thinks(_ t: String) -> Bool {
+        let user = AgentMessage(role: "user", content: sUser)
+        let with = AgentMessage(role: "assistant", content: sBody,
+                                reasoning: sReason)
+        let shown = render(t, [user, with], think: true).contains(sReason)
+        return shown || render(t, [user], think: true, gen: true)
+            != render(t, [user], think: false, gen: true)
+    }
+
+    static func check(_ template: String, file: String) throws {
+        let wire = derive(template)
+        if !wire.markersRead && !wire.reasons(template: template)
+            && thinks(template) {
+            throw WireErr.unreadThinking(file: file)
+        }
     }
 
     private static func span(_ a: String, _ b: String,

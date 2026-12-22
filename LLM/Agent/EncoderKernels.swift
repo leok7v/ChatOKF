@@ -41,19 +41,8 @@ enum EncoderKernels {
                 }
             }
         case .q4_1:
-            let b0 = start / 32
-            for b in 0..<(count / 32) {
-                let p = base + (b0 + b) * 20
-                let d = Float(Float16(bitPattern:
-                    p.loadUnaligned(as: UInt16.self)))
-                let m = Float(Float16(bitPattern:
-                    p.loadUnaligned(fromByteOffset: 2, as: UInt16.self)))
-                for j in 0..<16 {
-                    let byte = p.load(fromByteOffset: 4 + j, as: UInt8.self)
-                    buf[b * 32 + j] = Float(byte & 0x0f) * d + m
-                    buf[b * 32 + j + 16] = Float(byte >> 4) * d + m
-                }
-            }
+            Q4_1.dequant(base + start / Q4_1.qk * Q4_1.blockBytes,
+                         blocks: count / Q4_1.qk, into: buf)
         case .q5_0:
             let b0 = start / 32
             for b in 0..<(count / 32) {

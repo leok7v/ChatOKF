@@ -15,8 +15,8 @@ struct InklingViTTests {
         let pe: [Float] = (0..<(32 * 32 * e)).map { i in
             Float(i % 97) / 4 - 7
         }
-        let same = InklingViT.interpolated(pe, embd: e, side: 32,
-                                           gridW: 32, gridH: 32)
+        let same = TowerCPU.interpolated(pe, embd: e, side: 32,
+                                         gridW: 32, gridH: 32)
         #expect(same == pe)
         #expect(InklingViT.positions(pe, embd: e, side: 32,
                                      gridW: 32, gridH: 32) == pe)
@@ -24,8 +24,8 @@ struct InklingViTTests {
 
     @Test func aSampleSitsOnTheHalfPixelCentres() {
         let pe: [Float] = [1, 2, 3, 4]
-        let got = InklingViT.interpolated(pe, embd: 1, side: 2,
-                                          gridW: 4, gridH: 1)
+        let got = TowerCPU.interpolated(pe, embd: 1, side: 2,
+                                        gridW: 4, gridH: 1)
         let want: [Float] = [2, 2.25, 2.75, 3]
         for i in 0..<4 {
             #expect(abs(got[i] - want[i]) < 1e-6,

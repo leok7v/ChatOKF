@@ -4,19 +4,21 @@ import LLM
 @MainActor final class MemoryDrill {
     let memories: Memories
     let runner: ToolSet
-    private var recalled: Set<String> = []
-    private var chat = UUID()
-    private var said: [String] = []
+    let long: LongChat
     private let brief: Bool
     static let pp = 100.0
 
-    init(root: String, network: Bool, brief: Bool) {
+    init(root: String, network: Bool, brief: Bool, model: String = "") {
         self.brief = brief
         memories = Memories(root: URL(fileURLWithPath: root,
                                       isDirectory: true))
         memories.enabled = true
-        runner = ToolSet.standard(network: network, with: [
-            NoteTools(memories: memories, writes: Flags.on("note-tools"))])
+        long = LongChat(memories: memories, model: model)
+        let notes: [any ToolRunner] = [
+            NoteTools(memories: memories, writes: Flags.on("note-tools"))]
+        runner = ToolSet.standard(
+            network: network, with: Flags.on("episode-tool")
+                ? notes + [EpisodeTools(shelf: long.shelf)] : notes)
     }
 
     func open(importing dir: String?) async {
@@ -40,22 +42,38 @@ import LLM
         var block = ""
     }
 
-    func newChat() {
-        recalled = []
-        memories.forgetSeen()
-        said = []
-        chat = UUID()
+    func save(to url: URL) -> Bool {
+        (try? JSONEncoder().encode(long.held()).write(to: url)) != nil
     }
 
-    func before(_ user: String, pp: Double) async -> Asked {
+    func load(from url: URL) -> Bool {
+        let saved = (try? Data(contentsOf: url)).flatMap { data in
+            try? JSONDecoder().decode(LongChat.Held.self, from: data)
+        }
+        if let saved { long.restore(saved) }
+        return saved != nil
+    }
+
+    private func slide(_ session: ChatSession, _ user: String) async {
+        if let last = await long.room(session, for: user) {
+            err("[long-chat] sealed \(last), now \(long.own)\n")
+        }
+    }
+
+    func before(_ session: ChatSession, _ user: String,
+                pp: Double) async -> Asked {
         var out = Asked(text: user)
-        heard(user)
+        if LongChat.on { await slide(session, user) }
+        long.heard(user)
         let rate = pp > 0 ? pp : MemoryDrill.pp
-        let own = ConversationNote.id(chat)
-        let found = await memories.recall(user, also: [], pp: rate,
-                                          excluding: recalled.union([own]))
+        let words = Flags.on("search-words")
+            ? await searchWords(session, user) : ""
+        let thinking = await session.settings.reasons
+        let found = await memories.recall(
+            user, also: [words], pp: rate,
+            excluding: long.excluded(thinking: thinking))
         if let found {
-            recalled.formUnion(found.ids)
+            long.give(found.ids)
             err("[recall] \(found.ids.joined(separator: " ")) ~"
                 + "\(found.tokens) tok, standout "
                 + String(format: "%.1f", found.standout) + "\n")
@@ -64,26 +82,43 @@ import LLM
         } else {
             err("[recall] nothing\n")
         }
+        let told = LongChat.on
+            ? await long.block(about: user, thinking: thinking) : ""
+        if !told.isEmpty {
+            out.block = told + out.block
+            out.text = TypedTurn.text(user, block: out.block)
+        }
         return out
     }
 
-    func heard(_ user: String) { said.append(user) }
+    static let wordsFrame = Flags.value("search-words-frame")
+        ?? ("Write six words, separated by commas, that a note about the "
+            + "subject of this message would use, other than the words of the "
+            + "message itself. The message: \"{message}\" Write only the six "
+            + "words.")
 
-    func note(whole: Bool = false) -> ConversationNote? {
-        ConversationNote.made(chat, title: "", said: said,
-                              last: whole ? nil : said.last ?? "")
+    private func searchWords(_ session: ChatSession,
+                             _ user: String) async -> String {
+        let began = Date()
+        let words = NoteFind.cut(
+            await session.ask(.sentence(MemoryDrill.wordsFrame
+                .replacingOccurrences(of: "{message}", with: user))),
+            limit: 160)
+        err(String(format: "[search-words] %.1fs: %@\n",
+                   Date().timeIntervalSince(began), words))
+        return words
     }
 
     func after(_ session: ChatSession,
                whole: Bool = false) async -> [String] {
         let began = Date()
-        let id = ConversationNote.id(chat)
+        let id = long.own
         var kept = false
-        if let note = note(whole: whole), note.concludes {
+        if let note = long.note(whole: whole), note.concludes {
             let lines = await memories.lines(of: note, from: session,
                                              brief: brief)
             kept = await memories.keep(note, lines, title: "",
-                                       recalled: recalled)
+                                       recalled: long.recalled)
             err(String(format: "[episode] %@ %d line(s), %@ in %.1fs; %@\n",
                        id, lines.count, kept ? "kept" : "not kept",
                        Date().timeIntervalSince(began),

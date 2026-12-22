@@ -102,6 +102,24 @@ final class StoreReferenceTests: XCTestCase {
         try? fm.removeItem(at: root)
     }
 
+    func testTheStatesOfTheLinesOfAChatStayUnderTheBound() {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("okf-lines-" + UUID().uuidString,
+                                    isDirectory: true)
+        let lines = (0..<200).map { n in "My cat number \(n) eats fish." }
+        let free = Store(root: root, embedder: WordEmbedder())
+        let made = lines.map { line in free.lineTokens(line) }
+        let one = made[0].count * MemoryLayout<Float>.stride
+        let bound = Store(root: root, embedder: WordEmbedder())
+        bound.stateBudget = 10 * one
+        for line in lines { _ = bound.lineTokens(line) }
+        XCTAssertGreaterThan(bound.heldBytes, 0,
+                             "the states of a line are not counted")
+        XCTAssertLessThanOrEqual(bound.heldBytes, bound.stateBudget)
+        XCTAssertEqual(bound.lineTokens(lines[0]), made[0],
+                       "a line that left the store is not made again")
+    }
+
     func testFrontmatterValuesReadBackEqual() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(

@@ -10,6 +10,12 @@ import LLM
         try await probeDrafts(path)
     }
     if args.flag("--draft-agree") { try await probeAgreement(path) }
+    if args.flag("--draft-cpu") {
+        print(try Probe.drafter(path, drafts: specNVal) { lane in
+            rawIds(lane)
+        })
+        exit(0)
+    }
 }
 
 func templated(_ loaded: LoadedChat, _ text: String) -> [Int32] {

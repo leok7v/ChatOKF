@@ -17,10 +17,13 @@ struct DraftParts {
     let fc, encNorm, outNorm, selHidden, embed, head: GGUFTensor
     let pools: [MetalKVPool]
     let proj: Int
+    let rows: Int
+    let thin: Int
 }
 
 struct DraftBuilder {
     let p: DraftParts
+    let thin: Int
     var d: Sheet
 
     private var s: DraftShape { p.s }
@@ -28,8 +31,8 @@ struct DraftBuilder {
     static func build(_ parts: DraftParts, _ part: DraftPart,
                       _ wires: inout Wires) -> Graph {
         let block = part == .block
-        var b = DraftBuilder(p: parts, d: Sheet(
-            rows: block ? .k(parts.s.block) : .rows(1), w: wires))
+        var b = DraftBuilder(p: parts, thin: block ? parts.thin : 0, d: Sheet(
+            rows: block ? .k(parts.rows) : .rows(1), w: wires))
         if block {
             b.block()
         } else {
@@ -37,6 +40,10 @@ struct DraftBuilder {
         }
         wires = b.d.w
         return b.d.g
+    }
+
+    private mutating func gemm(_ t: GGUFTensor, x: Operand, out: Operand) {
+        d.g.gemm(d.w.weight(t), x: x, out: out, n: d.rows, thin: thin)
     }
 
     private mutating func norm(_ x: Operand, _ t: GGUFTensor, _ y: Operand) {
@@ -58,7 +65,7 @@ struct DraftBuilder {
         let n = s.embd, kv = s.kv * s.hd
         let made = d.span(DraftSlot.g, n), normed = d.span(DraftSlot.gn, n)
         let k = d.span(DraftSlot.ik, kv), v = d.span(DraftSlot.iv, kv)
-        d.gemm(p.fc, x: d.span(DraftSlot.feats, s.targets.count * n),
+        gemm(p.fc, x: d.span(DraftSlot.feats, s.targets.count * n),
                out: made)
         norm(made, p.encNorm, normed)
         let shape = KeyShape(headDim: s.hd, heads: s.kv, nRot: s.hd,
@@ -82,8 +89,8 @@ struct DraftBuilder {
         }
         norm(x, p.outNorm, nn)
         d.g.open()
-        d.gemm(p.head, x: nn, out: d.span(DraftSlot.logits, p.head.dims[1]))
-        d.gemm(p.selHidden, x: nn, out: d.span(DraftSlot.gates, s.rank))
+        gemm(p.head, x: nn, out: d.span(DraftSlot.logits, p.head.dims[1]))
+        gemm(p.selHidden, x: nn, out: d.span(DraftSlot.gates, s.rank))
         d.g.shut()
     }
 
@@ -106,7 +113,7 @@ struct DraftBuilder {
                                _ proj: GGUFTensor, _ base: GGUFTensor) {
         let nn = d.span(DraftSlot.nn, s.embd)
         norm(x, weight, nn)
-        d.gemm(proj, x: nn, out: d.span(DraftSlot.dyn, p.proj))
+        gemm(proj, x: nn, out: d.span(DraftSlot.dyn, p.proj))
         conv(nn, base, d.span(DraftSlot.cin, s.embd), side: 0)
     }
 
@@ -118,9 +125,9 @@ struct DraftBuilder {
         let k = d.span(DraftSlot.k, kv), v = d.span(DraftSlot.v, kv)
         lead(x, L.attnNorm, L.attnProj, L.attnBase)
         d.g.open()
-        d.gemm(L.wq, x: cin, out: q)
-        d.gemm(L.wk, x: cin, out: k)
-        d.gemm(L.wv, x: cin, out: v)
+        gemm(L.wq, x: cin, out: q)
+        gemm(L.wk, x: cin, out: k)
+        gemm(L.wv, x: cin, out: v)
         d.g.shut()
         d.g.open()
         heads(q, L.qNorm, count: s.heads)
@@ -137,8 +144,8 @@ struct DraftBuilder {
                                window: s.window),
                    q: q, gate: q, out: att,
                    blocks: Operand(slot: DraftSlot.blocks,
-                                   len: .k(2 * (s.block + 8) * 4)))
-        d.gemm(L.wo, x: att, out: cin)
+                                   len: .k(2 * (p.rows + 8) * 4)))
+        gemm(L.wo, x: att, out: cin)
         conv(cin, L.attnBase, aout, side: 1)
         add(aout, x)
     }
@@ -150,19 +157,20 @@ struct DraftBuilder {
         let gt = d.span(DraftSlot.gt, ff), up = d.span(DraftSlot.up, ff)
         lead(aout, L.ffnNorm, L.ffnProj, L.ffnBase)
         d.g.open()
-        d.gemm(L.gate, x: cin, out: gt)
-        d.gemm(L.up, x: cin, out: up)
+        gemm(L.gate, x: cin, out: gt)
+        gemm(L.up, x: cin, out: up)
         d.g.shut()
         let total = d.rows.times(ff)
         d.g.kernel(.siluMul, [gt, up], [total], grid: total)
-        d.gemm(L.down, x: gt, out: cin)
+        gemm(L.down, x: gt, out: cin)
         conv(cin, L.ffnBase, x, side: 1)
         add(x, aout)
     }
 }
 
-final class Qwen4MetalDraft {
+final class DFlashMetal {
     let s: DraftShape
+    let rows: Int
     private let parts: DraftParts
     private let selPrev, selNext: GGUFTensor
     private let ctx: MetalContext
@@ -176,9 +184,11 @@ final class Qwen4MetalDraft {
     private let area: ArgArea
 
     init(_ g: GGUF, _ s: DraftShape, ctx: MetalContext, embed: GGUFTensor,
-         head: GGUFTensor) throws {
+         head: GGUFTensor, drafts: Int? = nil, evicts: Bool = false,
+         thin: Int = 0) throws {
         self.s = s
         self.ctx = ctx
+        rows = drafts.map { n in min(s.block, n + 1) } ?? s.block
         let layers = try (0..<s.layers).map { il in try DraftLayer(g, il) }
         selPrev = try g.tensor("dflash.selector_predecessor.weight")
         selNext = try g.tensor("dflash.selector_successor.weight")
@@ -186,9 +196,10 @@ final class Qwen4MetalDraft {
         let pages = MetalKVPool.pagesFor(g, P: 512)
         pools = (0..<s.layers).map { _ in
             MetalKVPool(device: ctx.device, P: 512, kvDim: s.kv * s.hd,
+                        window: evicts && s.window > 0 ? s.window : nil,
                         capacity: pages)
         }
-        let rows = s.block, n = s.embd
+        let n = s.embd
         let ff = layers[0].gate.dims[1]
         let proj = layers[0].attnProj.dims[1]
         parts = try DraftParts(
@@ -196,7 +207,8 @@ final class Qwen4MetalDraft {
             encNorm: g.tensor("dflash.enc.output_norm.weight"),
             outNorm: g.tensor("dflash.output_norm.weight"),
             selHidden: g.tensor("dflash.selector_hidden.weight"),
-            embed: embed, head: head, pools: pools, proj: proj)
+            embed: embed, head: head, pools: pools, proj: proj, rows: rows,
+            thin: thin)
         x = ctx.makeF32(rows * n); nn = ctx.makeF32(rows * n)
         dyn = ctx.makeF32(rows * proj); cin = ctx.makeF32(rows * n)
         q = ctx.makeF32(rows * s.heads * s.hd)
@@ -225,9 +237,9 @@ final class Qwen4MetalDraft {
 
     var chunkFloats: Int { 2 * s.embd + 2 * s.kv * s.hd }
 
-    var blockLogits: [Float] { Array(logits.f32(s.block * vocab)) }
+    var blockLogits: [Float] { Array(logits.f32(rows * vocab)) }
 
-    var blockGates: [Float] { Array(gates.f32(s.block * s.rank)) }
+    var blockGates: [Float] { Array(gates.f32(rows * s.rank)) }
 
     func truncate(to rows: Int) {
         for p in pools where p.len > rows { p.truncate(to: rows) }
@@ -255,7 +267,7 @@ final class Qwen4MetalDraft {
         if fresh { graphs[part] = DraftBuilder.build(parts, part, &wires) }
         Runner.whole(graphs[part]!, f,
                      frame(feats, pos3, rows: rows, rope: rope), fresh: fresh,
-                     owner: "the draft head of Qwen4", serial: serial)
+                     owner: "the DFlash draft head", serial: serial)
     }
 
     func inject(_ f: MetalEnc, feats: MTLBuffer, rows N: Int, pos: Int,
@@ -279,27 +291,27 @@ final class Qwen4MetalDraft {
         }
     }
 
-    var floor = Float(Flags.double("q4-floor") ?? 0.5)
+    var floor: Float = 0
 
     func draft(_ anchor: Int32, pos0: Int, _ work: GPUWork,
                serial: Bool) -> [Int32] {
-        let N = s.block, at = len
+        let N = rows, at = len
         let idp = ids.contents().assumingMemoryBound(to: Int32.self)
         idp[0] = anchor
         for r in 1..<N { idp[r] = s.mask }
-        Qwen4MetalDraft.bound(blocks, rows: N, at: at, causal: s.causal)
+        DFlashMetal.bound(blocks, rows: N, at: at, causal: s.causal)
         let cb = ctx.queue.makeCommandBuffer()!
         let e = cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
         run(.block, MetalEnc(ctx: ctx, e: e, concurrent: true), feats: nil,
             rows: N, rope: pos0, serial: serial)
         e.endEncoding()
-        let ok = work.commit(cb, "q4.draft", touching: [:])
+        let ok = work.commit(cb, "dflash.draft", touching: [:])
         truncate(to: at)
         var out: [Int32] = []
         if ok {
-            out = Qwen4Draft.walk(
-                anchor, s, logits: UnsafePointer(logits.f32(N * vocab)
-                                                    .baseAddress!),
+            out = DFlash.walk(
+                anchor, s, rows: N,
+                logits: UnsafePointer(logits.f32(N * vocab).baseAddress!),
                 gates: UnsafePointer(gates.f32(N * s.rank).baseAddress!),
                 vocab: vocab, prev: selPrev, next: selNext, floor: floor)
         }

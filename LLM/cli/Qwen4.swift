@@ -4,9 +4,7 @@ import LLM
 @MainActor func runQwen4(_ path: String, _ args: CommandArgs) throws {
     let count = args.int("--count")
     let prompt = probeText() ?? "The capital of France is"
-    if args.flag("--q4-draft") {
-        print(try Qwen4Probe.drafter(path: path, prompt: prompt))
-    } else if args.flag("--q4-kernels") {
+    if args.flag("--q4-kernels") {
         print(try Qwen4Probe.kernels(path: path))
     } else if args.flag("--q4-router") {
         print(try Qwen4Probe.router(path: path, text: prompt))

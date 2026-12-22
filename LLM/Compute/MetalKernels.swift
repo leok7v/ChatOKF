@@ -78,6 +78,8 @@ package enum Kernel: Int, CaseIterable {
     case vitRope, vitRopeAdjacent, vitAttn, vitAddScaledRows
     case l2normRows, kvAppend, kvAppendBatch, kvShiftGather, kvShiftScatter
     case srqInplace, srqTo, q4PleHist
+    case ropeNorm
+    case vitCells
 }
 
 enum Kernels {
@@ -376,6 +378,9 @@ enum Kernels {
         s(.srqInplace, "srq_inplace", "b", ["1 " + clamp]),
         s(.srqTo, "srq_to", "rw", ["2 " + clamp]),
         s(.q4PleHist, "q4_ple_hist", "rrw", ["3 wide:u cols:u m:u"]),
+        s(.ropeNorm, "rope_norm", "b",
+          ["1 headDim:u nHead:u nRot:u base:f basePos:u N:u"]),
+        s(.vitCells, "vit_cells", "rrw", ["3 e:u per:u side:u total:u"]),
     ]
 
     private static func binds(_ text: String) -> [KernelBind] {

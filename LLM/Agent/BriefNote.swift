@@ -3,6 +3,7 @@ import Foundation
 enum BriefNote {
 
     static let floor = 0.14
+    static let asideFloor = 0.08
     static let newest = 2
     static let lineLimit = 600
     static let options = ["yes", "no"]
@@ -43,15 +44,26 @@ enum BriefNote {
         "Message: " + example.message + "\nAnswer: " + example.answer + "\n\n"
     }.joined() + "Message: {item}\nAnswer:"
 
-    static func fresh(_ asked: [String], beside old: [ConversationNote.Line])
+    static func fresh(_ asked: [String], beside old: [ConversationNote.Line],
+                      refused: Set<String> = [])
         -> [ConversationNote.Line] {
         asked.suffix(newest).compactMap { text in
             ConversationNote.written("facts: " + text.prefix(lineLimit))
-        }.filter { line in !old.contains(line) }
+        }.filter { line in
+            !old.contains(line) && !refused.contains(line.text)
+        }
     }
 
-    static func told(_ lines: [ConversationNote.Line], _ shares: [[Double]])
-        -> [ConversationNote.Line] {
+    static func refused(_ lines: [ConversationNote.Line],
+                        _ shares: [[Double]],
+                        floor: Double = floor) -> [String] {
+        zip(lines, shares).filter { _, share in
+            share.first.map { yes in yes < floor } ?? false
+        }.map { line, _ in line.text }
+    }
+
+    static func told(_ lines: [ConversationNote.Line], _ shares: [[Double]],
+                     floor: Double = floor) -> [ConversationNote.Line] {
         zip(lines, shares).filter { _, share in
             share.first.map { yes in yes >= floor } ?? false
         }.map { line, _ in line }

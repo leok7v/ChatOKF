@@ -145,14 +145,15 @@ enum GQ {
         case .iq1_s, .iq1_m, .iq2_xxs, .iq2_xs, .iq2_s, .iq3_xxs,
              .iq3_s, .iq4_xs, .q2k, .q3k, .q4k, .q5k, .q6k:
             let decode = Blocks.decoder(w.type)!
+            let per = Blocks.superBlock
             rowParallel(w, x: x, out: &out) { p, xp, k in
-                var w = [Float](repeating: 0, count: 256)
-                var acc: Float = 0
-                w.withUnsafeMutableBufferPointer { b in
+                withUnsafeTemporaryAllocation(of: Float.self,
+                                              capacity: per) { b in
+                    var acc: Float = 0
                     decode(p, b.baseAddress!)
-                    for i in 0..<256 { acc += b[i] * xp[k + i] }
+                    for i in 0..<per { acc += b[i] * xp[k + i] }
+                    return acc
                 }
-                return acc
             }
         case .bf16:
             denseMatvec(w, x: x, out: &out)

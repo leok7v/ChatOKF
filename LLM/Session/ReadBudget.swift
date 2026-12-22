@@ -2,7 +2,6 @@ import Foundation
 
 public final class ReadBudget: @unchecked Sendable {
     static let seconds = Flags.double("read-budget") ?? 12
-    static let bytesPerToken = 3.5
     static let floorChars = 2000
     static let ceilingChars = 24000
     static let turnFactor = 2.5
@@ -17,7 +16,7 @@ public final class ReadBudget: @unchecked Sendable {
 
     package init(rate: Double = ReadBudget.defaultRate) {
         let pp = rate > 0 ? rate : ReadBudget.defaultRate
-        let raw = pp * ReadBudget.seconds * ReadBudget.bytesPerToken
+        let raw = pp * ReadBudget.seconds * TextTokens.bytesPerToken
         articleChars = min(ReadBudget.ceilingChars,
                            max(ReadBudget.floorChars, Int(raw)))
         turnChars = Int(Double(articleChars) * ReadBudget.turnFactor)

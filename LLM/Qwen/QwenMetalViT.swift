@@ -43,7 +43,7 @@ package final class QwenMetalViT {
             context.makeF32(try floats(name))
         }
         func f16(_ name: String, k: Int, m: Int) throws -> TowerWeight {
-            .half(HalfMatrix(buf: QwenMetalViT.halfBuf(
+            .half(HalfMatrix(buf: HalfMatrix.halves(
                 dev, try floats(name)), k: k, m: m))
         }
         // The two temporal conv kernels sum for a still image; conv is linear.
@@ -56,10 +56,10 @@ package final class QwenMetalViT {
         ctx = context
         let e = c.embd
         let wide = e * c.merge * c.merge
-        patch = .half(HalfMatrix(buf: QwenMetalViT.halfBuf(dev, sum),
+        patch = .half(HalfMatrix(buf: HalfMatrix.halves(dev, sum),
                                  k: c.patchDim, m: e))
         patchPair = .half(HalfMatrix(
-            buf: QwenMetalViT.halfBuf(dev, QwenViT.pairKernel(
+            buf: HalfMatrix.halves(dev, QwenViT.pairKernel(
                 w0, w1, embd: e, pd: c.patchDim)),
             k: 2 * c.patchDim, m: e))
         patchB = try floats("v.patch_embd.bias")
@@ -76,15 +76,10 @@ package final class QwenMetalViT {
                 qkv: f16(at + "attn_qkv.weight", k: e, m: 3 * e),
                 qkvB: f32(at + "attn_qkv.bias"),
                 rest: TowerLayer(
-                    ln1w: f32(at + "ln1.weight"), ln1b: f32(at + "ln1.bias"),
-                    outB: f32(at + "attn_out.bias"),
-                    ln2w: f32(at + "ln2.weight"), ln2b: f32(at + "ln2.bias"),
-                    upB: f32(at + "ffn_up.bias"),
-                    downB: f32(at + "ffn_down.bias"),
+                    at, f32,
                     out: f16(at + "attn_out.weight", k: e, m: e),
                     up: f16(at + "ffn_up.weight", k: e, m: c.ff),
-                    down: f16(at + "ffn_down.weight", k: c.ff, m: e),
-                    scale1: nil, scale2: nil))
+                    down: f16(at + "ffn_down.weight", k: c.ff, m: e)))
         }
         bufs = QwenMetalViT.scratch(context, c, c.patches)
     }
@@ -201,22 +196,5 @@ package final class QwenMetalViT {
         b.product(mm2, bufs.tmp, bufs.out, rows: tokens)
         b.bias(bufs.out, mm2B, width: cfg.projDim, rows: tokens)
         b.close()
-    }
-
-    // One vectorized vImage pass: a scalar loop over ~250M params is seconds.
-    private static func halfBuf(_ dev: MTLDevice, _ v: [Float]) -> MTLBuffer {
-        let buf = dev.makeBuffer(length: v.count * 2,
-                                 options: .storageModeShared)!
-        v.withUnsafeBufferPointer { src in
-            var s = vImage_Buffer(
-                data: UnsafeMutableRawPointer(mutating: src.baseAddress!),
-                height: 1, width: vImagePixelCount(v.count),
-                rowBytes: v.count * 4)
-            var d = vImage_Buffer(data: buf.contents(), height: 1,
-                                  width: vImagePixelCount(v.count),
-                                  rowBytes: v.count * 2)
-            _ = vImageConvert_PlanarFtoPlanar16F(&s, &d, 0)
-        }
-        return buf
     }
 }

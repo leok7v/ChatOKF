@@ -48,6 +48,7 @@ public struct RoundCall: Codable, Sendable, Equatable {
     package let resolved: String
     package let arguments: [ToolArg]
     public let said: Int
+    package let thought: String?
 }
 
 public struct LaidRound: Sendable {
@@ -142,6 +143,16 @@ package struct RoundPolicy: Sendable {
 
 public enum ToolStatus: String, Codable, Sendable {
     case done, failed, refused, stopped
+
+    public static let mark = "error"
+
+    public init(ofText text: String) {
+        self = text.hasPrefix(ToolStatus.mark) ? .failed : .done
+    }
+
+    package static func failure(_ why: String) -> String {
+        mark + ": " + why
+    }
 }
 
 public struct ToolNote: Sendable {
@@ -203,8 +214,8 @@ public struct ToolResult: Sendable {
         self.note = note
     }
 
-    package static func failed(_ text: String) -> ToolResult {
-        ToolResult(text, status: .failed)
+    package static func failed(_ why: String) -> ToolResult {
+        ToolResult(ToolStatus.failure(why), status: .failed)
     }
 
     package static func refused(_ text: String,
@@ -307,8 +318,8 @@ public extension ToolRunner {
     func execute(_ name: String, _ args: [ToolArg],
                  _ context: ToolContext = ToolContext()) async
         -> ToolResult {
-        var out = ToolResult.failed("error: tool \(name) unavailable in "
-                                    + "this environment")
+        var out = ToolResult.failed("tool \(name) unavailable in this "
+                                    + "environment")
         if let tool = tools.first(where: { t in t.name == name }) {
             var given = context
             given.shelf = context.shelf ?? shelf
@@ -435,7 +446,7 @@ package enum Tools {
             if got == nil {
                 context.report("\(tool.name): no answer in \(seconds) s")
             }
-            out = got ?? .failed("error: \(tool.name) gave no answer in "
+            out = got ?? .failed("\(tool.name) gave no answer in "
                                  + "\(Int(seconds.rounded())) seconds")
         } else {
             out = await tool.run(args, context)

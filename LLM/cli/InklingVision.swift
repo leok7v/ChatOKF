@@ -16,60 +16,19 @@ import LLM
         err("[inkling-vit] \(c.layers) blocks, \(c.embd) wide, grid "
             + "\(px.width / c.patch)x\(px.height / c.patch) -> "
             + "\(c.projDim)\n")
-        vit.tap = { name, x in
-            var sum = 0.0
-            var sq = 0.0
-            for v in x {
-                sum += Double(v)
-                sq += Double(v) * Double(v)
-            }
-            print(String(format: "TAP %@ n=%d sum=%.6f sumsq=%.6f",
-                         name, x.count, sum, sq))
-        }
+        vit.tap = tapSums
         let t0 = Date()
         let out = vit.forward(px)
         err(String(format: "[inkling-vit] forward %.2fs\n",
                    Date().timeIntervalSince(t0)))
         let d = c.projDim
-        let rows = out.count / d
-        print("INKVIT tokens=\(rows) embd=\(d)")
-        var code: Int32 = 0
-        if let refPath {
-            let data = try Data(contentsOf: URL(fileURLWithPath: refPath))
-            let head = data.withUnsafeBytes { p in
-                (Int(p.loadUnaligned(fromByteOffset: 0, as: Int32.self)),
-                 Int(p.loadUnaligned(fromByteOffset: 4, as: Int32.self)))
-            }
-            var ref = [Float](repeating: 0, count: (data.count - 8) / 4)
-            _ = ref.withUnsafeMutableBytes { b in
-                data.copyBytes(to: b, from: 8..<data.count)
-            }
-            print("INKVIT ref tokens=\(head.0) embd=\(head.1)")
-            precondition(head.0 == rows && head.1 == d
-                         && ref.count == rows * d,
-                         "ref \(head.0)x\(head.1) != out \(rows)x\(d)")
-            var least = Double.infinity
-            var total = 0.0
-            var worst = 0
-            for r in 0..<rows {
-                let one = Vectors.cosine(Array(out[(r * d)..<((r + 1) * d)]),
-                                         Array(ref[(r * d)..<((r + 1) * d)]))
-                total += one
-                if one < least {
-                    least = one
-                    worst = r
-                }
-            }
-            let whole = Vectors.cosine(out, ref)
-            let match = whole > 0.9999 && least > 0.995
-            print(String(format: "INKVIT rows cos min=%.7f (row %d) "
-                         + "mean=%.7f", least, worst,
-                         total / Double(rows)))
-            print(String(format: "INKVIT whole cos=%.7f %@", whole,
-                         match ? "MATCH" : "MISMATCH"))
-            code = match ? 0 : 1
+        print("INKVIT tokens=\(out.count / d) embd=\(d)")
+        let found = try refPath.map { path in
+            try rowsApartFromDump("INKVIT", out, width: d, dump: path)
         }
-        exit(code)
+        exit(verdict("INKVIT", found, found.map { f in
+            f.whole > 0.9999 && f.least > 0.995
+        } ?? true))
     }
     if args.flag("--inkling-vit-metal") {
         exit(try inklingVitMetal(args.value("--inkling-vit-metal") ?? ""))

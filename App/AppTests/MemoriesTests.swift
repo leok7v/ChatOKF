@@ -888,6 +888,27 @@ import XCTest
         try? FileManager.default.removeItem(at: memories.root)
     }
 
+    func testALaterPartOfAForgottenChatWritesNoNote() async throws {
+        let memories = try await opened()
+        let chat = UUID()
+        let head = ConversationNote.id(chat)
+        let lines = ConversationNoteTests.roasted
+        memories.forgetAll(chats: [chat])
+        await memories.awaitOpen()
+        let later = ConversationNote(
+            conversation: chat, title: "Roast chicken",
+            asked: ["How long do I roast a chicken?"], concludes: true,
+            part: 2)
+        let kept = await memories.keep(later, lines, title: "Roast chicken")
+        XCTAssertFalse(kept, "part 2 of a forgotten chat wrote a note")
+        XCTAssertTrue(memories.list.isEmpty)
+        XCTAssertTrue(ConversationNote.barred(head + "-3", [head]))
+        XCTAssertFalse(ConversationNote.barred(head + "-3", [head + "-2"]))
+        XCTAssertFalse(ConversationNote.barred(
+            ConversationNote.id(UUID(), part: 2), [head]))
+        try? FileManager.default.removeItem(at: memories.root)
+    }
+
     func testASavedChatThatNeverHadANoteWritesNoneAfterForgetEverything()
         async throws {
         let first = try await opened()

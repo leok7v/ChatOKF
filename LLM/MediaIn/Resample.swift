@@ -21,22 +21,71 @@ package enum Resample {
         let weight: [Int32]
     }
 
+    package enum Filter {
+        case bicubic, lanczos
+    }
+
     package static func bicubicRGB(_ img: CGImage, _ w: Int,
                                   _ h: Int) -> [UInt8]? {
-        var out: [UInt8]? = nil
-        if var rows = raster(img) {
-            if w != img.width {
-                rows = convolve(rows, kernel(img.width, w),
-                                lines: img.height,
-                                from: Step(tap: 4, line: img.width * 4),
-                                to: Step(tap: 4, line: w * 4))
-            }
-            if h != img.height {
-                rows = convolve(rows, kernel(img.height, h), lines: w,
-                                from: Step(tap: w * 4, line: 4),
-                                to: Step(tap: w * 4, line: 4))
-            }
-            out = packed(rows, w * h)
+        rgb(img, w, h, .bicubic)
+    }
+
+    package static func rgb(_ img: CGImage, _ w: Int, _ h: Int,
+                           _ filter: Filter) -> [UInt8]? {
+        raster(img).map { rows in
+            packed(resized(rows, width: img.width, height: img.height,
+                           w, h, filter), w * h)
+        }
+    }
+
+    package static func rgb(_ rgb: [UInt8], width: Int, height: Int,
+                           _ w: Int, _ h: Int, _ filter: Filter) -> [UInt8] {
+        var rows = [UInt8](repeating: 255, count: width * height * 4)
+        for i in 0..<(width * height) {
+            for c in 0..<3 { rows[i * 4 + c] = rgb[i * 3 + c] }
+        }
+        return packed(resized(rows, width: width, height: height, w, h,
+                              filter), w * h)
+    }
+
+    private static func resized(_ rgba: [UInt8], width: Int, height: Int,
+                                _ w: Int, _ h: Int,
+                                _ filter: Filter) -> [UInt8] {
+        var rows = rgba
+        if w != width {
+            rows = convolve(rows, kernel(width, w, filter), lines: height,
+                            from: Step(tap: 4, line: width * 4),
+                            to: Step(tap: 4, line: w * 4))
+        }
+        if h != height {
+            rows = convolve(rows, kernel(height, h, filter), lines: w,
+                            from: Step(tap: w * 4, line: 4),
+                            to: Step(tap: w * 4, line: 4))
+        }
+        return rows
+    }
+
+    private static func lanczos(_ x: Double) -> Double {
+        func sinc(_ v: Double) -> Double {
+            v == 0 ? 1 : sin(v * Double.pi) / (v * Double.pi)
+        }
+        return x >= -3 && x < 3 ? sinc(x) * sinc(x / 3) : 0
+    }
+
+    private static func reach(_ filter: Filter) -> Double {
+        let out: Double
+        switch filter {
+        case .bicubic: out = 2
+        case .lanczos: out = 3
+        }
+        return out
+    }
+
+    private static func curve(_ filter: Filter, _ x: Double) -> Double {
+        let out: Double
+        switch filter {
+        case .bicubic: out = cubic(x)
+        case .lanczos: out = lanczos(x)
         }
         return out
     }
@@ -55,10 +104,11 @@ package enum Resample {
         return w
     }
 
-    private static func kernel(_ inSize: Int, _ outSize: Int) -> Kernel {
+    private static func kernel(_ inSize: Int, _ outSize: Int,
+                               _ filter: Filter) -> Kernel {
         let scale = Double(inSize) / Double(outSize)
         let spread = max(scale, 1.0)
-        let support = 2.0 * spread
+        let support = reach(filter) * spread
         let size = Int(support.rounded(.up)) * 2 + 1
         let unit = Double(1 << bits)
         var start = [Int](repeating: 0, count: outSize)
@@ -71,7 +121,8 @@ package enum Resample {
             var taps = [Double](repeating: 0, count: max(hi - lo, 0))
             var sum = 0.0
             for t in 0..<taps.count {
-                taps[t] = cubic((Double(t + lo) - center + 0.5) / spread)
+                taps[t] = curve(filter,
+                                (Double(t + lo) - center + 0.5) / spread)
                 sum += taps[t]
             }
             // Normalizing to sum one preserves brightness where an edge

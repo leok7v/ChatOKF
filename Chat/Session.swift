@@ -35,6 +35,8 @@ public enum TurnEvent: Sendable {
     public var webAccess = true
     public let memories: Memories
     private var recalledIds: Set<String> = []
+    public private(set) var long: LongChat?
+    private var heard = false
     private(set) var conversation = UUID()
 
     var ggufBackend: Lane?
@@ -56,6 +58,7 @@ public enum TurnEvent: Sendable {
     public var modalities: Modalities { media?.modalities ?? .none }
     public private(set) var modelSupportsThinking = true
     public private(set) var modelSupportsReasoningEffort = false
+    public private(set) var thoughtsKeptByDefault: Bool? = nil
     public private(set) var effortLevels: [String] = []
     public private(set) var perImageTokens = 256
 
@@ -69,8 +72,6 @@ public enum TurnEvent: Sendable {
     private let instrument = Instrument.install()
     public var tracePath: String { traceFile?.path ?? "" }
     public var diagPath: String { Diag.shared.path }
-
-    public static let overthinkLambda: Float = 1.0
 
     private var activity: NSObjectProtocol?
     private var working = 0
@@ -178,6 +179,7 @@ public enum TurnEvent: Sendable {
         if let running = metaTask {
             metaTask = nil
             session?.requestStop()
+            memories.noteJudge?.stop()
             running.cancel()
         }
     }
@@ -197,7 +199,7 @@ public enum TurnEvent: Sendable {
     }
 
     func payOwed(_ chat: ChatSession?) async {
-        if let note = owed, let chat, Session.chatGuard() == nil {
+        if let note = owed, let chat, MemoryFloor.chatGuard() == nil {
             _ = await keep(note, title: note.title, from: chat)
         }
         owed = nil
@@ -209,7 +211,7 @@ public enum TurnEvent: Sendable {
     }
 
     public func writeOwedNote(onNoted: @escaping @MainActor () -> Void) {
-        if owed != nil, metaTask == nil, Session.chatGuard() == nil {
+        if owed != nil, metaTask == nil, MemoryFloor.chatGuard() == nil {
             runMetaTurns([]) { answer in
                 if case .noted = answer { onNoted() }
             }
@@ -232,10 +234,14 @@ public enum TurnEvent: Sendable {
         begun = false
         ggufBackend = nil
         session = nil
+        long = nil
+        memories.noteJudge?.close()
+        memories.noteJudge = nil
         modelShape = nil
         pendingWarm = nil
         media = nil
         modelSupportsReasoningEffort = false
+        thoughtsKeptByDefault = nil
         effortLevels = []
         headDrafts = false
         forgetRecalled()
@@ -502,14 +508,16 @@ public enum TurnEvent: Sendable {
     }
 
     public func recall(_ question: String, also: [String],
-                       within conversation: UUID? = nil) async
-        -> Memories.Recall? {
+                       within conversation: UUID? = nil,
+                       thinking: Bool = false) async -> Memories.Recall? {
         var out: Memories.Recall? = nil
         if memories.active {
+            let told = await earlier(question, thinking)
             let own = conversation.map { id in [ConversationNote.id(id)] }
+            let read = recalledIds.union(
+                long?.excluded(thinking: thinking) ?? Set(own ?? []))
             let found = await memories.recall(
-                question, also: also, pp: measuredPP,
-                excluding: recalledIds.union(own ?? []))
+                question, also: also, pp: measuredPP, excluding: read)
             if let found {
                 Diag.shared.report(.turn, String(
                     format: "[recall] %d note(s), standout %.1f, ~%d tok "
@@ -518,18 +526,87 @@ public enum TurnEvent: Sendable {
                     found.seconds, Memories.budgetSeconds,
                     found.searchSeconds, found.ids.joined(separator: " ")))
                 recalledIds.formUnion(found.ids)
+                long?.give(found.ids)
                 out = found
             } else if Models.judges(modelName), session != nil,
                       worthJudging(question) {
                 beginWork()
                 defer { endWork() }
                 cutMeta()
-                let read = recalledIds.union(own ?? [])
                 out = await inLane {
                     await self.judged(question, excluding: read)
                 }.value
             }
+            if !told.isEmpty {
+                out = Memories.recall(of: [], pp: measuredPP,
+                                      block: told + (out?.block ?? ""))
+            }
             Footprint.report(.memory, "after recall")
+        }
+        return out
+    }
+
+    private func earlier(_ question: String,
+                         _ thinking: Bool) async -> String {
+        var out = ""
+        if let long, session != nil {
+            beginWork()
+            defer { endWork() }
+            out = await inLane {
+                await self.earlier(long, question, thinking)
+            }.value
+        }
+        return out
+    }
+
+    private func earlier(_ long: LongChat, _ question: String,
+                         _ thinking: Bool) async -> String {
+        var out = ""
+        if let session {
+            await warming?.value
+            await session.quiesce()
+            await makeRoom(session, for: question)
+            if heard { long.unheard() }
+            long.heard(question)
+            heard = true
+            out = await long.block(about: question, thinking: thinking)
+        }
+        return out
+    }
+
+    private func makeRoom(_ session: ChatSession, for text: String,
+                          beside extra: Int = 0) async {
+        if let long {
+            let left = await long.room(session, for: text, beside: extra) {
+                await self.payOwed(session)
+            }
+            if let left {
+                recalledIds = long.recalled
+                Diag.shared.report(.turn, "[long-chat] sealed \(left), now "
+                    + long.own)
+            }
+        }
+    }
+
+    private func settle(_ said: String, _ answer: String,
+                        _ outcome: ChatSession.TurnOutcome) async {
+        if let long, outcome == .answered {
+            if !heard { long.heard(said) }
+            await long.answered(said, answer)
+        } else if let long, heard {
+            long.unheard()
+        }
+        heard = false
+    }
+
+    public func note(_ id: UUID, title: String, said: [String],
+                     last: String, samples: Set<String>,
+                     writes: Bool) -> ConversationNote? {
+        var out = ConversationNote.made(id, title: title, said: said,
+                                        last: last, samples: samples,
+                                        writes: writes)
+        if let long {
+            out = long.note(title: title, samples: samples, writes: writes)
         }
         return out
     }
@@ -761,7 +838,6 @@ public enum TurnEvent: Sendable {
                                   in: effortLevels)
         var out = ChatSettings(
             effort: modelSupportsReasoningEffort ? wire : nil,
-            softCap: config.thinkTokenCap, hardCap: config.thinkTokenCap * 2,
             maxTokens: Flags.int("answer-tokens") ?? .max,
             runner: toolRunner, readRate: measuredPP) { [weak self] e in
                 Task { @MainActor in
@@ -769,6 +845,7 @@ public enum TurnEvent: Sendable {
                 }
             }
         out.think(config.thinking && modelSupportsThinking)
+        out.capThinking(config.thinkTokenCap)
         out.drafts = config.drafts
         return out
     }
@@ -811,65 +888,43 @@ public enum TurnEvent: Sendable {
             modelSupportsThinking = templateSupportsThinking(ggufTemplate)
             effortLevels = templateEffortLevels(ggufTemplate)
             modelSupportsReasoningEffort = effortLevels.count > 1
+            thoughtsKeptByDefault = templateKeepsThoughts(ggufTemplate)
             voiceRules = config.voice
             self.onEvent = onEvent
             let settings = settings(config)
             systemText = systemStable(voice: config.voice)
             chatId = id ?? conversation
             unopened = chatId
+            heard = false
+            long = LongChat.on && memories.active
+                ? LongChat(memories: memories, chat: id ?? conversation,
+                           model: modelName) : nil
             session = ChatSession(
                 backend: ggufBackend, template: ggufTemplate,
                 system: systemText, systemTail: "",
                 vocabSize: ggufVocabCount, presets: activePresets,
-                settings: settings, overthink: Session.overthinkLambda,
+                settings: settings,
+                overthink: ModelTraits.of(modelName).overthink,
                 seed: Flags.uint64("seed") ?? 0,
-                readGuard: Session.memoryGuard,
-                chatGuard: Session.chatGuard,
+                readGuard: MemoryFloor.readGuard,
+                chatGuard: MemoryFloor.chatGuard,
+                shiftGuard: MemoryFloor.softGuard,
                 breakers: turnTables?.breakers,
                 grammarVocab: turnTables?.vocab,
                 context: Flags.int("context")
                     ?? modelShape?.trainedContext ?? 0,
-                shift: Models.shift(modelName),
+                shift: ModelTraits.shift(modelName),
                 conversation: chatId)
             Diag.shared.report(.load, "[chat] session \(modelName): thinking "
                 + (settings.thinking ? "on" : "off, reasoning suppressed")
                 + ", asked " + (config.thinking ? "on" : "off")
                 + ", model " + (modelSupportsThinking ? "thinks" : "cannot")
                 + ", effort " + (settings.effort ?? "none")
-                + ", shift " + Models.shift(modelName).rawValue
+                + ", shift " + ModelTraits.shift(modelName).rawValue
                 + (config.voice ? ", voice rules" : ""))
             traceFile?.note("=== \(modelName) thinking=\(settings.thinking) "
                 + "web=\(webAccess) \(Date()) app " + Instrument.build)
         }
-    }
-
-    nonisolated static let readFloor =
-        UInt64(Flags.int("read-floor-mb") ?? 300) << 20
-
-    nonisolated static let chatFloor = UInt64(
-        Flags.int("chat-floor-mb") ?? Session.chatFloorMB(installedGB)) << 20
-
-    nonisolated static func chatFloorMB(_ gb: Int) -> Int {
-        min(gb * 50, 250)
-    }
-
-    nonisolated static func memoryGuard() -> String? {
-        Session.starved(below: Session.readFloor, "[read] cut: ")
-    }
-
-    nonisolated static func chatGuard() -> String? {
-        Session.starved(below: Session.chatFloor, "[chat] cut: ")
-    }
-
-    nonisolated static func starved(below floor: UInt64,
-                                    _ tag: String) -> String? {
-        var out: String? = nil
-        if let left = Footprint.availableBytes(), left < floor {
-            out = "\(left >> 20) MB left before the device kills the app, "
-                + "floor \(floor >> 20) MB"
-            Diag.shared.report(.turn, tag + out!)
-        }
-        return out
     }
 
     nonisolated private static var precookDir: URL {
@@ -1152,7 +1207,7 @@ public enum TurnEvent: Sendable {
     }
 
     private func runTurn(
-        thinkTokenCap: Int, thinkingActive: Bool,
+        said: String, thinkTokenCap: Int, thinkingActive: Bool,
         failure: @escaping @Sendable (any Error) -> String,
         _ open: @escaping @MainActor (ChatSession, TurnHooks) async throws
             -> AsyncStream<String>
@@ -1161,7 +1216,8 @@ public enum TurnEvent: Sendable {
             cutMeta()
             begun = true
             let task = inLane {
-                await self.driveTurn(thinkTokenCap: thinkTokenCap,
+                await self.driveTurn(said: said,
+                                     thinkTokenCap: thinkTokenCap,
                                      thinkingActive: thinkingActive,
                                      failure: failure, open, cont)
             }
@@ -1171,7 +1227,7 @@ public enum TurnEvent: Sendable {
     }
 
     private func driveTurn(
-        thinkTokenCap: Int, thinkingActive: Bool,
+        said: String, thinkTokenCap: Int, thinkingActive: Bool,
         failure: @escaping @Sendable (any Error) -> String,
         _ open: @escaping @MainActor (ChatSession, TurnHooks) async throws
             -> AsyncStream<String>,
@@ -1190,16 +1246,18 @@ public enum TurnEvent: Sendable {
             defer { ticker.cancel() }
             await session.apply { s in
                 s.think(thinkingActive)
-                s.softCap = thinkTokenCap
-                s.hardCap = thinkTokenCap * 2
+                s.capThinking(thinkTokenCap)
             }
             do {
+                var answer = ""
                 for await piece in try await open(session, hooks) {
+                    answer += piece
                     cont.yield(.answer(piece))
                 }
                 if Task.isCancelled { await session.quiesce() }
                 let outcome = await session.turnOutcome
                 let metrics = session.lastMetrics
+                await settle(said, answer, outcome)
                 if outcome != .stopped {
                     recordTG(metrics.tg)
                     recordPP(metrics.pp)
@@ -1224,15 +1282,16 @@ public enum TurnEvent: Sendable {
     }
 
     private func softTurn(
-        _ typed: String, preface: String = "", labelled: Bool,
+        _ typed: String, said: String, preface: String = "", labelled: Bool,
         thinkTokenCap: Int, thinkingActive: Bool,
         _ encode: @escaping @Sendable (
             @escaping @Sendable (VideoPeek) -> Void
         ) async throws -> (parts: [ContentPart], spans: [SoftSpan],
                            perImage: Int)
     ) -> AsyncStream<TurnEvent> {
-        runTurn(thinkTokenCap: thinkTokenCap, thinkingActive: thinkingActive,
-               failure: Session.attachmentFailed) { session, hooks in
+        runTurn(said: said, thinkTokenCap: thinkTokenCap,
+                thinkingActive: thinkingActive,
+                failure: Session.attachmentFailed) { session, hooks in
             await session.awaitPriming()
             let built = try await encode(hooks.onLooking)
             hooks.onDoneLooking()
@@ -1245,6 +1304,9 @@ public enum TurnEvent: Sendable {
             }
             let ask = preface + (typed.isEmpty
                 ? Session.softDefaultPrompt(built.parts) : typed)
+            await self.makeRoom(
+                session, for: ask,
+                beside: built.spans.reduce(0) { sum, span in sum + span.rows })
             return session.replySoft(
                 ask, parts: built.parts + [.text(ask)], spans: built.spans,
                 labelled: labelled,
@@ -1262,14 +1324,16 @@ public enum TurnEvent: Sendable {
         if session != nil {
             var asked = Message(fromUser: true, text: display, prompt: prompt)
             asked.docs = docs
-            let events = runTurn(thinkTokenCap: thinkTokenCap,
+            let events = runTurn(said: display,
+                                 thinkTokenCap: thinkTokenCap,
                                  thinkingActive: thinkingActive,
                                  failure: { _ in "" }) { session, hooks in
-                session.reply(prompt, stoppable: stoppable,
-                              onReasoning: hooks.onReasoning,
-                              onTool: hooks.onTool,
-                              onToolRound: hooks.onToolRound,
-                              onRethink: hooks.onRethink)
+                await self.makeRoom(session, for: prompt)
+                return session.reply(prompt, stoppable: stoppable,
+                                     onReasoning: hooks.onReasoning,
+                                     onTool: hooks.onTool,
+                                     onToolRound: hooks.onToolRound,
+                                     onRethink: hooks.onRethink)
             }
             result = (asked, events)
         }
@@ -1294,7 +1358,8 @@ public enum TurnEvent: Sendable {
             asked.placeholder = placeholder
             asked.sound = clips.contains { c in !c.isVideo }
             let look = look
-            let events = softTurn(typed, preface: preface, labelled: labelled,
+            let events = softTurn(typed, said: display, preface: preface,
+                                  labelled: labelled,
                                   thinkTokenCap: thinkTokenCap,
                                   thinkingActive: thinkingActive
             ) { onFrame in
@@ -1326,7 +1391,7 @@ public enum TurnEvent: Sendable {
             asked.placeholder = true
             let seen = !images.isEmpty || !clips.isEmpty
             let look = look
-            let events = softTurn(typed, labelled: seen,
+            let events = softTurn(typed, said: "", labelled: seen,
                                   thinkTokenCap: thinkTokenCap,
                                   thinkingActive: thinkingActive
             ) { onFrame in
@@ -1471,12 +1536,25 @@ public enum TurnEvent: Sendable {
         }
     }
 
+    private func aside() async {
+        if Models.isBrief(modelName), Flags.on("judge-aside"),
+           memories.noteJudge == nil, let backend = ggufBackend {
+            let side = await Task.detached { try? backend.context() }.value
+            if let side, backend === ggufBackend {
+                memories.noteJudge = Judge(backend: side,
+                                           template: ggufTemplate,
+                                           vocabSize: ggufVocabCount)
+            }
+        }
+    }
+
     private func keep(_ note: ConversationNote, title: String,
                       from session: ChatSession) async -> Bool {
         var kept = false
         if memories.active, memories.isOpen, note.concludes,
            !note.asked.isEmpty {
             let began = Date()
+            await aside()
             let lines = await memories.lines(
                 of: note, from: session, brief: Models.isBrief(modelName))
             if !Task.isCancelled {
@@ -1484,14 +1562,12 @@ public enum TurnEvent: Sendable {
                                            recalled: recalledIds)
                 Diag.shared.report(.turn, String(
                     format: "[episode] %@ %d line(s), %@ in %.1fs",
-                    ConversationNote.id(note.conversation), lines.count,
-                    kept ? "kept" : "not kept",
+                    note.id, lines.count, kept ? "kept" : "not kept",
                     Date().timeIntervalSince(began)))
             } else {
                 Diag.shared.report(.turn, String(
                     format: "[episode] %@ cut after %.1fs, a message waits",
-                    ConversationNote.id(note.conversation),
-                    Date().timeIntervalSince(began)))
+                    note.id, Date().timeIntervalSince(began)))
             }
         }
         return kept

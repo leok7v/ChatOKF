@@ -136,6 +136,19 @@ public final class MetalContext {
         hold(gguf)
     }
 
+    init(sharing other: MetalContext) {
+        device = other.device
+        queue = other.queue
+        library = other.library
+        windows = other.windows
+        origin = other.origin
+        matrixUnits = other.matrixUnits
+        pipelines = other.pipelines
+        held = other.held
+        byRow = other.byRow
+        absent = other.absent
+    }
+
     private var held = MetalEnc.denseTypes
 
     private func hold(_ g: GGUF) {

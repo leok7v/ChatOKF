@@ -39,6 +39,17 @@ public final class Lane: @unchecked Sendable {
         self.tokenizer = tokenizer
     }
 
+    public func context() throws -> Lane? {
+        try engine.context().map { made in
+            Lane(engine: made, tokenizer: tokenizer)
+        }
+    }
+
+    public func close() {
+        engine.requestStop()
+        engine.detach()
+    }
+
     package var fed: [Int32] {
         lock.lock()
         defer { lock.unlock() }

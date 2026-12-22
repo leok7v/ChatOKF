@@ -60,6 +60,8 @@ package enum Probe {
             out = try fronted(InklingEngine(path: path), path)
         case .qwen4:
             out = try fronted(Qwen4Engine(QwenModel(path: path)), path)
+        case .muse:
+            out = try fronted(MuseEngine(path: path), path)
         case .qwen:
             let c = try QwenChat(ggufPath: path)
             out = Subject(lane: c.backend(), template: c.chatTemplate,
@@ -79,6 +81,7 @@ package enum Probe {
         case .inkling: made = try inkling(path, d, wide)
         case .qwen4: made = try qwen4(path, d)
         case .qwen: made = try qwen(path, d, wide)
+        case .muse: made = try muse(path, d, wide)
         }
         let copies = made.subject.lane.engine as? any Copying
         if d.head && !made.headed {
@@ -120,6 +123,38 @@ package enum Probe {
             e.tune(.drafting)
         }
         return (try fronted(e, path), file != nil)
+    }
+
+    private static func muse(_ path: String, _ d: Drafter,
+                             _ wide: Int) throws -> (Subject, Bool) {
+        let e = try MuseMetalEngine(path: path, drafts: d.head ? wide : 0)
+        return (try fronted(e, path), e.headed)
+    }
+
+    package static func drafter(_ path: String, drafts: Int?,
+                                ids: (Lane) -> [Int32]) throws -> String {
+        let lane = try reference(path).lane
+        var out = "the CPU engine of \(path) gives no taps"
+        if let trunk = lane.engine as? any Tapped {
+            let head = try Family.reference(of: trunk)
+            let count = drafts ?? head.size - 1
+            var last: [Float] = []
+            for id in ids(lane) {
+                last = head.follow(id, on: trunk, behind: 0).logits
+            }
+            let anchor = Int32(Vectors.argmax(last))
+            let drafted = head.draft(
+                anchor: anchor, count: count,
+                rows: drafts.map { n in n + 1 }, along: []).ids
+            var greedy = [trunk.decode(anchor)]
+            while greedy.count < count {
+                greedy.append(trunk.decode(greedy[greedy.count - 1]))
+            }
+            let accepted = zip(drafted, greedy).prefix { a, b in a == b }
+            out = "anchor \(anchor) greedy \(greedy) drafted \(drafted) "
+                + "accepted \(accepted.count) of \(drafted.count)"
+        }
+        return out
     }
 
     private static func qwen4(_ path: String, _ d: Drafter) throws

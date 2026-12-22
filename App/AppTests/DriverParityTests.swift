@@ -11,6 +11,19 @@ private struct PalletRunner: ToolRunner {
     }]
 }
 
+@MainActor func sweepStates(of model: String) {
+    let fm = FileManager.default
+    let cooked = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent(Bundle.main.bundleIdentifier ?? "app")
+        .appendingPathComponent("precook")
+    for dir in [cooked, Session.parked] {
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names where name.contains(model) {
+            try? fm.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+}
+
 private struct Heard {
     var fed: [[Int32]] = []
     var asked: [[String]] = []
@@ -134,18 +147,19 @@ private struct Heard {
         let (lane, notes) = engine()
         let drill = MemoryDrill(root: root.path, network: false, brief: false)
         await drill.memories.awaitOpen()
+        var caps = ChatSettings()
+        caps.capThinking(DriverParityTests.cap)
         let session = opened(
             lane, DriverParityTests.template, vocab: 256,
             ChatSetup(system: system, thinking: thinking,
-                      maxReasoning: DriverParityTests.cap * 2,
-                      softReasoning: DriverParityTests.cap,
+                      maxReasoning: caps.hardCap, softReasoning: caps.softCap,
                       runner: PalletRunner()))
         var heard = Heard()
         for (index, said) in DriverParityTests.chat.enumerated() {
             let sent = await typed(session, drill, said, index)
             for await _ in sent.stream {}
             heard.fed.append(lane.fed)
-            heard.asked.append(drill.note()?.asked ?? [])
+            heard.asked.append(drill.long.note()?.asked ?? [])
             if drill.memories.isOpen { _ = await drill.after(session) }
             heard.noteTurns.append(notes.count)
         }
@@ -183,21 +197,8 @@ private struct Heard {
         for root in [roots.app, roots.tool] {
             try? FileManager.default.removeItem(at: root)
         }
-        sweep()
+        sweepStates(of: DriverParityTests.name)
         return app.heard
-    }
-
-    private func sweep() {
-        let fm = FileManager.default
-        let cooked = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "app")
-            .appendingPathComponent("precook")
-        for dir in [cooked, Session.parked] {
-            let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-            for name in names where name.contains(DriverParityTests.name) {
-                try? fm.removeItem(at: dir.appendingPathComponent(name))
-            }
-        }
     }
 
     func testTheAppAndTheToolFeedTheSameIds() async throws {
@@ -223,13 +224,53 @@ private struct Heard {
                       heard.body)
     }
 
+    func testAQuestionAskedBackLeavesTheThoughtAsItWas() async {
+        let session = opened(
+            engine().lane, DriverParityTests.template, vocab: 256,
+            ChatSetup(thinking: true, suppressed: true))
+        for thinks in [false, true] {
+            var during = ChatSettings()
+            await withThought(session, thinks) {
+                during = await session.settings
+            }
+            let after = await session.settings
+            XCTAssertTrue(during.thinking, "the question lost the template")
+            XCTAssertEqual(during.reasons, thinks)
+            XCTAssertTrue(after.thinking, "thinking stayed off after it")
+            XCTAssertTrue(after.suppressed, "--no-reason was lost")
+        }
+    }
+
+    func testAResumedStateWithNoWindowIsNoFilledChat() {
+        XCTAssertEqual(fill(state: false, window: false), .fresh)
+        XCTAssertEqual(fill(state: true, window: true), .resumed)
+        XCTAssertEqual(fill(state: true, window: false), .torn,
+                       "the fill ran again on top of the resumed state")
+    }
+
+    func testAQuestionAfterAResumedFillKeepsItsPlaceInTheChat() {
+        let turns = ["I live in Riga.", "My dog is a beagle.",
+                     "?? Where do I live?"]
+        let ask = [TurnLine(index: 2, text: "?? Where do I live?")]
+        let live = scripted(turns, fills: 2, resumed: false)
+        let back = scripted(turns, fills: 2, resumed: true)
+        XCTAssertEqual(live.fills.map { line in line.index }, [0, 1])
+        XCTAssertEqual(live.asks, ask)
+        XCTAssertTrue(back.fills.isEmpty)
+        XCTAssertEqual(back.asks, ask,
+                       "the question got the preface of a first turn")
+        XCTAssertEqual(dated("Where do I live?", back.asks[0].index),
+                       "Where do I live?")
+    }
+
     func testALaidChatGetsANoteThoughItsLastMessageIsShort() throws {
         let drill = MemoryDrill(root: try root("laid", seeded: false).path,
                                 network: false, brief: false)
-        for said in DriverParityTests.chat.prefix(4) { drill.heard(said) }
-        XCTAssertEqual(drill.note()?.concludes, false)
-        XCTAssertEqual(drill.note(whole: true)?.concludes, true)
-        XCTAssertEqual(drill.note(whole: true)?.asked.first,
+        let long = drill.long
+        for said in DriverParityTests.chat.prefix(4) { long.heard(said) }
+        XCTAssertEqual(long.note()?.concludes, false)
+        XCTAssertEqual(long.note(whole: true)?.concludes, true)
+        XCTAssertEqual(long.note(whole: true)?.asked.first,
                        "My daughter Anna turned nine in May.")
         try? FileManager.default.removeItem(at: drill.memories.root)
     }

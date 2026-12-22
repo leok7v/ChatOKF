@@ -36,11 +36,17 @@ args.consume("--read-budget", hasValue: true)
 args.consume("--context", hasValue: true)
 args.consume("--shift", hasValue: true)
 args.consume("--site-answer", hasValue: true)
+args.consume("--read-floor-mb", hasValue: true)
+args.consume("--chat-floor-mb", hasValue: true)
+args.consume("--shift-floor-mb", hasValue: true)
+args.consume("--floor-at-tokens", hasValue: true)
+args.consume("--told-lines", hasValue: true)
 let seedVal = Flags.uint64("seed") ?? 0
 let contextVal = Flags.int("context") ?? 0
 // Biases the curated branch-opening tokens down while thinking (arxiv
 // 2606.00206).
-let overthink = args.float("--overthink") ?? 0
+let overthink = args.float("--overthink")
+    ?? ModelTraits.of(file: args.rest.first ?? "").overthink
 // A no-EOS thinking runaway cannot hang; the n-gram loop breaker is always on.
 let maxReasoning = args.int("--max-reasoning") ?? 0
 // SOFT cap: end <think> at the next paragraph break past N, a cleaner cut.
@@ -50,8 +56,10 @@ let softReasoning = args.int("--soft-reasoning") ?? 0
 let suppressReasoning = args.flag("--no-reason")
 let systemPrompt = args.text("--system") ?? ChatSetup().system
 let memoryDrill: MemoryDrill? = args.value("--memories").map { root in
-    MemoryDrill(root: root, network: args.flag("--tools"),
-                brief: args.flag("--brief-notes"))
+    let model = ModelTraits.of(file: args.rest.first ?? "")
+    return MemoryDrill(root: root, network: args.flag("--tools"),
+                       brief: args.flag("--brief-notes") || model.brief,
+                       model: model.name)
 }
 args.consume("--import", hasValue: true)
 let toolRunner: (any ToolRunner)? = args.flag("--no-tools") ? nil
@@ -69,7 +77,7 @@ let traceURL: URL? = trVal.map { p in
 }
 // The TTFT cache, per backend.
 let pkVal = args.value("--precook")
-let imageBudget = args.int("--image-budget") ?? 280
+let imageBudget = args.int("--image-budget") ?? SoftTokens.standard
 let greedyDecode = args.flag("--greedy")
 let stopAtVal = args.int("--stop-at")
 let lettersVal = args.int("--letters")
@@ -85,6 +93,7 @@ try probeTTS()
 try probeASR()
 try probeVit()
 try probeInklingVit()
+try probeMuseVit()
 
 let arg1 = args.rest.first ?? ""
 var turnArgs: [String] { args.turns }
@@ -99,33 +108,32 @@ if args.flag("--draft-head") { runDraftHead(args) }
 if args.flag("--head-in") { runHead(args) }
 if args.flag("--assist") { runAssist(args) }
 if args.flag("--splice") { runSplice(args) }
-if isModelFile(arg1), args.flag("--replay-make") {
+if ModelFile.isModel(arg1), args.flag("--replay-make") {
     try runReplayMake(arg1, args)
 }
-if isModelFile(arg1), args.flag("--replay") {
+if ModelFile.isModel(arg1), args.flag("--replay") {
     try runReplayScore(arg1, args)
 }
-if isModelFile(arg1), rawArgs.contains("--pplit") {
+if ModelFile.isModel(arg1), rawArgs.contains("--pplit") {
     try runPplit(arg1, args)
 }
-if isModelFile(arg1), rawArgs.contains("--kld")
+if ModelFile.isModel(arg1), rawArgs.contains("--kld")
     || rawArgs.contains("--kld-dump") { try runDivergence(arg1, args) }
 if args.flag("--puzzle-rescore") { runPuzzleRescore(args) }
 if args.flag("--puzzle-gate") { await runPuzzleGate(args) }
 if args.flag("--recall-bench") { await runRecallBench(args) }
 if args.flag("--recall-probe") { runRecallProbe(args) }
-if isModelFile(arg1), args.flag("--cost") { probeCost(arg1) }
-if isModelFile(arg1), args.flag("--ladder") { runLadder(arg1, args) }
-if isModelFile(arg1) { try await runEngineProbes(arg1) }
-if isModelFile(arg1), args.flag("--q4-ab") || args.flag("--q4-prefill")
-    || args.flag("--q4-kernels") || args.flag("--q4-draft")
-    || args.flag("--q4-router") {
+if ModelFile.isModel(arg1), args.flag("--cost") { probeCost(arg1) }
+if ModelFile.isModel(arg1), args.flag("--ladder") { runLadder(arg1, args) }
+if ModelFile.isModel(arg1) { try await runEngineProbes(arg1) }
+if ModelFile.isModel(arg1), args.flag("--q4-ab") || args.flag("--q4-prefill")
+    || args.flag("--q4-kernels") || args.flag("--q4-router") {
     try runQwen4(arg1, args)
 }
-if isModelFile(arg1), InklingGate.isModel(arg1) {
+if ModelFile.isModel(arg1), InklingGate.isModel(arg1) {
     try runInkling(arg1, args)
 }
-if isModelFile(arg1) { try await runGgufMain() }
+if ModelFile.isModel(arg1) { try await runGgufMain() }
 
 err("\(arg1): not a .ggxf -- this build runs GGUF models only\n")
 exit(2)

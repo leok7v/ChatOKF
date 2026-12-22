@@ -422,6 +422,111 @@ final class JinjaGoldenTests: XCTestCase {
         expect("{% set x = 1 %}{{ x is defined }}", "True")
     }
 
+    func testSameasComparesIdentityAndNotValue() {
+        let vars: [(String, JinjaValue)] = [("off", .bool(false)),
+                                            ("zero", .int(0))]
+        expect("{{ off is sameas false }}/{{ zero is sameas false }}/"
+               + "{{ gone is sameas false }}", "True/False/False", vars)
+        expect("{{ off is not sameas false }}/{{ gone is not sameas false }}"
+               + "/{{ off is sameas(false) }}", "False/True/True", vars)
+        expect("{{ 'a' if off is sameas false and zero is sameas 0 "
+               + "else 'b' }}", "a", vars)
+        expect("{{ none is sameas none }}/{{ off is sameas true or off }}",
+               "True/False", vars)
+    }
+
+    func testSortAndUniqueFoldTheCaseUnlessToldNotTo() {
+        expect("{{ ['b', 'A', 'C']|sort|join }}", "AbC")
+        expect("{{ ['b', 'A', 'C']|sort(case_sensitive=true)|join }}", "ACb")
+        expect("{{ ['a', 'A', 'b']|unique|join }}", "ab")
+        expect("{{ ['a', 'A', 'b']|unique(case_sensitive=true)|join }}",
+               "aAb")
+        expect("{{ ['m.*', '[f]', 'L.*']|unique(case_sensitive=true)"
+               + "|sort(case_sensitive=true)|join(' ') }}", "L.* [f] m.*")
+    }
+
+    func testTojsonEscapesEachControlCharacter() {
+        expect("{{ s|tojson }}", "\"a\\u0001b\\b\\f\\u001f\"",
+               [("s", .str("a\u{01}b\u{08}\u{0C}\u{1F}"))])
+    }
+
+    func testStrftimeNowReadsTheClockOfTheCaller() throws {
+        let got = try jinjaRender(
+            "{{ strftime_now('%Y-%m-%d') }}", host: Model(), vars: [],
+            now: fixtureDay)
+        XCTAssertEqual(got, "2026-12-21")
+    }
+
+    private static func function(_ name: String, _ description: String,
+                                 _ more: [(String, MV)] = []) -> MV {
+        .obj([("name", .str(name)), ("description", .str(description)),
+              ("parameters", .obj([("type", "object")]))] + more)
+    }
+
+    private static let calculator = MV.obj([
+        ("type", "function"),
+        ("function", .obj([
+            ("name", "calculator"),
+            ("description", "Evaluate an expression."),
+            ("parameters", .obj([
+                ("type", "object"),
+                ("properties", .obj([("expression", .obj([
+                    ("type", "string"),
+                    ("description", "The expression.")]))])),
+                ("required", .arr(["expression"]))]))]))])
+
+    private static func looseCases() -> [(String, [(String, MV)])] {
+        let deferred = MV.obj([
+            ("type", "function"),
+            ("function", function("search", "Find.",
+                                  [("defer_loading", true)]))])
+        let send = function("send", "Send a letter.")
+        let read = function("read", "Read a letter.",
+                            [("defer_loading", false)])
+        let drop = function("drop", "Drop a letter.",
+                            [("defer_loading", true)])
+        let mail = MV.obj([("type", "namespace"), ("name", "mail"),
+                           ("description", "Letters."),
+                           ("tools", .arr([send, read]))])
+        let late = MV.obj([("type", "namespace"), ("name", "Late"),
+                           ("description", "Later."), ("defer_loading", true),
+                           ("tools", .arr([send, read, drop]))])
+        let schema = MV.obj([
+            ("type", "json_schema"),
+            ("json_schema", .obj([("schema", .obj([("type", "object")]))]))])
+        return [
+            ("deferred-tool", [("tools", .arr([calculator, deferred]))]),
+            ("deferred-name-only",
+             [("tools", .arr([deferred, late])),
+              ("deferred_render_mode", "tool_name_only")]),
+            ("namespace", [("tools", .arr([mail, calculator, late]))]),
+            ("current-date", [("current_date", "2031-01-02")]),
+            ("no-date", [("current_date", "")]),
+            ("response-format", [("response_format", schema)]),
+        ]
+    }
+
+    func testTheGlimmerTemplateRendersItsRareBranchesAsJinja2Does() throws {
+        let template = try String(
+            contentsOf: fixture("muse-glimmer-chat-template.jinja"),
+            encoding: .utf8)
+        for (name, given) in JinjaGoldenTests.looseCases() {
+            let m = Model()
+            let hi = MV.arr([.obj([("role", "user"), ("content", "Hi")])])
+            let vars = [("messages", m.val(hi)),
+                        ("add_generation_prompt", JinjaValue.bool(true)),
+                        ("bos_token", JinjaValue.str("<BOS>"))]
+                + given.map { pair in (pair.0, m.val(pair.1)) }
+            let want = try String(
+                contentsOf: fixture("muse-glimmer/\(name).txt"),
+                encoding: .utf8)
+            let got = try jinjaRender(template, host: m, vars: vars,
+                                      now: fixtureDay)
+            XCTAssertTrue(got == want, name + ": "
+                          + firstDifference(got, want))
+        }
+    }
+
     // Exercises the real Qwen3.5 template with messages + a tool + the
     // empty-think prefix: assert the role markup renders, not a byte match.
     func testQwenTemplateSmoke() throws {

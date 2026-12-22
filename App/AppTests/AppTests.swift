@@ -1,5 +1,5 @@
 import AVFoundation
-import Chat
+@testable import Chat
 import LLM
 import TTS
 import XCTest
@@ -42,24 +42,23 @@ final class ModelNamingTests: XCTestCase {
                        String(VoicePlayer.speechFloorDefault))
     }
 
-    func testOnlyTheHybridsOf4BAndUpShiftAFullContext() {
-        for name in ["Qwen3.5-4B", "Qwen3.5-9B", "Ternary-Bonsai-2-4B",
-                     "Ternary-Bonsai-2-9B", "Ternary-Bonsai-2-27B",
-                     "Ternary-Bonsai-2.5-27B"] {
-            XCTAssertEqual(Models.shift(name), .soft, name)
-        }
-        for name in ["Qwen3.5-2B", "Ternary-Bonsai-2-2B", "gemma-4-E2B",
-                     "gemma-4-E4B", "gemma-4-12B", "Qwen3.8-27B-IQ1_S",
-                     "Ternary-Bonsai-1.7B", "Ternary-Bonsai-27B"] {
-            XCTAssertEqual(Models.shift(name), .off, name)
-        }
+    func testInklingIsShownByItsShortName() {
+        let ink = ModelTraits.inkling
+        XCTAssertEqual(Models.display(ink), "Inkling")
+        XCTAssertEqual(Models.shown.contains(ink), true)
+        XCTAssertNotNil(ModelCatalog.source(ink))
     }
 
-    func testInklingIsShownByItsShortName() {
-        XCTAssertEqual(Models.display(Models.inkling), "Inkling")
-        XCTAssertEqual(Models.shift(Models.inkling), .off)
-        XCTAssertEqual(Models.shown.contains(Models.inkling), true)
-        XCTAssertNotNil(ModelCatalog.source(Models.inkling))
+    func testEachCardNamesAModelOfTheListAndEachModelHasACard() {
+        let listed = Set(ModelTraits.names)
+        let carded = Set(Models.rows.map { card in card.name })
+        XCTAssertEqual(carded.subtracting(listed), [],
+                       "a card names a model that LLM does not list")
+        let offered = listed.filter { name in
+            ModelCatalog.source(name) != nil
+        }
+        XCTAssertEqual(offered.subtracting(carded), [],
+                       "a model that the app can fetch has no card")
     }
 
     func testEachCardKeepsTheNameTheTextAndTheFlagsOfItsModel() {
@@ -76,7 +75,8 @@ final class ModelNamingTests: XCTestCase {
             "gemma-4-12B-MTP": "Gemma 12B MTP",
             "Inkling-2-Mini": "Inkling", "no-such-model": "no-such-model",
             "Qwen4-35B-A3B": "Qwen4 35B",
-            "other-MTP": "other-MTP MTP",
+            "Muse-Glimmer-1.5-30B": "Glimmer",
+            "other-MTP": "other-MTP",
         ]
         for (name, text) in named {
             XCTAssertEqual(Models.qualified(name), text, name)
@@ -90,8 +90,9 @@ final class ModelNamingTests: XCTestCase {
                            name == "Ternary-Bonsai-1.7B", name)
             XCTAssertEqual(Models.isBrief(name),
                            name == "Ternary-Bonsai-2-2B", name)
-            XCTAssertEqual(Models.alwaysThinks(name), name == Models.inkling,
-                           name)
+            XCTAssertEqual(Models.alwaysThinks(name),
+                           [ModelTraits.inkling, ModelTraits.glimmer]
+                               .contains(name), name)
             XCTAssertEqual(Models.blurb(name).hasPrefix("An earlier model"),
                            !Models.shown.contains(name), name)
         }
@@ -108,7 +109,8 @@ final class ModelNamingTests: XCTestCase {
         let e2 = "gemma-4-E2B", e4 = "gemma-4-E4B", g12 = "gemma-4-12B"
         let q4 = "Qwen4-35B-A3B"
         let g26 = "gemma-4-26B-A4B", g31 = "gemma-4-31B"
-        let q8 = "Qwen4-35B-A3B-Q8"
+        let q8 = "Qwen4-35B-A3B-Q8", ink = ModelTraits.inkling
+        let glim = ModelTraits.glimmer
         let phone: [Int: Set<String>] = [
             3: [b2], 4: [e2, b2], 5: [e2], 6: [e2], 7: [e4, b4, b9],
             8: [e4, b4, b9], 12: [e4, b4, b9],
@@ -122,11 +124,11 @@ final class ModelNamingTests: XCTestCase {
             9: [b2, b4, b9, e4, b27], 15: [b2, b4, b9, e4, b27],
             16: [b2, b4, b9, e4, b27, g12],
             23: [b2, b4, b9, e4, b27, g12],
-            24: [b2, b4, b9, e4, b27, g12, Models.inkling, g26],
-            31: [b2, b4, b9, e4, b27, g12, Models.inkling, g26],
-            32: [b2, b4, b9, e4, b27, g12, Models.inkling, g26, g31],
-            47: [b2, b4, b9, e4, b27, g12, Models.inkling, g26, g31],
-            48: [b2, b4, b9, e4, b27, g12, Models.inkling, g26, g31, q4],
+            24: [b2, b4, b9, e4, b27, g12, ink, g26],
+            31: [b2, b4, b9, e4, b27, g12, ink, g26],
+            32: [b2, b4, b9, e4, b27, g12, ink, g26, g31, glim],
+            47: [b2, b4, b9, e4, b27, g12, ink, g26, g31, glim],
+            48: [b2, b4, b9, e4, b27, g12, ink, g26, g31, glim, q4],
         ]
         for (gb, want) in mac {
             XCTAssertEqual(Models.band(gb: gb, phone: false), want,
@@ -140,12 +142,12 @@ final class ModelNamingTests: XCTestCase {
             "Qwen3.8-27B-IQ2_XXS", "Qwen3.8-27B-IQ3_XXS",
             "Qwen3.8-27B-IQ4_XS", "Qwen3.8-27B-Q4_K_S",
             "Ternary-Bonsai-27B", "Ternary-Bonsai-1.7B", b2, b4, b9,
-            "Ternary-Bonsai-2-27B", b27, Models.inkling, q4, e2, e4, g12,
-            g26, g31, q8])
-        XCTAssertEqual(Models.shown, [b27, b9, b4, b2, Models.inkling, q4,
-                                      q8, g31, g26, g12, e4, e2])
+            "Ternary-Bonsai-2-27B", b27, ink, q4, e2, e4, g12,
+            g26, g31, q8, glim])
+        XCTAssertEqual(Models.shown, [b27, b9, b4, b2, ink, q4,
+                                      q8, glim, g31, g26, g12, e4, e2])
         XCTAssertEqual(Array(Models.known(phone: false).prefix(7)),
-                       [b27, b9, b4, b2, Models.inkling, q4, q8],
+                       [b27, b9, b4, b2, ink, q4, q8],
                        "the shown models come first, the largest first")
     }
 

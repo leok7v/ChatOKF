@@ -88,13 +88,7 @@ public enum Models {
         let name: String
         let display: String
         var variant: String? = nil
-        var kin: String? = nil
         var blurb = Models.earlier
-        var shift = ChatSession.ShiftMode.off
-        var judges = true
-        var simple = false
-        var brief = false
-        var thinks = false
         var trial = false
         var phone: ClosedRange<Int>? = nil
         var mac: Int? = nil
@@ -107,26 +101,29 @@ public enum Models {
     static let rows: [Card] = [
         Card(name: "Ternary-Bonsai-2.5-27B", display: "Bonsai2.5 27B",
              blurb: "The most capable. Deep reasoning for hard questions.",
-             shift: .soft, mac: 9),
+             mac: 9),
         Card(name: "Ternary-Bonsai-2-9B", display: "Bonsai2 9B",
-             blurb: "A good balance of speed and depth.", shift: .soft,
+             blurb: "A good balance of speed and depth.",
              phone: 7...Int.max, mac: 8),
         Card(name: "Ternary-Bonsai-2-4B", display: "Bonsai2 4B",
-             blurb: "Fast answers and a small download.", shift: .soft,
+             blurb: "Fast answers and a small download.",
              phone: 7...Int.max, mac: 8),
         Card(name: fallback, display: "Bonsai2 2B",
-             blurb: "Quick everyday answers. The lightest.", judges: false,
-             brief: true, phone: 0...4, mac: 0),
-        Card(name: inkling, display: "Inkling",
+             blurb: "Quick everyday answers. The lightest.", phone: 0...4,
+             mac: 0),
+        Card(name: ModelTraits.inkling, display: "Inkling",
              blurb: "Thinks before every answer. Quick in long "
-                 + "conversations.", thinks: true, mac: 24),
+                 + "conversations.", mac: 24),
         Card(name: "Qwen4-35B-A3B", display: "Qwen4 35B",
              blurb: "Reads text, pictures and video. The largest, for a "
                  + "Mac with much memory.", mac: 48),
         Card(name: "Qwen4-35B-A3B-Q8", display: "Qwen4 35B",
-             variant: "8-bit", kin: "Qwen4-35B-A3B",
+             variant: "8-bit",
              blurb: "An experiment. Needs almost all the memory and slows "
                  + "down in long conversations.", trial: true, mac: 48),
+        Card(name: ModelTraits.glimmer, display: "Glimmer",
+             blurb: "Thinks before every answer. Reads pictures and video.",
+             mac: 32),
         Card(name: "gemma-4-31B", display: "Gemma 31B",
              blurb: "Understands pictures and video. Careful and slow.",
              mac: 32),
@@ -142,32 +139,31 @@ public enum Models {
         Card(name: e2b, display: "Gemma E2B",
              blurb: "Understands pictures and sound. Light.", phone: 4...6,
              keptMac: true),
-        Card(name: "Qwen3.5-2B", display: "Qwen3.5 2B", judges: false,
+        Card(name: "Qwen3.5-2B", display: "Qwen3.5 2B",
              keptPhone: true),
-        Card(name: "Qwen3.5-4B", display: "Qwen3.5 4B", shift: .soft,
+        Card(name: "Qwen3.5-4B", display: "Qwen3.5 4B",
              keptPhone: true, keptMac: true),
-        Card(name: "Qwen3.5-9B", display: "Qwen3.5 9B", shift: .soft,
+        Card(name: "Qwen3.5-9B", display: "Qwen3.5 9B",
              keptMac: true),
         Card(name: "Qwen3.8-27B-IQ1_S", display: "Qwen3.8 27B",
-             variant: "1-bit", kin: qwen38, keptMac: true),
+             variant: "1-bit", keptMac: true),
         Card(name: "Qwen3.8-27B-IQ2_XXS", display: "Qwen3.8 27B",
-             variant: "2-bit", kin: qwen38, keptMac: true),
+             variant: "2-bit", keptMac: true),
         Card(name: "Qwen3.8-27B-IQ3_XXS", display: "Qwen3.8 27B",
-             variant: "3-bit", kin: qwen38, keptMac: true),
+             variant: "3-bit", keptMac: true),
         Card(name: "Qwen3.8-27B-IQ4_XS", display: "Qwen3.8 27B",
-             variant: "4-bit IQ", kin: qwen38, keptMac: true),
+             variant: "4-bit IQ", keptMac: true),
         Card(name: "Qwen3.8-27B-Q4_K_S", display: "Qwen3.8 27B",
-             variant: "4-bit K", kin: qwen38, keptMac: true),
+             variant: "4-bit K", keptMac: true),
         Card(name: "Ternary-Bonsai-27B", display: "Bonsai 27B",
              keptMac: true),
         Card(name: "Ternary-Bonsai-1.7B", display: "Bonsai 1.7B",
-             judges: false, simple: true, keptPhone: true, keptMac: true),
+             keptPhone: true, keptMac: true),
         Card(name: "Ternary-Bonsai-2-27B", display: "Bonsai2 27B",
-             shift: .soft, keptMac: true),
-        Card(name: "gemma-4-E2B-MTP", display: "Gemma E2B", kin: e2b),
-        Card(name: "gemma-4-E4B-MTP", display: "Gemma E4B", kin: e4b),
-        Card(name: "gemma-4-12B-MTP", display: "Gemma 12B",
-             kin: "gemma-4-12B"),
+             keptMac: true),
+        Card(name: "gemma-4-E2B-MTP", display: "Gemma E2B"),
+        Card(name: "gemma-4-E4B-MTP", display: "Gemma E4B"),
+        Card(name: "gemma-4-12B-MTP", display: "Gemma 12B"),
     ]
 
     static let cards: [String: Card] = Dictionary(
@@ -177,27 +173,22 @@ public enum Models {
         row.phone != nil || row.mac != nil
     }.map { row in row.name }
 
-    public static func shift(_ name: String) -> ChatSession.ShiftMode {
-        ChatSession.ShiftMode(rawValue: Flags.value("shift") ?? "")
-            ?? cards[name]?.shift ?? .off
-    }
-
     public static var offersNoteTools: Bool { Flags.on("note-tools") }
 
     public static func alwaysThinks(_ name: String) -> Bool {
-        cards[name]?.thinks ?? false
+        ModelTraits.of(name).thinks
     }
 
     public static func isSimple(_ name: String) -> Bool {
-        cards[name]?.simple ?? false
+        ModelTraits.of(name).simple
     }
 
     public static func isBrief(_ name: String) -> Bool {
-        cards[name]?.brief ?? false
+        ModelTraits.of(name).brief
     }
 
     public static func judges(_ name: String) -> Bool {
-        (cards[name]?.judges ?? true) && Flags.on("judged-recall")
+        ModelTraits.of(name).judges && Flags.on("judged-recall")
     }
 
     public static var start: String {
@@ -228,20 +219,16 @@ public enum Models {
         cards[name]?.blurb ?? earlier
     }
 
-    public static let inkling = "Inkling-2-Mini"
     private static let e2b = "gemma-4-E2B"
     private static let e4b = "gemma-4-E4B"
 
-    private static let qwen38 = "Qwen3.8-27B"
-
     public static func family(_ name: String) -> String {
-        cards[name]?.kin ?? name
+        ModelTraits.of(name).family
     }
 
-    private static let mtp = "-MTP"
-
     private static func variant(_ name: String) -> String? {
-        cards[name]?.variant ?? (name.hasSuffix(mtp) ? "MTP" : nil)
+        cards[name]?.variant
+            ?? (ModelTraits.of(name).headOf == nil ? nil : "MTP")
     }
 
     public static func display(_ name: String) -> String {

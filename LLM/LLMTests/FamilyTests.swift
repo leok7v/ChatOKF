@@ -45,6 +45,7 @@ struct FamilyTests {
     @Test func eachArchitectureOfTheCatalogHasARow() {
         #expect(Set(Family.loads.keys) == [
             "gemma4", "inkling2_loop", "qwen4exp", "qwen35", "qwen3",
+            "muse-glimmer",
         ])
     }
 
@@ -52,6 +53,7 @@ struct FamilyTests {
                          "gemma-4-26B-A4B", "Inkling-2-Mini",
                          "Qwen4-35B-A3B"]
         .compactMap { name in TestWeights.find(name) }
+        + [museGgufPath].compactMap { path in path }
 
     @Test(arguments: FamilyTests.models)
     func theDraftsOfAMindAreTheMostTokensOfOneCycle(path: String) throws {
@@ -74,6 +76,8 @@ struct FamilyTests {
             #expect(mind.headed == (e.head != nil), "\(said)")
             #expect(mind.drafts == (loaded ? InklingChat.drafts : 0),
                     "\(said)")
+        case is MuseMetalEngine:
+            #expect(!mind.headed && mind.drafts == 0, "\(said)")
         default:
             Issue.record("an engine with no case")
         }

@@ -79,18 +79,31 @@ final class DraftHeadBitsTests: XCTestCase {
     func testTheDFlashHeadOfQwen4WritesItsRecordedBytes() throws {
         try BitsGate.gate("qwen4-dflash", "Qwen4-35B-A3B") { path in
             let e = try Qwen4MetalEngine(QwenModel(path: path))
-            return e.drafter.map { head in
-                hashed { out, ids, next in
-                    e.reset()
-                    _ = e.extend(ids)
-                    for token in next {
-                        out.fold(e.draft(token))
-                        out.fold(head.blockLogits)
-                        out.fold(head.blockGates)
-                        _ = e.single(token)
-                    }
-                }
+            return e.drafter.map { head in blocks(e, head) }
+        }
+    }
+
+    private func blocks<E: Steps>(_ e: E, _ head: DFlashMetal) -> UInt64 {
+        hashed { out, ids, next in
+            e.reset()
+            _ = e.extend(ids)
+            for token in next {
+                out.fold(e.draft(token))
+                out.fold(head.blockLogits)
+                out.fold(head.blockGates)
+                _ = e.single(token)
             }
+        }
+    }
+
+    func testTheDFlashHeadOfMuseGlimmerWritesItsRecordedBytes() throws {
+        if let path = MuseMetalTests.pack {
+            let e = try MuseMetalEngine(path: path,
+                                        drafts: MetalEnc.narrowMax + 2)
+            let head = try XCTUnwrap(e.drafter)
+            try BitsGate.settle("muse-dflash", file: path, blocks(e, head))
+        } else {
+            throw XCTSkip("no one-file pack of Muse Glimmer in a clone")
         }
     }
 

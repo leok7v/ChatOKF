@@ -55,6 +55,12 @@ extension Qwen4Engine: Tapped {
     }
 }
 
+extension MuseEngine: Tapped {
+    package func tapped(_ ids: [Int32], _ tap: @escaping Tap) -> [Float] {
+        logits(walked(ids) { t, _ in step(Int32(t), tap: tap) })
+    }
+}
+
 extension InklingEngine: Tapped {
     package func tapped(_ ids: [Int32], _ tap: @escaping Tap) -> [Float] {
         self.tap = tap
@@ -124,32 +130,49 @@ extension InklingDraft: DraftReference {
     }
 }
 
-extension Qwen4Draft: DraftReference {
+extension DFlash: DraftReference {
 
     package var size: Int { s.block }
 
     package func follow(_ token: Int32, on engine: any Tapped,
                         behind: Int) -> DraftRead {
         precondition(behind == 0, "this head keeps no row waiting")
-        let trunk = engine as? Qwen4Engine
-        precondition(trunk != nil, "\(type(of: engine)) gives no features")
-        trunk!.tapLayers = s.targets
-        let hidden = trunk!.step(token)
-        inject(trunk!.taps, pos: trunk!.pos - 1)
-        return DraftRead(logits: trunk!.logits(hidden), costs: [:])
+        var logits: [Float] = []
+        var features: [Float] = []
+        if let trunk = engine as? Qwen4Engine {
+            trunk.tapLayers = s.targets
+            logits = trunk.logits(trunk.step(token))
+            features = trunk.taps
+        } else {
+            var inputs: [Int: [Float]] = [:]
+            logits = engine.tapped([token]) { name, layer, x in
+                if name == "l_out" { inputs[layer + 1] = x }
+            }
+            features = s.targets.flatMap { layer in inputs[layer] ?? [] }
+        }
+        precondition(features.count == s.targets.count * s.embd,
+                     "\(type(of: engine)) gives \(features.count) values "
+                     + "for the layers \(s.targets)")
+        inject(features, pos: engine.pos - 1)
+        return DraftRead(logits: logits, costs: [:])
     }
 
     package func draft(anchor: Int32, count: Int, rows: Int?,
                        along path: [Int32]) -> DraftSteps {
-        precondition(rows == nil && path.isEmpty,
-                     "this head drafts its whole block on its own path")
-        let ids = draft(anchor, pos0: keys[0].count)
+        precondition(path.isEmpty, "this head drafts on its own path")
+        let ids = draft(anchor, pos0: keys[0].count, rows: rows ?? s.block)
         return DraftSteps(ids: Array(ids.prefix(count)), logits: [],
                           costs: [:])
     }
 }
 
 extension Family {
+
+    private static func dflash(_ g: GGUF, embed: GGUFTensor,
+                               head: GGUFTensor) throws -> DFlash {
+        try DFlash(g, HeaderKey.found(DraftShape(g), "dflash.block_count", g),
+                   embed: embed, head: head)
+    }
 
     package static func reference(head path: String? = nil,
                                   of trunk: any Tapped) throws
@@ -161,10 +184,11 @@ extension Family {
         case (let e as InklingMetal, let path?):
             out = try InklingDraft(path: path, trunk: e.model)
         case (let e as Qwen4Engine, nil):
-            let g = e.model.gguf
-            out = try Qwen4Draft(
-                g, HeaderKey.found(DraftShape(g), "dflash.block_count", g),
-                embed: e.model.tokEmbd, head: e.model.output)
+            out = try dflash(e.model.gguf, embed: e.model.tokEmbd,
+                             head: e.model.output)
+        case (let e as MuseEngine, nil):
+            out = try dflash(e.model.gguf, embed: e.model.embed,
+                             head: e.model.output)
         default:
             throw EngineError.missingModel(
                 "a CPU draft head \(path ?? "of the file") for "

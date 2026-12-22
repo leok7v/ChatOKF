@@ -313,9 +313,18 @@ package func renderPrompt(template: String, messages: [AgentMessage],
                          enableThinking: Bool,
                          reasoningEffort: String? = nil,
                          addVisionId: Bool = false,
-                         bosToken: String = "") throws -> String {
+                         bosToken: String = "",
+                         preserveThinking: Bool? = nil,
+                         now: Date = Flags.now()) throws -> String {
     let host = AgentJinjaHost(messages: messages, tools: tools)
+    let keep = preserveThinking.map { on in JinjaValue.bool(on) } ?? .undefined
+    let drop = preserveThinking.map { on in JinjaValue.bool(!on) }
+        ?? .undefined
     return try jinjaRender(template, host: host, vars: [
+        ("preserve_thinking", keep),
+        ("clear_thinking", drop),
+        ("truncate_history_thinking", drop),
+        ("drop_thinking", drop),
         ("messages", host.messagesValue),
         ("tools", host.toolsValue),
         ("add_generation_prompt", .bool(addGenerationPrompt)),
@@ -324,7 +333,7 @@ package func renderPrompt(template: String, messages: [AgentMessage],
          reasoningEffort.map { level in JinjaValue.str(level) } ?? .undefined),
         ("add_vision_id", .bool(addVisionId)),
         ("bos_token", .str(bosToken)),
-    ])
+    ], now: now)
 }
 
 // Ascending. Qwen3.8 RAISES on any other word, which callers swallow as "".
@@ -359,6 +368,23 @@ public func effortSpelling(_ name: String, slot: Int,
         out = levels[index]
     }
     return out
+}
+
+public func templateKeepsThoughts(_ template: String) -> Bool? {
+    let names = ["preserve_thinking", "clear_thinking",
+                 "truncate_history_thinking", "drop_thinking"]
+    let probe = [
+        AgentMessage(role: "user", content: "x"),
+        AgentMessage(role: "assistant", content: "y",
+                     reasoning: "an earlier thought"),
+        AgentMessage(role: "user", content: "z"),
+    ]
+    return names.contains { name in template.contains(name) }
+        ? ((try? renderPrompt(template: template, messages: probe, tools: [],
+                              addGenerationPrompt: true,
+                              enableThinking: true)) ?? "")
+            .contains("an earlier thought")
+        : nil
 }
 
 public func templateSupportsThinking(_ template: String) -> Bool {

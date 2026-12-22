@@ -17,7 +17,7 @@ import UniformTypeIdentifiers
             switch self {
             case .XS: return 70
             case .S: return 140
-            case .M: return 280
+            case .M: return SoftTokens.standard
             case .L: return 560
             case .XL: return SoftTokens.widest
             }
@@ -291,14 +291,13 @@ import UniformTypeIdentifiers
     var showsStop: Bool { turnLive && !stopPressed && !priming }
     private(set) var pendingSend: Task<Void, Never>?
 
-    static let bytesPerToken = 3.5
-
     private var prefillRate: Double {
         lastPP > 0 ? lastPP : session.measuredPP
     }
 
     func readSeconds(_ doc: Doc) -> Double {
-        Double(doc.content.utf8.count) / Self.bytesPerToken / prefillRate
+        Double(doc.content.utf8.count) / TextTokens.bytesPerToken
+            / prefillRate
     }
 
     static func readCost(_ seconds: Double) -> String {
@@ -332,7 +331,8 @@ import UniformTypeIdentifiers
 
     var attachmentWarning: String? {
         let docTokens = draft.docs.reduce(0) { sum, doc in
-            sum + Int(Double(doc.content.utf8.count) / Self.bytesPerToken)
+            sum + Int(Double(doc.content.utf8.count)
+                      / TextTokens.bytesPerToken)
         }
         let total = draft.images.count * session.perImageTokens + docTokens
         var result: String? = nil
@@ -682,8 +682,6 @@ import UniformTypeIdentifiers
     var tracePath: String { session.tracePath }
     var diagPath: String { session.diagPath }
     private static let traceCap = 2000
-    // A static logit bias on reasoning branch-openers while thinking. Robust
-    // across 0.5-4.0. TODO: surface as a setting.
 
     enum ThinkBudget: String, CaseIterable, Identifiable {
         case XS, S, M, L, XL
@@ -733,6 +731,19 @@ import UniformTypeIdentifiers
         session.modelSupportsReasoningEffort
     }
 
+    var thoughtsKeptByDefault: Bool? { session.thoughtsKeptByDefault }
+
+    var keptThoughts: Bool? = Flags.value("reasoning-preserve")
+        .flatMap { text in
+            text.isEmpty ? nil : Flags.on("reasoning-preserve")
+        } {
+        didSet {
+            if let keptThoughts {
+                Flags.store("reasoning-preserve", keptThoughts)
+            }
+        }
+    }
+
     private(set) var reasoningEffort: ReasoningEffort =
         ChatModel.effort(for: ChatModel.startModel())
 
@@ -750,8 +761,8 @@ import UniformTypeIdentifiers
     }
 
     var thinkTokenCap: Int {
-        let raw = thinkBudget.seconds * session.measuredTG
-        return max(300, Int((raw / 100).rounded()) * 100)
+        ChatSettings.thinkCap(seconds: thinkBudget.seconds,
+                              rate: session.measuredTG)
     }
 
     let session = Session(
@@ -1787,7 +1798,7 @@ import UniformTypeIdentifiers
 
     private var conversationNote: ConversationNote? {
         currentConversationId.flatMap { id in
-            ConversationNote.made(
+            session.note(
                 id, title: conversationTitle(),
                 said: messages.filter { m in m.fromUser && !m.placeholder }
                     .map { m in m.text },
@@ -2100,7 +2111,7 @@ import UniformTypeIdentifiers
         if docBudget == .UL {
             let context = modelShape?.trainedContext ?? 32768
             let tokens = max(context - ChatModel.answerReserveTokens, 8192)
-            out = Int(Double(tokens) * ChatModel.bytesPerToken)
+            out = Int(Double(tokens) * TextTokens.bytesPerToken)
         }
         return out
     }
@@ -3228,8 +3239,9 @@ import UniformTypeIdentifiers
                               stoppable: String?, stage: Whimsical.Stage,
                               serial: Int, heard: Bool) async {
         recalling = true
-        let recall = await session.recall(display, also: [],
-                                          within: currentConversationId)
+        let recall = await session.recall(
+            display, also: [], within: currentConversationId,
+            thinking: thinkingActive && !heard)
         recalling = false
         if canRunTurn, serial == transcriptSerial, !Task.isCancelled {
             let text = TypedTurn.text(prompt, preface: preface,

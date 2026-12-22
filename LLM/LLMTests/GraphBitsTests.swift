@@ -177,17 +177,21 @@ final class GraphBitsTests: XCTestCase {
         try qwen("Ternary-Bonsai-2.5-27B", drafts: 0)
     }
 
+    private func cycled<E: Steps>(_ e: E) {
+        let ids = GraphBitsTests.ids, next = GraphBitsTests.next
+        _ = e.extend(ids)
+        _ = e.verify(next[0], [next[1], next[2]])
+        _ = e.keep(3)
+    }
+
     private func gemma(_ name: String) throws {
         try model(name) { path in
             let e = try Gemma4MetalEngine(Gemma4Model(path: path), drafts: 3)
-            let ids = GraphBitsTests.ids, next = GraphBitsTests.next
             _ = e.graphReport()
-            _ = e.extend(ids)
-            _ = e.verify(next[0], [next[1], next[2]])
-            _ = e.keep(3)
+            cycled(e)
             try settle(keyed(e.graphs), e.wires, "gemma", file: path)
             if let head = e.assist {
-                _ = e.assistDraft(next[3], count: 1)
+                _ = e.assistDraft(GraphBitsTests.next[3], count: 1)
                 try settle([("step", try XCTUnwrap(head.graph))], head.wires,
                            "gemma-assist", file: path)
             }
@@ -204,6 +208,15 @@ final class GraphBitsTests: XCTestCase {
 
     func testTheGraphsOfTheGemma26BAreTheRecordedLists() throws {
         try gemma("gemma-4-26B-A4B")
+    }
+
+    func testTheGraphsOfMuseAreTheRecordedLists() throws {
+        try XCTSkipIf(museGgufPath == nil, museAbsent)
+        let path = try XCTUnwrap(museGgufPath)
+        let e = try MuseMetalEngine(MuseModel(path: path))
+        _ = e.graphReport()
+        cycled(e)
+        try settle(keyed(e.graphs), e.wires, "muse", file: path)
     }
 
     private func turns(_ e: Qwen4MetalEngine) {

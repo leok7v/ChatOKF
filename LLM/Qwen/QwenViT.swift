@@ -167,22 +167,10 @@ package final class QwenViT {
     // ggml's im2col layout: channel-major within a patch.
     static func patchRows(_ px: [Float], _ cfg: QwenViTConfig,
                           _ order: [Int], w: Int) -> [Float] {
-        let n = order.count, pd = cfg.patchDim
-        let p = cfg.patchSize, img = w * p
-        var rows = [Float](repeating: 0, count: n * pd)
-        for s in 0..<n {
-            let py = (order[s] / w) * p
-            let pxx = (order[s] % w) * p
-            for c in 0..<3 {
-                for ky in 0..<p {
-                    for kx in 0..<p {
-                        rows[s * pd + c * p * p + ky * p + kx] =
-                            px[((py + ky) * img + pxx + kx) * 3 + c]
-                    }
-                }
-            }
-        }
-        return rows
+        TowerCPU.gathered(
+            TowerCPU.patchRows(px, patch: cfg.patchSize, gridW: w,
+                               gridH: order.count / w),
+            order, embd: cfg.patchDim)
     }
 
     static func pairKernel(_ w0: [Float], _ w1: [Float], embd: Int,

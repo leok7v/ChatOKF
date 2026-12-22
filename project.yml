@@ -43,6 +43,7 @@ targets:
       - path: LLM/Gemma
       - path: LLM/Inkling
       - path: LLM/MediaIn
+      - path: LLM/Muse
       - path: LLM/Qwen
       - path: LLM/Session
       - path: LLM/Weights

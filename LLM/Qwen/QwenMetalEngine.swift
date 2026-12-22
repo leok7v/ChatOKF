@@ -36,12 +36,18 @@ package final class QwenMetalEngine {
     private let bLogits: MTLBuffer
     private let fold: FoldBuffers?
 
-    package init(_ model: QwenModel, pageP: Int = 512) throws {
+    package func context() throws -> (any Loom)? {
+        try QwenMetalEngine(model, pageP: pageP, sharing: ctx)
+    }
+
+    package init(_ model: QwenModel, pageP: Int = 512,
+                 sharing: MetalContext? = nil) throws {
         self.model = model
         cfg = model.cfg
         self.pageP = pageP
         try MetalEnc.folds(model.hadamard)
-        ctx = try MetalContext(model.gguf)
+        ctx = try sharing.map { held in MetalContext(sharing: held) }
+            ?? MetalContext(model.gguf)
         work = GPUWork(ctx, timing: QwenMetalEngine.timing)
         try ctx.prewarm(KernelFamily.gdn)
         GPUContender.shared.start(ctx)

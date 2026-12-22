@@ -18,6 +18,7 @@ public struct Modalities: Sendable {
 }
 
 public enum SoftTokens {
+    public static let standard = 280
     public static let widest = 1120
 }
 

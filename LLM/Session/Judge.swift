@@ -15,6 +15,16 @@ package struct JudgeTask: Decodable, Sendable {
     package let exact: Bool?
 }
 
+package extension JudgeTask {
+    init(name: String, frame: String, options: [String], items: [String]) {
+        self.init(name: name, system: nil, frame: frame, options: options,
+                  items: items.map { text in
+                      JudgeItem(text: text, gold: "", images: nil)
+                  },
+                  exact: nil)
+    }
+}
+
 final class LogitTap: @unchecked Sendable {
     private let lock = NSLock()
     private var kept: [Float] = []
@@ -41,7 +51,8 @@ public struct Judge: Sendable {
     let budget: Int
 
     public init(backend: Lane, template: String, vocabSize: Int,
-                media: (any Senses)? = nil, budget: Int = 280) {
+                media: (any Senses)? = nil,
+                budget: Int = SoftTokens.standard) {
         self.backend = backend
         self.template = template
         self.vocabSize = vocabSize
@@ -154,18 +165,49 @@ public struct Judge: Sendable {
                 "soft": seen.rows]
     }
 
-    func run(_ task: JudgeTask, _ tap: LogitTap,
-             _ emit: @Sendable (String) -> Void) async throws {
-        let exact = task.exact ?? false
-        let ids = task.options.map { option in
-            self.ids(option, exact: exact)
+    private func wanted(_ task: JudgeTask) -> [Set<Int32>] {
+        task.options.map { option in
+            ids(option, exact: task.exact ?? false)
         }
+    }
+
+    private func shared(_ task: JudgeTask) -> [Int32] {
         let probe = backend.encode(prompt(task, Judge.sentinel))
         let opening = task.items.first
         let first = backend.encode(prompt(
             task, opening?.text ?? "",
             seen: (opening?.images ?? []).map { _ in ContentPart.image }))
-        let head = Array(probe.prefix(Judge.common(probe, first)))
+        return Array(probe.prefix(Judge.common(probe, first)))
+    }
+
+    private func holds(_ head: [Int32]) -> Bool {
+        backend.markedAt == head.count && !backend.shouldStop()
+            && Array(backend.fed.prefix(head.count)) == head
+    }
+
+    public func stop() { backend.requestStop() }
+
+    public func close() { backend.close() }
+
+    package func shares(of task: JudgeTask) async throws -> [[Double]] {
+        let tap = LogitTap()
+        var sampler = Sampler(vocabSize: vocabSize, config: .greedy)
+        sampler.logitMask = { logits in tap.keep(logits) }
+        await backend.useSampler(sampler)
+        let head = shared(task)
+        if !holds(head) { try await opened(head) }
+        var out: [[Double]] = []
+        for item in task.items {
+            _ = try await laid(task, item, after: head)
+            out.append(Judge.shares(tap.logits, wanted(task)))
+        }
+        return out
+    }
+
+    func run(_ task: JudgeTask, _ tap: LogitTap,
+             _ emit: @Sendable (String) -> Void) async throws {
+        let ids = wanted(task)
+        let head = shared(task)
         try await opened(head)
         for (index, item) in task.items.enumerated() {
             let began = Date()
