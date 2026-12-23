@@ -40,7 +40,9 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: macos-26
+    # The image with Xcode 27. The image macos-26 stops at Xcode 26.6,
+    # whose compiler gives up on expressions that Xcode 27 checks.
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
@@ -56,7 +58,7 @@ jobs:
       - name: LFS pull
         run: git lfs pull
       - name: Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+        run: sudo xcode-select -s /Applications/Xcode_27.3.app
       - name: Generate the project
         run: |
           brew install xcodegen
