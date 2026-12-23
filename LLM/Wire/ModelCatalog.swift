@@ -117,11 +117,6 @@ public enum ModelCatalog {
             revision: "5e2780b22b34c107f97f7437042b893f41549067",
             bytes: 7_060_897_792,
             files: ["gemma-4-12b-it-qat-mtp.ggxf"]),
-        "Qwen4-35B-A3B-Q8": Source(
-            repo: "leok7v/Qwen4-35B-A3B",
-            revision: "dd6ec8e4ec5b3d940383295686f922789b4490f8",
-            bytes: 61_323_542_528,
-            files: ["Qwen4-35B-A3B-Q8_0-ALL.ggxf"]),
         "gemma-4-26B-A4B": Source(
             repo: "leok7v/gemma-4-26b-a4b-it-qat",
             revision: "b3b8446aaa27da6e753cbb0011277f97ed8e8088",

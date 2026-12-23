@@ -7,6 +7,7 @@ struct ModelCard<Trailing: View>: View {
     let name: String
     let among: [String]
     var note: String? = nil
+    var caution: String? = nil
     var fraction: Double? = nil
     var selected = false
     var dimmed = false
@@ -36,6 +37,7 @@ struct ModelCard<Trailing: View>: View {
                 .appFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let caution { CautionLine(text: caution) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -50,6 +52,19 @@ struct ModelCard<Trailing: View>: View {
         }
         .opacity(dimmed ? 0.45 : 1)
         .contentShape(Rectangle())
+    }
+
+}
+
+struct CautionLine: View {
+
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .appFont(.caption)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
 }

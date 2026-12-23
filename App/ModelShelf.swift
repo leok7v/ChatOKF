@@ -5,7 +5,8 @@ import LLM
 @MainActor @Observable final class ModelShelf {
 
     private(set) var revision = 0
-    @ObservationIgnored private var counted: (revision: Int, count: Int)?
+    @ObservationIgnored private var counted:
+        (revision: Int, count: Int, hidden: [String])?
     @ObservationIgnored private var offer:
         (revision: Int, unlocked: Bool, names: [String])?
     @ObservationIgnored private var held:
@@ -15,16 +16,21 @@ import LLM
 
     func holds(_ name: String) -> Bool { Session.isOnDisk(name) }
 
-    var count: Int {
-        let out: Int
+    private var tally: (count: Int, hidden: [String]) {
+        let out: (count: Int, hidden: [String])
         if let counted, counted.revision == revision {
-            out = counted.count
+            out = (counted.count, counted.hidden)
         } else {
-            out = Models.downloaded.count
-            counted = (revision, out)
+            let offer = Models.offer
+            out = (offer.held.count - offer.hidden.count, offer.hidden)
+            counted = (revision, out.count, out.hidden)
         }
         return out
     }
+
+    var count: Int { tally.count }
+
+    var hidden: [String] { tally.hidden }
 
     func offered(unlocked: Bool) -> [String] {
         let out: [String]

@@ -101,6 +101,31 @@ final class ParkingTests: XCTestCase {
         try fm.removeItem(at: other)
     }
 
+    @MainActor func testARemovalThatStopsEarlyLeavesTheWeights() throws {
+        let fm = FileManager.default
+        let name = "erase-step-test"
+        let weights = Bundle.modelStore().appendingPathComponent(name)
+        let live = Session.liveDir(name)
+        let cook = Session.precookDir.appendingPathComponent(
+            name + ".local.0123456789abcdef", isDirectory: true)
+        for dir in [weights, live, cook] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let parked = Session.parkURL(UUID(), name)
+        try fm.createDirectory(at: parked, withIntermediateDirectories: true)
+        Session.eraseTraces(of: name)
+        XCTAssertTrue(fm.fileExists(atPath: weights.path),
+                      "the weights went before the cooks and the states")
+        XCTAssertFalse(fm.fileExists(atPath: live.path))
+        XCTAssertFalse(fm.fileExists(atPath: parked.path))
+        XCTAssertFalse(fm.fileExists(atPath: cook.path))
+        try fm.createDirectory(at: live, withIntermediateDirectories: true)
+        Session.erase(name)
+        XCTAssertFalse(fm.fileExists(atPath: weights.path))
+        XCTAssertFalse(fm.fileExists(atPath: live.path),
+                       "a second removal left a state of the model")
+    }
+
     func testAParkKeepsTheConversationBeingOpened() {
         let base = URL(fileURLWithPath: "/tmp/parked", isDirectory: true)
         let leaving = base.appendingPathComponent("A.model.rev")

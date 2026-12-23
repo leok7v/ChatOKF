@@ -92,6 +92,30 @@ final class CommandArgsTests: XCTestCase {
         XCTAssertTrue(plain.isSuperset(of: ["q4-loop", "wide-experts"]))
     }
 
+    func testTheWordsOfTheDateLineAndOfTheClockToolAreKnobs() throws {
+        let at = try XCTUnwrap(Flags.day("2026-11-03T08:30"))
+        let date = "Tuesday, 3 November 2026, 8:30 AM"
+        XCTAssertEqual(Flags.todayLine(at), "[\(date)]")
+        XCTAssertEqual(Flags.todayLine(at, words: "It is {date}."),
+                       "It is \(date).")
+        XCTAssertEqual(Flags.todayLine(at, words: ""), "")
+        XCTAssertEqual(Flags.todayLine(at, words: "0"), "",
+                       "--no-today-line gave a line")
+        XCTAssertEqual(Tools.getCurrentTimeSpec.description,
+                       "Returns the current date and time. Use for any "
+                           + "'what is the date / time / today / now' "
+                           + "question.")
+    }
+
+    func testTheClockToolReadsTheDayOfTheKnobToday() throws {
+        let at = try XCTUnwrap(Flags.day("2026-11-03T08:30"))
+        Flags.moveToday(to: at)
+        let told = Tools.getCurrentTime()
+        Flags.moveToday(to: Date())
+        XCTAssertTrue(told.hasPrefix("Tue Nov 03 08:30:"), told)
+        XCTAssertTrue(told.contains(" 2026 "), told)
+    }
+
     func testAnOldProbeFlagRunsTheSharedProbeOrNamesIt() {
         let a = CommandArgs(expanded(["x", "m.ggxf", "--mtp-bench", "hi"]))
         XCTAssertTrue(a.flag("--draft-check"))

@@ -78,6 +78,25 @@ extension Memories {
     public func emptyTrash() async {
         adopt(await owner.emptyTrash())
     }
+
+    private func binned(_ chat: UUID) -> [String] {
+        ConversationNote.parts(of: chat, in: trashed.map { row in row.id })
+    }
+
+    public func trash(chat: UUID) async {
+        for id in ConversationNote.parts(of: chat, in: concepts.keys) {
+            await trash(id)
+        }
+    }
+
+    public func restore(chat: UUID) async {
+        for id in binned(chat) { await restore(id) }
+    }
+
+    public func deleteForever(chat: UUID) async {
+        await trash(chat: chat)
+        for id in binned(chat) { await deleteForever(id) }
+    }
 }
 
 extension MemoryStore {

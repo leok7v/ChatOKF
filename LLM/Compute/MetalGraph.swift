@@ -519,9 +519,11 @@ enum Runner {
         let wide = (op.grid.at(fr.vars) + op.per - 1) / op.per
         let grid = MTLSize(width: wide, height: op.high.at(fr.vars),
                            depth: op.deep.at(fr.vars))
+        let width = row.wide >= 0
+            ? g.vals[op.vals + row.wide].at(fr.vars) : 0
         f.run(row.name, made.pipe, grid: grid,
-              lanes: row.threads(most: made.lanes, wide: wide,
-                                 asked: op.lanes),
+              lanes: row.threads(most: made.lanes, room: made.room,
+                                 wide: wide, width: width, asked: op.lanes),
               groups: row.rule == .groups, tgmem: op.tgmem) { e in
             for j in 0 ..< op.count {
                 let bound = g.operands[op.first + j]

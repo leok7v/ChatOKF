@@ -138,12 +138,14 @@ struct MetalEnc {
         let fields = spec.args.reduce(0) { sum, block in
             sum + block.fields.count
         }
-        let threads = spec.threads(most: made.lanes, wide: grid,
-                                   asked: lanes ?? spec.lanes)
         precondition(bufs.count == spec.binds.count && values.count == fields,
                      "\(spec.name): \(bufs.count) buffers and "
                      + "\(values.count) values for \(spec.binds.count) and "
                      + "\(fields)")
+        let width = spec.wide >= 0 ? values[spec.wide] : 0
+        let threads = spec.threads(most: made.lanes, room: made.room,
+                                   wide: grid, width: width,
+                                   asked: lanes ?? spec.lanes)
         run(spec.name, made.pipe,
             grid: MTLSize(width: grid, height: high, depth: 1),
             lanes: threads, groups: spec.rule == .groups,

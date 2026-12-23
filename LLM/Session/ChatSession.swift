@@ -1134,11 +1134,11 @@ public actor ChatSession {
 
     private func enterEngine() { engineUsers += 1 }
 
-    private func enterClaimed() async -> Bool {
+    private func enterClaimed(stopped: Bool) async -> Bool {
         await priming?.value
         enterEngine()
         claims.add(-1)
-        let live = !Task.isCancelled
+        let live = !stopped && !Task.isCancelled
         if !live { dropUnentered() }
         return live
     }
@@ -1236,11 +1236,13 @@ public actor ChatSession {
         onToolRound: (@Sendable (ToolRoundEvent) -> Void)? = nil,
         onRethink: (@Sendable (String) -> Void)? = nil
     ) -> AsyncStream<String> {
-        AsyncStream { cont in
+        let stopped = Task.isCancelled
+        return AsyncStream { cont in
             self.claims.add(1)
             let task = Task {
                 await self.setRethink(onRethink)
                 await self.runTurn(user, stoppable: stoppable,
+                                   stopped: stopped,
                                    onReasoning: onReasoning,
                                    onTool: onTool,
                                    onToolRound: onToolRound) { piece in
@@ -1259,12 +1261,14 @@ public actor ChatSession {
         onToolRound: (@Sendable (ToolRoundEvent) -> Void)? = nil,
         onRethink: (@Sendable (String) -> Void)? = nil
     ) -> AsyncStream<String> {
-        AsyncStream { cont in
+        let stopped = Task.isCancelled
+        return AsyncStream { cont in
             self.claims.add(1)
             let task = Task {
                 await self.setRethink(onRethink)
                 await self.runSoftTurn(
                     user, parts: parts, spans: spans, labelled: labelled,
+                    stopped: stopped,
                     onReasoning: onReasoning, onToolRound: onToolRound
                 ) { piece in cont.yield(piece) }
                 cont.finish()
@@ -1694,11 +1698,12 @@ public actor ChatSession {
     }
 
     private func runTurn(_ user: String, stoppable: String?,
+                         stopped: Bool,
                          onReasoning: (@Sendable (String) -> Void)?,
                          onTool: (@Sendable (String) -> Void)?,
                          onToolRound: (@Sendable (ToolRoundEvent) -> Void)?,
                          _ yield: @Sendable (String) -> Void) async {
-        if await enterClaimed() {
+        if await enterClaimed(stopped: stopped) {
             let earlier = unanswered
             let asked = plain(ChatSession.folded(earlier, user))
             let full = await enterTurn(adding: backend.encode(
@@ -1719,11 +1724,11 @@ public actor ChatSession {
 
     private func runSoftTurn(
         _ user: String, parts: [ContentPart], spans: [SoftSpan],
-        labelled: Bool,
+        labelled: Bool, stopped: Bool,
         onReasoning: (@Sendable (String) -> Void)?,
         onToolRound: (@Sendable (ToolRoundEvent) -> Void)?,
         _ yield: @Sendable (String) -> Void) async {
-        if await enterClaimed() {
+        if await enterClaimed(stopped: stopped) {
             let rows = spans.reduce(0) { sum, span in sum + span.rows }
             let earlier = unanswered
             let head = ChatSession.folded(earlier, "")
@@ -2087,7 +2092,9 @@ public actor ChatSession {
         await priming?.value
         enterEngine()
         defer { leaveEngine() }
-        _ = await shift(adding: backend.encode(text).count + extra)
+        if !Task.isCancelled {
+            _ = await shift(adding: backend.encode(text).count + extra)
+        }
         return shed
     }
 

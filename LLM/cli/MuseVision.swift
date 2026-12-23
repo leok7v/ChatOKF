@@ -1,15 +1,6 @@
 import Foundation
 import LLM
 
-private func dump(_ path: String, _ head: (Int, Int), _ values: [Float]) {
-    var data = Data()
-    for v in [Int32(head.0), Int32(head.1)] {
-        withUnsafeBytes(of: v) { b in data.append(contentsOf: b) }
-    }
-    values.withUnsafeBytes { b in data.append(contentsOf: b) }
-    FileManager.default.createFile(atPath: path, contents: data)
-}
-
 @MainActor func probeMuseVit() throws {
     if args.flag("--muse-vit") {
         let image = args.value("--muse-vit") ?? ""
@@ -23,7 +14,7 @@ private func dump(_ path: String, _ head: (Int, Int), _ values: [Float]) {
             + "\(px.width / c.patch)x\(px.height / c.patch) -> "
             + "\(vit.tokens(px)) rows of \(c.projDim)\n")
         if let path = args.value("--vit-pixels-out") {
-            dump(path, (px.width, px.height), px.pixels)
+            writeRows(path,(px.width, px.height), px.pixels)
         }
         let t0 = Date()
         let out = vit.forward(px, tap: tapSums)
@@ -32,7 +23,7 @@ private func dump(_ path: String, _ head: (Int, Int), _ values: [Float]) {
         let d = c.projDim
         print("MUSEVIT tokens=\(out.count / d) embd=\(d)")
         if let path = args.value("--vit-out") {
-            dump(path, (out.count / d, d), out)
+            writeRows(path,(out.count / d, d), out)
         }
         let found = try args.value("--vit-ref").map { path in
             try rowsApartFromDump("MUSEVIT", out, width: d, dump: path)
@@ -68,7 +59,7 @@ private func dump(_ path: String, _ head: (Int, Int), _ values: [Float]) {
                t3.timeIntervalSince(t2), gpu.halfBytes >> 20,
                (Machine.footprint - before) >> 20))
     if let path = args.value("--vit-out") {
-        dump(path, (got.count / d, d), got)
+        writeRows(path,(got.count / d, d), got)
     }
     let found = try args.value("--vit-ref").map { path in
         try rowsApartFromDump("MUSEVITM", got, width: d, dump: path)

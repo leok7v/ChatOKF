@@ -109,8 +109,7 @@ final class ModelNamingTests: XCTestCase {
         let e2 = "gemma-4-E2B", e4 = "gemma-4-E4B", g12 = "gemma-4-12B"
         let q4 = "Qwen4-35B-A3B"
         let g26 = "gemma-4-26B-A4B", g31 = "gemma-4-31B"
-        let q8 = "Qwen4-35B-A3B-Q8", ink = ModelTraits.inkling
-        let glim = ModelTraits.glimmer
+        let ink = ModelTraits.inkling, glim = ModelTraits.glimmer
         let phone: [Int: Set<String>] = [
             3: [b2], 4: [e2, b2], 5: [e2], 6: [e2], 7: [e4, b4, b9],
             8: [e4, b4, b9], 12: [e4, b4, b9],
@@ -143,21 +142,24 @@ final class ModelNamingTests: XCTestCase {
             "Qwen3.8-27B-IQ4_XS", "Qwen3.8-27B-Q4_K_S",
             "Ternary-Bonsai-27B", "Ternary-Bonsai-1.7B", b2, b4, b9,
             "Ternary-Bonsai-2-27B", b27, ink, q4, e2, e4, g12,
-            g26, g31, q8, glim])
+            g26, g31, glim])
         XCTAssertEqual(Models.shown, [b27, b9, b4, b2, ink, q4,
-                                      q8, glim, g31, g26, g12, e4, e2])
+                                      glim, g31, g26, g12, e4, e2])
         XCTAssertEqual(Array(Models.known(phone: false).prefix(7)),
-                       [b27, b9, b4, b2, ink, q4, q8],
+                       [b27, b9, b4, b2, ink, q4, glim],
                        "the shown models come first, the largest first")
     }
 
     func testAModelOnTrialIsOfferedOnlyWithTheSwitchOn() {
-        let trial = "Qwen4-35B-A3B-Q8"
-        let off = Models.band(gb: 48, phone: false)
-        let on = Models.band(gb: 48, phone: false, trials: true)
+        let trial = "a-model-on-trial"
+        let rows = Models.rows + [Models.Card(
+            name: trial, display: "Trial", trial: true, mac: 48)]
+        let off = Models.band(gb: 48, phone: false, trials: false, of: rows)
+        let on = Models.band(gb: 48, phone: false, trials: true, of: rows)
+        XCTAssertEqual(off, Models.band(gb: 48, phone: false))
         XCTAssertEqual(on.subtracting(off), [trial])
-        XCTAssertFalse(Models.band(gb: 47, phone: false, trials: true)
-            .contains(trial))
+        XCTAssertFalse(Models.band(gb: 47, phone: false, trials: true,
+                                   of: rows).contains(trial))
     }
 
     @MainActor func testTheExperimentalSwitchIsStoredAndTheSamePressEndsIt() {
@@ -1341,9 +1343,9 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
         let asked = model.messages.filter { m in m.fromUser }
             .map { m in m.prompt }
         XCTAssertEqual(asked.count, 2)
-        XCTAssertTrue(asked.first?.hasPrefix("It is ") == true,
+        XCTAssertTrue(asked.first?.hasPrefix("[") == true,
                       "the first typed turn has no date: \(asked)")
-        XCTAssertFalse(asked.last?.contains("It is ") == true,
+        XCTAssertFalse(asked.last?.contains("[") == true,
                        "a later turn has the date: \(asked)")
     }
 
@@ -1609,6 +1611,33 @@ private final class ParkBackend: Loom, Tokenizing, @unchecked Sendable {
                          "the left chat's title landed on the new chat")
             XCTAssertEqual(model.statsLabel, "")
         }
+    }
+
+    func testARemovalBehindAPrimeLeavesNoTraceOfTheModel() async {
+        let backend = ParkBackend()
+        let model = talking(backend)
+        await settle(model)
+        let name = model.session.modelName
+        backend.holdNextResume()
+        model.session.primeSession(resetFirst: true)
+        let entered = Date()
+        while !backend.held && Date().timeIntervalSince(entered) < 5 {
+            await Task.yield()
+        }
+        model.session.releaseSession()
+        let removal = model.deleteModel(name)
+        backend.release()
+        await removal?.value
+        await model.session.awaitPrimed()
+        let cooks = (try? FileManager.default.contentsOfDirectory(
+            at: Session.precookDir, includingPropertiesForKeys: nil)) ?? []
+        let left = (Session.states(of: name) + cooks).map { url in
+            url.lastPathComponent
+        }.filter { last in last.contains(name + ".") }
+        Session.eraseTraces(of: name)
+        XCTAssertNotNil(removal, "the removal did not start")
+        XCTAssertEqual(left, [], "a prime in the lane wrote after the "
+            + "removal of its model")
     }
 
     func testAResumeOnAnEngineThatLostTheChatFallsBackToTheReplay()

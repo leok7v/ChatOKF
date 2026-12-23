@@ -618,26 +618,32 @@ struct SettingsView: View {
                     + "allows are offered.")
             }
         }
-        .alert("Delete \(Models.display(deleteName ?? "", among: listed))?",
-               isPresented: Binding(
-            get: { deleteName != nil },
-            set: { shown in if !shown { deleteName = nil } }
-        )) {
-            Button("Delete", role: .destructive) {
-                if let name = deleteName { model.deleteModel(name) }
-                deleteName = nil
-            }
-            Button("Cancel", role: .cancel) { deleteName = nil }
-        } message: {
-            Text(deleteName == model.modelName
-                 ? Words.say("Ends this chat and starts a new one with %@. "
-                             + "Frees the space it uses; you can download "
-                             + "it again later.",
-                             Models.display(model.selectedModel,
-                                            among: listed))
-                 : Words.say("Frees the space it uses; you can download it "
-                             + "again later."))
+        .modifier(deletion)
+    }
+
+    private var deletion: ModelDeletion {
+        ModelDeletion(name: $deleteName, among: listed,
+                      detail: deletionDetail) { name in
+            model.deleteModel(name)
         }
+    }
+
+    private var deletionDetail: String {
+        let out: String
+        if deleteName == model.modelName {
+            out = Words.say("Ends this chat and starts a new one with %@. "
+                            + "Frees the space it uses; you can download "
+                            + "it again later.",
+                            Models.display(model.selectedModel,
+                                           among: listed))
+        } else if Models.caution(deleteName ?? "") != nil {
+            out = Words.say("Frees the space it uses. This device cannot "
+                            + "download it again.")
+        } else {
+            out = Words.say("Frees the space it uses; you can download it "
+                            + "again later.")
+        }
+        return out
     }
 
     private func modelNote(_ name: String) -> String? {
@@ -656,6 +662,9 @@ struct SettingsView: View {
         let usable = name != model.selectedModel && !running
             && model.shelf.holds(name)
         return ModelCard(name: name, among: listed, note: modelNote(name),
+                         caution: Models.caution(name).map { text in
+                             Words.say(text)
+                         },
                          fraction: running ? model.downloads.fraction(name)
                                            : nil,
                          selected: name == model.selectedModel) {
@@ -688,13 +697,7 @@ struct SettingsView: View {
             .help("Cancel the download")
             .accessibilityLabel("Cancel the download")
         } else if model.shelf.holds(name) {
-            Button { deleteName = name } label: {
-                Image(systemName: "trash").frame(width: 22, height: 22)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(idle ? Color.red : Color.secondary.opacity(0.4))
-            .disabled(!idle)
-            .help("Delete from this device")
+            removeButton(name, idle: idle)
         } else {
             Button { model.download(name) } label: {
                 Image(systemName: "arrow.down.circle")
@@ -707,6 +710,16 @@ struct SettingsView: View {
             .help("Download")
             .accessibilityLabel("Download")
         }
+    }
+
+    private func removeButton(_ name: String, idle: Bool) -> some View {
+        Button { deleteName = name } label: {
+            Image(systemName: "trash").frame(width: 22, height: 22)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(idle ? Color.red : Color.secondary.opacity(0.4))
+        .disabled(!idle)
+        .help("Delete from this device")
     }
 
     private var imageRows: some View {
@@ -1177,6 +1190,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            if !model.shelf.hidden.isEmpty { hiddenModels }
             if !rows.isEmpty {
                 HStack {
                     Spacer()
@@ -1201,6 +1215,29 @@ struct SettingsView: View {
             model.refreshStorage()
             modelBytes = Models.downloaded.reduce(0) { sum, name in
                 sum + (ModelCatalog.source(name)?.bytes ?? 0)
+            }
+        }
+        .modifier(deletion)
+    }
+
+    private var hiddenModels: some View {
+        let names = model.shelf.hidden
+        let idle = !model.busy && !model.fetch.running && !model.compiling
+        return card {
+            ForEach(names, id: \.self) { name in
+                if name != names.first { hairline }
+                row(Models.display(name, among: names),
+                    "Not offered here: it needs more memory than this "
+                    + "device has.") {
+                    HStack(spacing: 12) {
+                        Text(SettingsView.bytes(
+                            Int(ModelCatalog.source(name)?.bytes ?? 0)))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        removeButton(name,
+                                     idle: idle && name != model.modelName)
+                    }
+                }
             }
         }
     }
@@ -1329,6 +1366,31 @@ struct SettingsView: View {
             .appFont(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+}
+
+struct ModelDeletion: ViewModifier {
+
+    @Binding var name: String?
+    let among: [String]
+    let detail: String
+    let delete: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert("Delete \(Models.display(name ?? "", among: among))?",
+                      isPresented: Binding(
+            get: { name != nil },
+            set: { shown in if !shown { name = nil } }
+        )) {
+            Button("Delete", role: .destructive) {
+                if let name { delete(name) }
+                name = nil
+            }
+            Button("Cancel", role: .cancel) { name = nil }
+        } message: {
+            Text(detail)
+        }
     }
 
 }

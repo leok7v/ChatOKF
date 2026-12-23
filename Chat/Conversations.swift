@@ -58,19 +58,19 @@ extension Session {
 
     public func trashed(_ id: UUID) async {
         dropParked(id)
-        await memories.trash(ConversationNote.id(id))
+        await memories.trash(chat: id)
         inLane { await self.tell(id, .trashed) }
     }
 
     public func restored(_ id: UUID) async {
-        await memories.restore(ConversationNote.id(id))
+        await memories.restore(chat: id)
         inLane { await self.tell(id, .restored) }
         refreshStorage()
     }
 
     public func deleted(_ id: UUID) async {
         dropParked(id)
-        await memories.deleteForever(ConversationNote.id(id))
+        await memories.deleteForever(chat: id)
         inLane { await self.tell(id, .deleted) }
     }
 

@@ -41,6 +41,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       # e5-small.gguf is a Git LFS object. The checkout leaves a pointer;
@@ -89,11 +90,56 @@ jobs:
             whistle.cact 16919407
           get supertonic c8b0e4ee7181c403f4c01ed2f76e9c725128eaf6 \
             supertonic-q4.safetensors 79154016
-      - name: Test
+      # One build of every test bundle. Each bundle then runs as a step of
+      # its own, so a red step names its bundle, and the bundles after it
+      # still run.
+      - name: Build the tests
+        id: tests
+        run: |
+          xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO build-for-testing
+      - name: Test one
+        if: ${{ inputs.only != '' }}
         env:
           ONLY: ${{ inputs.only }}
         run: |
           xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
-            -destination 'platform=macOS' \
-            ${ONLY:+-only-testing:$ONLY} \
-            CODE_SIGNING_ALLOWED=NO test
+            -destination 'platform=macOS' -only-testing:"$ONLY" \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Test LLM
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && inputs.only == '' }}
+        run: |
+          xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
+            -destination 'platform=macOS' -only-testing:LLMTests \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Test the app
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && inputs.only == '' }}
+        run: |
+          xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
+            -destination 'platform=macOS' -only-testing:ChatOKFTests \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Test MD
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && inputs.only == '' }}
+        run: |
+          xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
+            -destination 'platform=macOS' -only-testing:MDTests \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Test TTS
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && inputs.only == '' }}
+        run: |
+          xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
+            -destination 'platform=macOS' -only-testing:TTSTests \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Test ASR
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && inputs.only == '' }}
+        run: |
+          xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
+            -destination 'platform=macOS' -only-testing:ASRTests \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Test XET
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' && inputs.only == '' }}
+        run: |
+          xcodebuild -project ChatOKF.xcodeproj -scheme ChatOKF \
+            -destination 'platform=macOS' -only-testing:XETTests \
+            CODE_SIGNING_ALLOWED=NO test-without-building

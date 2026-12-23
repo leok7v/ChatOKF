@@ -12,6 +12,20 @@ struct ModelTraitsTests {
         #expect(!ModelTraits.of(file: "/a/b/none.gguf").brief)
     }
 
+    @Test func aFileOfAnotherQuantGetsTheFactsOfItsModel() {
+        let file = "Qwen4-35B-A3B-Q8_0-ALL.ggxf"
+        let q8 = ModelTraits.of(file: "/a/b/" + file)
+        #expect(!ModelCatalog.ggufFiles.values.contains(file))
+        #expect(q8.name == "Qwen4-35B-A3B")
+        #expect(q8.recall(thinking: false) == .notes)
+        #expect(ModelTraits.of(file: "/a/gemma-4-12B-MTP-Q8_0.gguf").name
+                == "gemma-4-12B-MTP")
+        #expect(ModelTraits.of(file: "/a/Ternary-Bonsai-2-27B-x.gguf").name
+                == "Ternary-Bonsai-2-27B")
+        #expect(ModelTraits.of(file: "/a/Qwen4-35B-A3Bx.gguf").name
+                == "Qwen4-35B-A3Bx.gguf")
+    }
+
     @Test func aModelWithNoRowGetsTheDefaultsAndIsItsOwnFamily() {
         let facts = ModelTraits.of("no-such-model")
         #expect(facts.family == "no-such-model")
@@ -52,20 +66,40 @@ struct ModelTraitsTests {
                      "Ternary-Bonsai-2-4B", "Ternary-Bonsai-2-9B",
                      "Ternary-Bonsai-2-27B", "Ternary-Bonsai-2.5-27B"] {
             #expect(ModelTraits.shift(name) == .soft, "\(name)")
+            #expect(ModelTraits.shift(name, long: false) == .soft, "\(name)")
         }
-        #expect(ModelTraits.of("Ternary-Bonsai-2-2B").slides)
-        for name in ["Qwen3.5-2B", "gemma-4-E2B", "Ternary-Bonsai-2-2B",
+        for name in ["Qwen3.5-2B", "gemma-4-E2B",
                      "gemma-4-E4B", "gemma-4-12B", "Qwen3.8-27B-IQ1_S",
                      "Ternary-Bonsai-1.7B", "Ternary-Bonsai-27B",
                      ModelTraits.inkling] {
             #expect(ModelTraits.shift(name) == .off, "\(name)")
+            #expect(ModelTraits.shift(name, long: true) == .off, "\(name)")
         }
+    }
+
+    @Test func theBonsai2BShiftsSoftUnlessTheLongChatIsOff() {
+        let name = "Ternary-Bonsai-2-2B"
+        #expect(ModelTraits.of(name).slides)
+        #expect(ModelTraits.shift(name, long: true) == .soft)
+        #expect(ModelTraits.shift(name, long: false) == .off)
+        #expect(ModelTraits.shift(name) == .soft)
+        #expect(LongChat.on, "the long chat is on with no knob given")
+    }
+
+    @Test func eachModelGetsTheDateLineAndTheClockAloneGivesNone() {
+        for name in ModelTraits.names + ["no-such-model"] {
+            #expect(ModelTraits.of(name).dateFrom == .line, "\(name)")
+            #expect(TypedTurn.preface(first: true, model: name)
+                .hasPrefix("["), "\(name)")
+            #expect(TypedTurn.preface(first: false, model: name).isEmpty)
+        }
+        #expect(TypedTurn.dateLine(.line) == Flags.todayLine())
+        #expect(TypedTurn.dateLine(.clock).isEmpty)
     }
 
     @Test func aBuildOfAnotherModelBelongsToTheFamilyOfIt() {
         #expect(ModelTraits.of("gemma-4-12B-MTP").family == "gemma-4-12B")
         #expect(ModelTraits.of("gemma-4-12B-MTP").headOf == "gemma-4-12B")
-        #expect(ModelTraits.of("Qwen4-35B-A3B-Q8").headOf == nil)
         #expect(ModelTraits.of("other-MTP").headOf == nil)
         #expect(ModelTraits.of("Qwen3.8-27B-IQ1_S").family
                 == ModelTraits.of("Qwen3.8-27B-Q4_K_S").family)

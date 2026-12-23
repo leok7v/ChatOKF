@@ -609,7 +609,8 @@ func askedBack(_ user: String) -> (text: String, thinks: Bool)? {
             onToolRound: { event in err(cliToolRound(event)) })
     } else {
         let sent = await typed(
-            session, memoryDrill, user, index, onReasoning: onReasoning,
+            session, memoryDrill, user, index,
+            model: ModelTraits.of(file: arg1).name, onReasoning: onReasoning,
             onTool: { name in tools.add(name) },
             onToolRound: { event in err(cliToolRound(event)) })
         record.asked = sent.asked

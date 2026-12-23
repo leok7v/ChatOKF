@@ -21,6 +21,60 @@ import XCTest
                        ["Ternary-Bonsai-2-2B", "Ternary-Bonsai-1.7B"])
     }
 
+    private let e2 = "gemma-4-E2B"
+    private let e4 = "gemma-4-E4B"
+    private let b2 = "Ternary-Bonsai-2-2B"
+
+    func testAModelOnDiskThatNeedsMoreMemoryIsHidden() {
+        let offer = Models.offer(gb: 4, phone: true, trials: false,
+                                 held: [e2, e4])
+        XCTAssertEqual(offer.listed, [b2, e2])
+        XCTAssertEqual(offer.hidden, [e4], "Storage has no row to remove")
+        XCTAssertEqual(offer.held, [e4, e2])
+        XCTAssertEqual(offer.tier, [b2, e2])
+        XCTAssertFalse(Models.cards(offer.listed).contains(e4))
+        XCTAssertTrue(Models.beyond(offer.listed).contains(e4))
+    }
+
+    func testTheExperimentalFeaturesShowSuchAModelWithAWarning() {
+        let offer = Models.offer(gb: 4, phone: true, trials: true,
+                                 held: [e2, e4])
+        XCTAssertEqual(offer.listed, [b2, e4, e2])
+        XCTAssertEqual(offer.hidden, [])
+        XCTAssertEqual(Models.cards(offer.listed), [b2, e4, e2])
+        XCTAssertEqual(Models.caution(e4, gb: 4, phone: true),
+                       Models.oversize)
+        XCTAssertNil(Models.caution(e2, gb: 4, phone: true))
+        XCTAssertNil(Models.caution(e4, gb: 7, phone: true))
+        XCTAssertEqual(Models.fitting(offer.listed, gb: 4, phone: true),
+                       [b2, e2], "a launch loads the model again")
+    }
+
+    func testAnOlderDownloadAndARetiredModelStayListed() {
+        let old = "Ternary-Bonsai-1.7B"
+        let offer = Models.offer(gb: 7, phone: true, trials: false,
+                                 held: [e2, b2, old])
+        XCTAssertEqual(offer.hidden, [])
+        XCTAssertTrue(Set(offer.listed).isSuperset(of: [e2, b2, old]))
+        XCTAssertEqual(Models.offer(gb: 3, phone: true, trials: false,
+                                    held: [old]).hidden, [])
+    }
+
+    func testAMacHidesAModelBelowItsMemoryAndAPruneKeepsTheFile() {
+        let q4 = "Qwen4-35B-A3B", old = "Ternary-Bonsai-2-27B"
+        let small = Models.offer(gb: 16, phone: false, trials: false,
+                                 held: [q4, e2])
+        XCTAssertEqual(small.hidden, [q4])
+        XCTAssertTrue(small.listed.contains(e2))
+        let large = Models.offer(gb: 48, phone: false, trials: false,
+                                 held: [q4, old])
+        XCTAssertEqual(large.hidden, [])
+        XCTAssertTrue(large.listed.contains(old), "a file on disk is hidden")
+        let kept = Set(small.listed).union(small.held)
+        XCTAssertEqual(Session.unavailable([q4, "stray"], offered: kept,
+                                           keeping: []), ["stray"])
+    }
+
     func testTheModelsBeyondThisDeviceRunSmallestFirst() {
         let beyond = Models.beyond(["Ternary-Bonsai-2-2B", "gemma-4-E2B"])
         let sizes = beyond.map { name in

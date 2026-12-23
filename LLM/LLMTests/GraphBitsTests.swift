@@ -235,7 +235,7 @@ final class GraphBitsTests: XCTestCase {
 
     func testTheGraphsOfQwen4AreTheRecordedLists() throws {
         try model("Qwen4-35B-A3B") { path in
-            let e = try Qwen4MetalEngine(QwenModel(path: path))
+            let e = try Qwen4MetalEngine(QwenModel(path: path), ahead: 0)
             for groups in [true, false] {
                 e.groups = groups
                 turns(e)

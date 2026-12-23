@@ -148,7 +148,7 @@ struct MuseMetalTests {
 
     @Test func aBatchPastTheWindowReadsTheKeysOfOneToken() throws {
         let e = try MuseMetalTests.engine()
-        let ids = Array(try MuseMetalTests.corpus(14000).prefix(
+        let ids = Array(try MuseMetalTests.corpus(20000).prefix(
             e.cfg.window + 2 * e.span + 37))
         _ = e.extend(ids)
         let batched = try #require(e.read())
@@ -188,7 +188,7 @@ struct MuseMetalTests {
     }
 
     @Test func aChatGoesBackToAMarkBelowAWindowOfNewRows() throws {
-        let ids = try MuseMetalTests.corpus(16000)
+        let ids = try MuseMetalTests.corpus(24000)
         let e = try MuseMetalTests.engine()
         let early = 300, late = early + e.cfg.window + 3 * e.span
         let tail = Array(ids[late ..< late + 40])

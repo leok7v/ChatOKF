@@ -43,6 +43,11 @@ public enum Models {
 
     public static func band(gb: Int, phone: Bool,
                             trials: Bool = false) -> Set<String> {
+        band(gb: gb, phone: phone, trials: trials, of: rows)
+    }
+
+    static func band(gb: Int, phone: Bool, trials: Bool,
+                     of rows: [Card]) -> Set<String> {
         Set(rows.filter { row in
             (trials || !row.trial)
                 && (phone ? row.phone?.contains(gb) ?? false
@@ -68,10 +73,55 @@ public enum Models {
         return out
     }
 
-    public static var all: [String] {
-        let keep = band(gb: installedGB, phone: isOS, trials: trials)
-            .union(downloaded)
-        return every.filter { name in keep.contains(name) }
+    public struct Offer: Equatable {
+        public let tier: [String]
+        public let held: [String]
+        public let listed: [String]
+        public let hidden: [String]
+    }
+
+    public static func outgrows(_ name: String, gb: Int,
+                                phone: Bool) -> Bool {
+        let card = cards[name]
+        return ((phone ? card?.phone?.lowerBound : card?.mac) ?? 0) > gb
+    }
+
+    public static func offer(gb: Int, phone: Bool, trials: Bool,
+                             held: Set<String>) -> Offer {
+        let tier = band(gb: gb, phone: phone, trials: trials)
+        let large = held.subtracting(tier).filter { name in
+            !trials && outgrows(name, gb: gb, phone: phone)
+        }
+        let keep = tier.union(held).subtracting(large)
+        let known = known(phone: phone)
+        return Offer(tier: known.filter { name in tier.contains(name) },
+                     held: known.filter { name in held.contains(name) },
+                     listed: known.filter { name in keep.contains(name) },
+                     hidden: known.filter { name in large.contains(name) })
+    }
+
+    public static var offer: Offer {
+        offer(gb: installedGB, phone: isOS, trials: trials, held: downloaded)
+    }
+
+    public static var all: [String] { offer.listed }
+
+    public static var kept: Set<String> {
+        let now = offer
+        return Set(now.listed).union(now.held)
+    }
+
+    public static let oversize = "Needs more memory than this device has. "
+        + "The system can end the app."
+
+    public static func caution(_ name: String, gb: Int = installedGB,
+                               phone: Bool = isOS) -> String? {
+        outgrows(name, gb: gb, phone: phone) ? oversize : nil
+    }
+
+    public static func fitting(_ listed: [String], gb: Int = installedGB,
+                               phone: Bool = isOS) -> [String] {
+        listed.filter { name in !outgrows(name, gb: gb, phone: phone) }
     }
 
     public static func offered(unlocked: Bool) -> [String] {
@@ -117,10 +167,6 @@ public enum Models {
         Card(name: "Qwen4-35B-A3B", display: "Qwen4 35B",
              blurb: "Reads text, pictures and video. The largest, for a "
                  + "Mac with much memory.", mac: 48),
-        Card(name: "Qwen4-35B-A3B-Q8", display: "Qwen4 35B",
-             variant: "8-bit",
-             blurb: "An experiment. Needs almost all the memory and slows "
-                 + "down in long conversations.", trial: true, mac: 48),
         Card(name: ModelTraits.glimmer, display: "Glimmer",
              blurb: "Thinks before every answer. Reads pictures and video.",
              mac: 32),
@@ -192,7 +238,7 @@ public enum Models {
     }
 
     public static var start: String {
-        let list = all
+        let list = fitting(all)
         return shown.first { name in list.contains(name) }
             ?? (list.contains(fallback) ? fallback : (list.first ?? fallback))
     }

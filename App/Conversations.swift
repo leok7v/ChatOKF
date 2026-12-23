@@ -59,7 +59,7 @@ extension ChatModel {
 
     static func onDiskKin(_ name: String) -> String? {
         let downloaded = Models.downloaded
-        return Models.every.first { other in
+        return Models.all.first { other in
             downloaded.contains(other)
                 && Session.towerFamily(other) == Session.towerFamily(name)
         }

@@ -82,11 +82,16 @@ package final class Qwen4MetalEngine {
     }
 
     package func context() throws -> (any Loom)? {
-        try Qwen4MetalEngine(model, sharing: ctx)
+        try Qwen4MetalEngine(model, sharing: ctx, ahead: ahead)
     }
 
-    package init(_ model: QwenModel,
-                 sharing: MetalContext? = nil) throws {
+    private let ahead: Int
+    private var mtp: Q4Draft?
+    private var mtpRow = 0
+    private let floor: Float
+
+    package init(_ model: QwenModel, sharing: MetalContext? = nil,
+                 ahead: Int? = nil) throws {
         self.model = model
         cfg = model.cfg
         if let shape = model.cfg.q4, let w = model.q4 {
@@ -110,7 +115,13 @@ package final class Qwen4MetalEngine {
         let pages = MetalKVPool.pagesFor(model.gguf, P: 512)
         states = RecurrentRing(ctx, c.recurrent, layers: c.recurring,
                                slots: Qwen4MetalEngine.slots)
-        for il in 0..<c.nLayer where !c.isRecurrent(il) {
+        self.ahead = min(ahead ?? Flags.int("q4-mtp") ?? 0,
+                         Qwen4MetalEngine.slots - 2)
+        floor = Float(Flags.double("q4-floor") ?? 0.5)
+        let block = try self.ahead > 0
+            ? Qwen4MTP(model.gguf, c.nLayer, shape) : nil
+        let attends = (0..<c.nLayer).filter { il in !c.isRecurrent(il) }
+        for il in attends + (block == nil ? [] : [c.nLayer]) {
             let pool = MetalKVPool(device: ctx.device, P: 512,
                                    kvDim: c.headDim * c.nHeadKV,
                                    capacity: pages)
@@ -129,11 +140,18 @@ package final class Qwen4MetalEngine {
         dEg = ctx.makeF32(most * used * shape.expertFF)
         dEu = ctx.makeF32(most * used * shape.expertFF)
         dEy = ctx.makeF32(most * used * c.nEmbd)
-        if let ds = try DraftShape(model.gguf) {
+        if let block {
+            let wide = c.nEmbd * shape.streams
+            mtp = Q4Draft(
+                w: block, rows: ctx.makeF32((most + 1) * wide),
+                state: ctx.makeF32(wide),
+                joined: ctx.makeF32(Qwen4MetalEngine.span * 2 * wide),
+                logits: ctx.makeF32(c.nVocab))
+        } else if let ds = try DraftShape(model.gguf) {
             drafter = try DFlashMetal(model.gguf, ds, ctx: ctx,
                                       embed: model.tokEmbd,
                                       head: model.output)
-            drafter?.floor = Float(Flags.double("q4-floor") ?? 0.5)
+            drafter?.floor = floor
             tapLayers = ds.targets
         }
         reset()
@@ -154,6 +172,22 @@ package final class Qwen4MetalEngine {
         firsts = []
         uploaded = 0
         slots.cut(to: 0)
+        seat([])
+    }
+
+    var seated: [Float] {
+        let wide = cfg.nEmbd * shape.streams
+        return mtp.map { d in
+            Array(d.rows.f32((mtpRow + 1) * wide).suffix(wide))
+        } ?? []
+    }
+
+    private func seat(_ row: [Float]) {
+        if let d = mtp {
+            memset(d.rows.contents(), 0, cfg.nEmbd * shape.streams * 4)
+            if !row.isEmpty { copyIn(row, d.rows) }
+        }
+        mtpRow = 0
     }
 
     private func off(_ t: GGUFTensor) -> WeightRef {
@@ -270,6 +304,7 @@ package final class Qwen4MetalEngine {
             .suffix(max(1, shape.ple?.gram ?? 1)))
         states.live = states.after(m, from: c.slot0)
         cutFirsts(pos)
+        mtpRow = m
     }
 
     package var visionMerge: Int?
@@ -357,6 +392,7 @@ package final class Qwen4MetalEngine {
             shape.ple.map { p in pleInput(heard, p, b) } ?? false
         }
         if !soft.isEmpty { embedSoft(ids, soft, b) }
+        seat(seated)
         var p = open()
         ring = keep ? states.all : StateRing(slot0: states.live, slots: 1)
         if keep { memcpy(savedHist.contents(), hist.contents(), hist.length) }
@@ -382,6 +418,7 @@ package final class Qwen4MetalEngine {
             prev = Array((prev + heard)
                 .suffix(max(1, shape.ple?.gram ?? 1)))
             if !keep { states.live = 0 }
+            mtpRow = N <= Qwen4MetalEngine.narrow ? N : 1
         }
     }
 
@@ -395,7 +432,7 @@ package final class Qwen4MetalEngine {
     private func indexerKeys(rows: Int)
         -> [String: (tensor: GGUFTensor, ref: WeightRef)] {
         var out: [String: (tensor: GGUFTensor, ref: WeightRef)] = [:]
-        for L in w.layers {
+        for L in w.layers + (mtp.map { d in [d.w.layer] } ?? []) {
             for t in [L.indexer?.k, L.indexer?.q].compactMap({ t in t })
             where !Q4Builder.tiled32(t, rows: rows) {
                 out[t.name] = widened(t)
@@ -404,11 +441,11 @@ package final class Qwen4MetalEngine {
         return out
     }
 
-    private func grow(N: Int, sparse: Bool) {
+    private func grow(N: Int, at: Int, sparse: Bool) {
         let d = shape.indexDim, pool = shape.pool
         for il in kv.keys {
             stage[il] = grown(stage[il], N * d)
-            pooled[il] = grown(pooled[il], ((pos + N) / pool + 1) * d)
+            pooled[il] = grown(pooled[il], ((at + N) / pool + 1) * d)
             if carries[il] == nil {
                 carries[il] = [ctx.makeF32(pool * d), ctx.makeF32(pool * d)]
                 carryAt[il] = 0
@@ -419,8 +456,8 @@ package final class Qwen4MetalEngine {
         }
         if sparse {
             qIdx = grown(qIdx, N * shape.indexHeads * d)
-            scores = grown(scores, N * ((pos + N) / pool))
-            bits = grown(bits, N * ((pos + N) / pool / 32 + 1))
+            scores = grown(scores, N * ((at + N) / pool))
+            bits = grown(bits, N * ((at + N) / pool / 32 + 1))
         }
         if N > Qwen4MetalEngine.narrow {
             let n = cfg.nEmbd, ff = shape.expertFF, P = N * shape.used
@@ -467,27 +504,33 @@ package final class Qwen4MetalEngine {
         let regime = Q4Regime(
             rows: narrow,
             still: N == 1 && ring.slots == 1 && ring.slot0 == 0,
-            picture: rope != nil, ple: pleRows, groups: groups, all: all)
-        let pool = shape.pool, sparse = !dense(N)
-        let width = (pos + N) / pool
-        grow(N: N, sparse: sparse)
+            picture: rope != nil, ple: pleRows, groups: groups, all: all,
+            ahead: mtp == nil ? .off : .follow)
+        ready(regime, b, N: N, at: pos, rope: rope, turns: Array(kv.keys))
+    }
+
+    private func ready(_ regime: Q4Regime, _ b: Q4Scratch, N: Int, at: Int,
+                       rope: MTLBuffer?, turns: [Int]) {
+        let pool = shape.pool, sparse = !dense(N, at: at)
+        let width = (at + N) / pool
+        grow(N: N, at: at, sparse: sparse)
         let fresh = graphs[regime.key] == nil
         if fresh {
             graphs[regime.key] = Q4Builder.build(
                 Q4Parts(model: model, shape: shape, w: w, conv: states.conv,
                         rec: states.rec, pools: kv,
-                        wide: indexerKeys(rows: narrow), logits: bLogits,
-                        taps: tapLayers),
+                        wide: indexerKeys(rows: regime.rows),
+                        logits: bLogits, taps: tapLayers, draft: mtp),
                 regime, &wires)
         }
         let bufs = scratchTable(b, rope: rope)
-        for il in kv.keys { carryAt[il] = 1 - carryAt[il]! }
+        for il in turns { carryAt[il] = 1 - carryAt[il]! }
         let masked = sparse && N > MetalEnc.narrowMax
         let frame = GraphFrame(
             bufs: bufs + wires.fixed, tensors: wires.tensors,
             refs: wires.refs, pools: wires.pools,
-            vars: [N, pos, pos + ropeShift, ring.slot0, ring.slots,
-                   pos / pool, width - pos / pool, pos % pool, width,
+            vars: [N, at, at + ropeShift, ring.slot0, ring.slots,
+                   at / pool, width - at / pool, at % pool, width,
                    width / 32 + 1, sparse ? 1 : 0, masked ? 1 : 0,
                    width * N]
                 + [Int](repeating: 0, count: 2 * shape.experts),
@@ -555,8 +598,8 @@ package final class Qwen4MetalEngine {
         ctx.grown(buf, floats: floats, kept: true)
     }
 
-    private func dense(_ N: Int) -> Bool {
-        (pos + N) / shape.pool <= shape.indexTop / shape.pool
+    private func dense(_ N: Int, at: Int) -> Bool {
+        (at + N) / shape.pool <= shape.indexTop / shape.pool
     }
 
     private var wideKeys: [String: (tensor: GGUFTensor, ref: WeightRef)] = [:]
@@ -722,6 +765,7 @@ package final class Qwen4MetalEngine {
         let carry: [Int: [Float]]
         let carryAt: [Int: Int]
         let ropeShift: Int
+        let seated: [Float]
     }
 
     private func copyOut(_ b: MTLBuffer) -> [Float] {
@@ -740,7 +784,7 @@ package final class Qwen4MetalEngine {
                  hist: copyOut(hist), prev: prev,
                  carry: carries.mapValues { pair in
                      copyOut(pair[0]) + copyOut(pair[1])
-                 }, carryAt: carryAt, ropeShift: ropeShift)
+                 }, carryAt: carryAt, ropeShift: ropeShift, seated: seated)
     }
 
     package func restore(_ b: Bookmark) {
@@ -762,6 +806,7 @@ package final class Qwen4MetalEngine {
         ropeShift = b.ropeShift
         cutFirsts(b.pos)
         Lookup.rewind(&spool.look, to: b.pos)
+        seat(b.seated)
     }
 
     private var slots = Slots<Bookmark>()
@@ -848,7 +893,7 @@ package final class Qwen4MetalEngine {
     func parkHeader() -> Data {
         var out = Data()
         StateBytes.putHeader(&out)
-        StateBytes.putInt(&out, Qwen4MetalEngine.layout)
+        StateBytes.putInt(&out, tag)
         StateBytes.putInt(&out, pos)
         states.put(&out)
         PagedStore.putLens(&out, stores)
@@ -867,7 +912,21 @@ package final class Qwen4MetalEngine {
         StateBytes.putKeyed(&out, pooled) { out, _, b in
             StateBytes.putRaw(&out, b.contents(), min(bytes, b.length))
         }
+        if let d = mtp {
+            let row = cfg.nEmbd * shape.streams * 4
+            StateBytes.putRaw(&out, d.rows.contents() + mtpRow * row, row)
+        }
         return out
+    }
+
+    private var tag: Int { Qwen4MetalEngine.layout + (mtp == nil ? 0 : 1) }
+
+    private var resumed: [Float] = []
+
+    private func streams(_ src: Block) -> Bool {
+        let whole = src.count == cfg.nEmbd * shape.streams * 4
+        resumed = whole ? Array(src.bindMemory(to: Float.self)) : []
+        return whole
     }
 
     private typealias Block = UnsafeRawBufferPointer
@@ -939,12 +998,13 @@ package final class Qwen4MetalEngine {
             (r.int(), r.bytes(), r.bytes())
         }
         let keys = StateBytes.keyed(&r) { r in r.bytes() }
-        whole = at >= 0 && indexed(pairs, keys, at: at) && whole
+        whole = (mtp == nil || streams(r.bytes())) && whole
+        whole = at >= 0 && whole && indexed(pairs, keys, at: at)
         return whole ? ParkRows(pos: at, rows: rows, marks: [shift]) : nil
     }
 
     func parkLoad(_ r: inout StateBytes.Reader) -> ParkRows? {
-        r.int() == Qwen4MetalEngine.layout ? laid(&r) : nil
+        r.int() == tag ? laid(&r) : nil
     }
 
     package func attach(_ dir: URL) throws { try Park.attach(self, dir) }
@@ -960,6 +1020,7 @@ package final class Qwen4MetalEngine {
         ropeShift = parked?.marks.first ?? 0
         Lookup.clear(&spool.look, at: pos)
         slots.keep([])
+        seat(parked == nil ? [] : resumed)
     }
 
     package func export(_ dir: URL) throws { try Park.export(self, dir) }
@@ -975,16 +1036,62 @@ package final class Qwen4MetalEngine {
         return states.bytes / states.slots + hist.length + keys + PagedStore.bytes(stores)
     }
 
-    package var headed: Bool { drafter != nil }
+    package var headed: Bool { drafter != nil || mtp != nil }
     package var heads = true
 
     package func loadLookup(_ l: NgramLookup, stops: Set<Int32> = []) {
         Lookup.load(&spool.look, l, stops: stops, at: pos)
     }
 
+    private func sure(_ logits: MTLBuffer) -> Int32? {
+        let row = logits.f32(cfg.nVocab)
+        var best = 0
+        for v in 1 ..< row.count where row[v] > row[best] { best = v }
+        var total: Float = 0
+        for v in row where v - row[best] > -20 {
+            total += expf(v - row[best])
+        }
+        return 1 / total >= floor ? Int32(best) : nil
+    }
+
+    private func stepped(_ d: Q4Draft, _ id: Int32, at: Int) -> Int32? {
+        let b = rows(1)
+        fillIds(b.ids, [id])
+        ready(Q4Regime(rows: 1, still: false, picture: false, ple: false,
+                       groups: groups, all: false, ahead: .draft),
+              b, N: 1, at: at, rope: nil, turns: [cfg.nLayer])
+        let p = plain()
+        Runner.run(run!.g, 0 ..< run!.g.ops.count, p.f, run!.frame,
+                   serial: serial)
+        p.e.endEncoding()
+        commit(p.cb, "q4.ahead")
+        return gpuFault ? nil : sure(d.logits)
+    }
+
+    private func drafted(_ d: Q4Draft, _ token: Int32) -> [Int32] {
+        let il = cfg.nLayer, side = carryAt[il]!
+        let carry = copyOut(carries[il]![side])
+        var out: [Int32] = []
+        var next: Int32? = token
+        work.pace()
+        copyIn(seated, d.state)
+        noteFirsts(places(ahead, at: nil))
+        while let id = next, out.count < ahead {
+            next = stepped(d, id, at: pos + out.count)
+            if let next { out.append(next) }
+        }
+        PagedStore.cut(kv, to: pos)
+        copyIn(carry, carries[il]![side])
+        carryAt[il] = side
+        cutFirsts(pos)
+        return out
+    }
+
     package func draft(_ token: Int32) -> [Int32] {
         var out: [Int32] = []
-        if let d = drafter, heads, d.len == pos {
+        if let d = mtp, heads, pos > 0, kv[cfg.nLayer]?.len == pos {
+            out = timed("draft") { drafted(d, token) }
+        } else if let d = drafter, heads, d.len == pos {
             out = timed("draft") {
                 Array(d.draft(token, pos0: pos + ropeShift, work,
                               serial: serial)

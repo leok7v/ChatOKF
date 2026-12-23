@@ -9,18 +9,59 @@ public enum VisionPreprocess {
     static let maxDecodePx = 4096
 
     static func decodeCapped(_ data: Data) -> CGImage? {
-        decode(data, maxPx: maxDecodePx)
+        decodeCapped(data, JpegPlanes.chosen,
+                     srgb: Flags.on("picture-srgb"))
+    }
+
+    static func decodeCapped(_ data: Data, _ arm: JpegPlanes.Arm?,
+                             srgb matched: Bool) -> CGImage? {
+        let img = arm.flatMap { arm in
+            JpegPlanes.image(data, arm, maxPx: maxDecodePx)
+        } ?? decode(data, maxPx: maxDecodePx)
+        return matched ? img.map { img in srgb(img) } : img
+    }
+
+    package static func pixels(_ data: Data)
+        -> (rgb: [UInt8], w: Int, h: Int)? {
+        decodeCapped(data).flatMap { img in
+            Resample.bicubicRGB(img, img.width, img.height).map { rgb in
+                (rgb, img.width, img.height)
+            }
+        }
+    }
+
+    static func srgb(_ img: CGImage) -> CGImage {
+        var out = img
+        if let own = img.colorSpace,
+           let target = CGColorSpace(name: CGColorSpace.sRGB),
+           own.model == .rgb, !CFEqual(own, target),
+           !Resample.clear(img.alphaInfo) {
+            let ctx = CGContext(
+                data: nil, width: img.width, height: img.height,
+                bitsPerComponent: 8, bytesPerRow: 0, space: target,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            ctx?.interpolationQuality = .none
+            ctx?.draw(img, in: CGRect(x: 0, y: 0, width: img.width,
+                                      height: img.height))
+            out = ctx?.makeImage() ?? img
+        }
+        return out
     }
 
     public static func thumbnail(_ data: Data, maxPx: Int) -> CGImage? {
         decode(data, maxPx: maxPx)
     }
 
-    public static func scaled(_ cg: CGImage, maxPx: Int) -> CGImage? {
-        let longest = max(cg.width, cg.height, 1)
+    static func fitted(width: Int, height: Int, maxPx: Int)
+        -> (w: Int, h: Int) {
+        let longest = max(width, height, 1)
         let scale = min(1, Double(maxPx) / Double(longest))
-        let w = max(Int((Double(cg.width) * scale).rounded()), 1)
-        let h = max(Int((Double(cg.height) * scale).rounded()), 1)
+        return (max(Int((Double(width) * scale).rounded()), 1),
+                max(Int((Double(height) * scale).rounded()), 1))
+    }
+
+    public static func scaled(_ cg: CGImage, maxPx: Int) -> CGImage? {
+        let (w, h) = fitted(width: cg.width, height: cg.height, maxPx: maxPx)
         let ctx = CGContext(
             data: nil, width: w, height: h, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),

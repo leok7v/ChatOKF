@@ -305,4 +305,34 @@ private final class Seen: @unchecked Sendable {
         #expect(past.first == LongChatTests.ask(1))
         #expect(long.shelf.window.said.count > shed)
     }
+
+    @Test func aTurnStoppedBeforeItOpensDropsNothingAndEntersNothing()
+        async {
+        let tape = Tape(scripts: [], vocab: [:])
+        let session = LongChatTests.session(
+            tape, shift: .soft, floor: LongChatTests.floor, Seen())
+        var turn = 1
+        while turn < 40, !(await session.roomNeeded(
+            for: LongChatTests.ask(turn), beside: 0)) {
+            _ = await LongChatTests.drain(
+                session.reply(LongChatTests.ask(turn)))
+            turn += 1
+        }
+        let ask = LongChatTests.ask(turn)
+        let stopped = await Task {
+            withUnsafeCurrentTask { task in task?.cancel() }
+            let shed = await session.makeRoom(for: ask, beside: 0)
+            let text = await LongChatTests.drain(session.reply(ask))
+            return (shed: shed, text: text)
+        }.value
+        await session.quiesce()
+        let outcome = await session.turnOutcome
+        let live = await session.makeRoom(for: ask, beside: 0)
+        #expect(turn < 40)
+        #expect(stopped.shed == 0)
+        #expect(stopped.text.isEmpty)
+        #expect(outcome == .stopped)
+        #expect(!tape.kvText.contains("[q\(turn)] "))
+        #expect(live > 0)
+    }
 }

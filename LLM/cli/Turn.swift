@@ -37,8 +37,9 @@ func opened(_ lane: Lane, _ template: String, vocab: Int,
         context: setup.context, shift: setup.shift)
 }
 
-func dated(_ text: String, _ index: Int) -> String {
-    TypedTurn.text(text, preface: TypedTurn.preface(first: index == 0))
+func dated(_ text: String, _ index: Int, model: String) -> String {
+    TypedTurn.text(text, preface: TypedTurn.preface(first: index == 0,
+                                                    model: model))
 }
 
 enum Fill: Equatable { case fresh, resumed, torn }
@@ -81,7 +82,7 @@ func scripted(_ turns: [String], fills: Int, resumed: Bool)
 }
 
 @MainActor func typed(_ session: ChatSession, _ drill: MemoryDrill?,
-                      _ user: String, _ index: Int,
+                      _ user: String, _ index: Int, model: String,
                       onReasoning: (@Sendable (String) -> Void)? = nil,
                       onTool: (@Sendable (String) -> Void)? = nil,
                       onToolRound: (@Sendable (ToolRoundEvent) -> Void)? = nil
@@ -92,6 +93,6 @@ func scripted(_ turns: [String], fills: Int, resumed: Bool)
                                    pp: session.lastMetrics.pp)
     }
     return (asked, session.reply(
-        dated(asked.text, index), onReasoning: onReasoning, onTool: onTool,
-        onToolRound: onToolRound))
+        dated(asked.text, index, model: model), onReasoning: onReasoning,
+        onTool: onTool, onToolRound: onToolRound))
 }

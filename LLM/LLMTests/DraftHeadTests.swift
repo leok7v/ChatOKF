@@ -188,7 +188,8 @@ struct DraftHeadTests {
     @Test(.enabled(if: TensorKernelTests.qwen4 != nil))
     func theHeadOfQwen4TurnsItsKeysAtTheTimesOfTheTrunk() throws {
         let chat = try Qwen4Chat(ggufPath: TensorKernelTests.qwen4!)
-        let e = chat.engine
+        let e = try Qwen4MetalEngine(chat.engine.model, ahead: 0)
+        e.visionMerge = chat.engine.visionMerge
         let s = try #require(try DraftShape(e.model.gguf))
         let head = try DFlashMetal(e.model.gguf, s, ctx: e.ctx,
                                    embed: e.model.tokEmbd,

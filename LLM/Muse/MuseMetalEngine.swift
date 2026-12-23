@@ -10,7 +10,7 @@ package final class MuseMetalEngine {
 
     enum Tail { case none, head, all }
 
-    static let batch = 128
+    static let batch = max(1, Flags.int("muse-batch") ?? 512)
 
     let model: MuseModel
     package let cfg: MuseConfig
@@ -41,6 +41,7 @@ package final class MuseMetalEngine {
     private var scratch: [MTLBuffer]
     private var frame: [MTLBuffer] = []
     private lazy var area = ArgArea(ctx)
+    private var profiler: GPUProfile?
     private(set) var graphs: [Int: Graph] = [:]
     private(set) lazy var wires = Wires(ctx: ctx, scratch: MuseSlot.end)
 
@@ -193,19 +194,38 @@ package final class MuseMetalEngine {
         return out
     }
 
-    private func send(_ g: Graph, _ ops: Range<Int>, rows: Int, at base: Int,
-                      quick: Bool, feeds: Bool = false) {
-        let cb = ctx.queue.makeCommandBuffer()!
-        let e = cb.makeComputeCommandEncoder(
-            dispatchType: quick ? .concurrent : .serial)!
-        let f = MetalEnc(ctx: ctx, e: e, concurrent: quick)
+    private func encode(_ g: Graph, _ ops: Range<Int>, _ f: MetalEnc,
+                        rows: Int, at base: Int, feeds: Bool) {
         Runner.run(g, ops, f, framed(rows, at: base), serial: serial)
         if feeds, let head = drafter, let feats, head.len == base {
             head.inject(f, feats: feats, rows: rows, pos: base,
                         serial: serial)
         }
-        e.endEncoding()
-        work.send(cb)
+    }
+
+    private func send(_ g: Graph, _ ops: Range<Int>, rows: Int, at base: Int,
+                      quick: Bool, feeds: Bool = false) {
+        if let prof = profiler {
+            let f = MetalEnc(ctx: ctx, profile: prof)
+            encode(g, ops, f, rows: rows, at: base, feeds: feeds)
+            prof.close(f.sync)
+        } else {
+            let cb = ctx.queue.makeCommandBuffer()!
+            let e = cb.makeComputeCommandEncoder(
+                dispatchType: quick ? .concurrent : .serial)!
+            encode(g, ops, MetalEnc(ctx: ctx, e: e, concurrent: quick),
+                   rows: rows, at: base, feeds: feeds)
+            e.endEncoding()
+            work.send(cb)
+        }
+    }
+
+    package func profiled(_ ids: [Int32]) -> [ProfileRow] {
+        let prof = GPUProfile(ctx: ctx)
+        profiler = prof
+        _ = chunk(ids[...], [:], ids.count == 1 ? .head : .none)
+        profiler = nil
+        return prof.rows
     }
 
     private func stage(_ ids: ArraySlice<Int32>, _ soft: [Int: [Float]]) {
@@ -234,7 +254,7 @@ package final class MuseMetalEngine {
         stage(ids, soft)
         let g = graph(MuseRegime.of(rows: n, all: tail == .all), rows: n)
         work.pace()
-        let parts = spans(g, quick: quick, tail)
+        let parts = spans(g, quick: quick || profiler != nil, tail)
         for (k, ops) in parts.enumerated() {
             send(g, ops, rows: n, at: base, quick: quick,
                  feeds: k == parts.count - 1)

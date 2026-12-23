@@ -365,6 +365,7 @@ public final class MetalContext {
     struct KernelPipe {
         let pipe: MTLComputePipelineState
         let lanes: Int
+        let room: Int
     }
 
     private var byRow = [KernelPipe?](repeating: nil,
@@ -378,7 +379,8 @@ public final class MetalContext {
                 pipe: pipe,
                 lanes: spec.rule == .threads
                     ? min(256, pipe.maxTotalThreadsPerThreadgroup)
-                    : pipe.threadExecutionWidth)
+                    : pipe.threadExecutionWidth,
+                room: pipe.maxTotalThreadsPerThreadgroup)
         }
         return byRow[row]!
     }

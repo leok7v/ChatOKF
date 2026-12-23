@@ -183,8 +183,10 @@ public enum Flags {
             scope: .diagnostic, defaultValue: "1"),
         Knob(name: "long-chat", takesValue: false, help:
             "the stretch of a chat that leaves a full context keeps its "
-            + "episode note, and the rest of the chat writes a new one",
-            scope: .experiment, defaultValue: ""),
+            + "episode note, the rest of the chat writes a new one, and "
+            + "lines of the chat ride with a message; --no-long-chat runs "
+            + "a chat with one note and no such lines",
+            scope: .engine, defaultValue: "1"),
         Knob(name: "search-words", takesValue: false, help:
             "before the recall a side turn asks the model for other words "
             + "of the subject, and the search takes them with the message",
@@ -284,6 +286,15 @@ public enum Flags {
             + "2026-11-03T08:30, running on from launch; the first turn's "
             + "date line and the dates notes are stamped with follow it",
             scope: .diagnostic, defaultValue: ""),
+        Knob(name: "today-line", takesValue: true, help:
+            "the words of the date line of the first turn, with {date} in "
+            + "them; --no-today-line or an empty value leaves the line out",
+            scope: .experiment, defaultValue: "[{date}]"),
+        Knob(name: "clock-tool-words", takesValue: true, help:
+            "the description of the tool get_current_time",
+            scope: .experiment, defaultValue:
+                "Returns the current date and time. Use for any "
+                + "'what is the date / time / today / now' question."),
         Knob(name: "memories-folder", takesValue: true, help:
             "the folder under Application Support the notes live in, so a "
             + "scripted run leaves the user's own notes alone",
@@ -478,6 +489,11 @@ public enum Flags {
             "the least softmax share of a token that the draft head of "
             + "Qwen4 drafts; the walk of a draft stops below it",
             scope: .diagnostic, defaultValue: "0.5"),
+        Knob(name: "q4-mtp", takesValue: true, help:
+            "the tokens that block 40 of a Qwen4 file, its MTP layer, "
+            + "drafts in one cycle, 4 at most; the engine then loads no "
+            + "DFlash head; with 0 the DFlash head of the file drafts",
+            scope: .engine, defaultValue: "3"),
         Knob(name: "q4-loop", takesValue: false, help:
             "run the experts of a Qwen4 prompt one expert a product in "
             + "--q4-prefill, in place of the grouped tiles",
@@ -493,6 +509,32 @@ public enum Flags {
             "the tokens that the draft head of Muse Glimmer drafts in one "
             + "cycle, at most its block less 1; 0 loads no head",
             scope: .engine, defaultValue: ""),
+        Knob(name: "muse-batch", takesValue: true, help:
+            "the rows of one prompt chunk of Muse Glimmer on the GPU",
+            scope: .engine, defaultValue: ""),
+        Knob(name: "norm-lanes", takesValue: true, help:
+            "the most threads of a threadgroup of a norm kernel, which "
+            + "takes one thread for each value of its row; 0 keeps the "
+            + "count of the row of the table",
+            scope: .engine, defaultValue: ""),
+        Knob(name: "norm-grid", takesValue: true, help:
+            "the most rows of a dispatch of a norm kernel that takes one "
+            + "thread for each value; a wider dispatch keeps the count of "
+            + "the row of the table",
+            scope: .engine, defaultValue: ""),
+        Knob(name: "jpeg-chroma", takesValue: true, help:
+            "box | triangle | cubic: decode a baseline JPEG file with 4:2:0 "
+            + "colour to its planes, and widen the colour planes with that "
+            + "filter; empty leaves the whole decode to ImageIO",
+            scope: .experiment, defaultValue: ""),
+        Knob(name: "jpeg-matrix", takesValue: true, help:
+            "integer | float: under jpeg-chroma, the colour tables of "
+            + "libjpeg, or the BT.601 matrix in floats with one rounding",
+            scope: .experiment, defaultValue: "integer"),
+        Knob(name: "picture-srgb", takesValue: false, help:
+            "convert an opaque picture with a colour space of its own, as "
+            + "Display P3, to sRGB before a tower reads it",
+            scope: .experiment, defaultValue: "0"),
     ]
 
     private static let byName: [String: Knob] = {
@@ -595,11 +637,16 @@ public enum Flags {
         } ?? Date()
     }
 
-    package static func todayLine(_ at: Date = Flags.now()) -> String {
+    package static func todayLine(
+        _ at: Date = Flags.now(),
+        words: String = Flags.value("today-line") ?? "") -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "EEEE, d MMMM yyyy, h:mm a"
-        return "It is " + f.string(from: at) + " for me now."
+        return Flags.truthy(words)
+            ? words.replacingOccurrences(of: "{date}",
+                                         with: f.string(from: at))
+            : ""
     }
 
     public static var given: String {

@@ -467,7 +467,11 @@ struct ContentView: View {
                             model.switchModel(name)
                         } label: {
                             Text(Models.display(name, among: pickable))
-                            Text(Words.say(Models.blurb(name)))
+                            Text(Words.say(Models.caution(name)
+                                           ?? Models.blurb(name)))
+                            if Models.caution(name) != nil {
+                                Image(systemName: "exclamationmark.triangle")
+                            }
                         }
                     }
                     if absent {

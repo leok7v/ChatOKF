@@ -54,7 +54,7 @@ final class StateBitsTests: XCTestCase {
 
     func testTheParkedHeaderOfQwen4HasItsRecordedBytes() throws {
         try BitsGate.gate("qwen4-state", "Qwen4-35B-A3B") { path in
-            let e = try Qwen4MetalEngine(QwenModel(path: path))
+            let e = try Qwen4MetalEngine(QwenModel(path: path), ahead: 0)
             _ = e.extend(Array(StateBitsTests.ids.prefix(40)))
             let fed = e.parkHeader()
             _ = e.verify(StateBitsTests.ids[40],

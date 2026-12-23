@@ -8,6 +8,8 @@ package final class QwenMedia: Senses, @unchecked Sendable {
     private var vit: QwenMetalViT?
     private let lock = NSLock()
 
+    static let least = 64
+
     init(mmproj: String, tokenizer: Tokenizer, pad: Int32) {
         self.mmproj = mmproj
         self.tokenizer = tokenizer
@@ -37,8 +39,8 @@ package final class QwenMedia: Senses, @unchecked Sendable {
         if let img = VisionPreprocess.decodeCapped(data) {
             let cut = try VisionPreprocess.native(
                 img, factor: factor, maxPixels: budget * factor * factor,
-                minPixels: 4 * factor * factor, mean: cfg.mean,
-                std: cfg.std)
+                minPixels: min(QwenMedia.least, budget) * factor * factor,
+                mean: cfg.mean, std: cfg.std)
             let gh = cut.h / cfg.patchSize
             let gw = cut.w / cfg.patchSize
             let rows = try vit.forward(pixels: cut.pixels,

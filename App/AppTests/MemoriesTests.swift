@@ -667,7 +667,7 @@ import XCTest
                        " (noted 3 November 2026, 26 days ago; changed "
                        + "20 November 2026, 9 days ago)")
         XCTAssertEqual(Memories.ago(now, now), "today")
-        XCTAssertTrue(Flags.todayLine(now).hasPrefix("It is Sunday, "
+        XCTAssertTrue(Flags.todayLine(now).hasPrefix("[Sunday, "
                                                      + "29 November 2026"))
     }
 
@@ -867,6 +867,46 @@ import XCTest
         let erased = await memories.keep(note, lines, title: "Roast chicken")
         XCTAssertFalse(erased, "a chat wrote its erased note again")
         XCTAssertTrue(memories.list.isEmpty)
+        try? FileManager.default.removeItem(at: memories.root)
+    }
+
+    func testADeletedChatTakesTheNoteOfEachPartWithIt() async throws {
+        let memories = try await opened()
+        let chat = UUID()
+        let other = roast()
+        let lines = ConversationNoteTests.roasted
+        let ids = (1 ... 3).map { part in
+            ConversationNote.id(chat, part: part)
+        }
+        for part in 1 ... 3 {
+            _ = await memories.keep(ConversationNote(
+                conversation: chat, title: "Roast chicken",
+                asked: ["How long do I roast a chicken?"], concludes: true,
+                part: part), lines, title: "Roast chicken")
+        }
+        _ = await memories.keep(other, lines, title: "Roast chicken")
+        let session = Session(modelName: "parts-test", systemPrompt: "",
+                              memories: memories)
+        let written = memories.list.map { row in row.id }.sorted()
+        await session.trashed(chat)
+        let left = memories.list.map { row in row.id }
+        let binned = memories.trashed.map { row in row.id }.sorted()
+        await session.restored(chat)
+        let back = memories.list.map { row in row.id }.sorted()
+        await session.trashed(chat)
+        await session.deleted(chat)
+        let gone = ids.filter { id in
+            FileManager.default.fileExists(atPath: memories.root
+                .appendingPathComponent(Memories.trashFolder)
+                .appendingPathComponent(id + ".md").path)
+        }
+        XCTAssertEqual(written, (ids + [other.id]).sorted())
+        XCTAssertEqual(left, [other.id], "a part of a trashed chat stayed")
+        XCTAssertEqual(binned, ids)
+        XCTAssertEqual(back, written)
+        XCTAssertTrue(memories.trashed.isEmpty)
+        XCTAssertEqual(memories.list.map { row in row.id }, [other.id])
+        XCTAssertEqual(gone, [])
         try? FileManager.default.removeItem(at: memories.root)
     }
 

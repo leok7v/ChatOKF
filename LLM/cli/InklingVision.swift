@@ -31,8 +31,25 @@ import LLM
         } ?? true))
     }
     if args.flag("--inkling-vit-metal") {
-        exit(try inklingVitMetal(args.value("--inkling-vit-metal") ?? ""))
+        let image = args.value("--inkling-vit-metal") ?? ""
+        exit(try args.value("--vit-out").map { path in
+            try inklingRows(image, to: path)
+        } ?? inklingVitMetal(image))
     }
+}
+
+@MainActor private func inklingRows(_ image: String,
+                                    to path: String) throws -> Int32 {
+    let model = args.rest.first ?? ""
+    let cpu = try InklingViT(path: model)
+    let px = try cpu.pixels(try Data(contentsOf: URL(fileURLWithPath: image)),
+                            tokens: args.int("--image-tokens")
+                                ?? InklingImage.defaultTokens)
+    let got = try InklingMetalViT(path: model).forward(px)
+    let d = cpu.cfg.projDim
+    writeRows(path, (got.count / d, d), got)
+    print("INKVITM tokens=\(got.count / d) embd=\(d)")
+    return 0
 }
 
 private func rms(_ x: [Float]) -> Double {

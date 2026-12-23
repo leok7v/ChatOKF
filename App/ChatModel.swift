@@ -173,8 +173,10 @@ import UniformTypeIdentifiers
         let saved = asked.isEmpty
             ? UserDefaults.standard.string(forKey: "modelName") ?? Models.start
             : asked
-        let known = asked.isEmpty ? Models.all : Models.every
-        return known.contains(saved) ? saved : Models.start
+        let fitting = Models.fitting(Models.all)
+        let known = asked.isEmpty ? fitting : Models.every
+        return known.contains(saved) ? saved
+            : fitting.first { name in Session.isOnDisk(name) } ?? Models.start
     }
     var modelName: String = ChatModel.startModel()
     let fetch = ModelFetch()
@@ -662,7 +664,9 @@ import UniformTypeIdentifiers
         }
     }
     var storage: StorageReport { session.storage }
-    var showsStorage: Bool { session.storage.anything || shelf.count > 1 }
+    var showsStorage: Bool {
+        session.storage.anything || shelf.count > 1 || !shelf.hidden.isEmpty
+    }
 
     let shelf = ModelShelf()
 
@@ -1547,7 +1551,10 @@ import UniformTypeIdentifiers
 
     private func downloadedFallback() -> String? {
         Session.isOnDisk(Models.start)
-            ? Models.start : Models.all.first { name in Session.isOnDisk(name) }
+            ? Models.start
+            : Models.fitting(Models.all).first { name in
+                Session.isOnDisk(name)
+            }
     }
 
     // Named for this: the outgoing conversation is SAVED before the switch
@@ -1586,7 +1593,11 @@ import UniformTypeIdentifiers
         reasoningEffort = ChatModel.effort(for: name)
     }
 
-    func deleteModel(_ name: String) {
+    @ObservationIgnored private var removing: Set<String> = []
+
+    @discardableResult
+    func deleteModel(_ name: String) -> Task<Void, Never>? {
+        var removal: Task<Void, Never>? = nil
         let free = !busy && !fetch.running && !downloads.running(name)
         if free, name == modelName, let next = chosenModel {
             chosenModel = nil
@@ -1594,9 +1605,15 @@ import UniformTypeIdentifiers
         }
         if free, name != modelName {
             if chosenModel == name { chosenModel = nil }
-            Session.erase(name)
-            shelf.changed()
+            removing.insert(name)
+            let erased = session.remove(name)
+            removal = Task { @MainActor in
+                await erased.value
+                removing.remove(name)
+                shelf.changed()
+            }
         }
+        return removal
     }
 
     let downloads = Downloads()
@@ -1638,7 +1655,7 @@ import UniformTypeIdentifiers
 
     func choose(_ name: String) {
         if !compiling, !fetch.running, Session.isOnDisk(name),
-           !downloads.running(name) {
+           !downloads.running(name), !removing.contains(name) {
             chosenModel = name == modelName ? nil : name
         }
     }
@@ -1678,14 +1695,17 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var fetches = Flags.values("fetch")
 
     private func resumeDownloads() {
-        for name in erasures { deleteModel(name) }
+        let removals = erasures.compactMap { name in deleteModel(name) }
         erasures = []
         let names = downloads.stored + fetches
         fetches = []
-        for name in names where !downloads.running(name) {
-            Diag.shared.report("[downloads] \(name) starts after a launch")
-            downloads.store(name, running: false)
-            download(name)
+        Task { @MainActor in
+            for removal in removals { await removal.value }
+            for name in names where !downloads.running(name) {
+                Diag.shared.report("[downloads] \(name) starts after a launch")
+                downloads.store(name, running: false)
+                download(name)
+            }
         }
     }
 
@@ -3270,7 +3290,7 @@ import UniformTypeIdentifiers
             ? AboutYou.shared.line : ""
         let told = messages.last { m in m.fromUser }?.web ?? webAccess
         return TypedTurn.preface(
-            first: first, about: about,
+            first: first, model: modelName, about: about,
             turned: told == webAccess ? "" : session.webTurned)
     }
 

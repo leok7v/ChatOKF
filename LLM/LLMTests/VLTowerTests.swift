@@ -56,6 +56,15 @@ struct VLTowerTests {
         #expect(exact.w == 768 && exact.h == 768)
     }
 
+    @Test func aSmallQwenPictureGetsTheFloorOfTheProcessor() {
+        let small = VisionPreprocess.nativeSize(
+            width: 96, height: 72, factor: 32, maxPixels: 280 * 1024,
+            minPixels: QwenMedia.least * 1024)
+        #expect(QwenMedia.least == 64)
+        #expect(small.w == 320 && small.h == 224)
+        #expect(small.w * small.h / 1024 >= 64)
+    }
+
     private static func picture(_ w: Int, _ h: Int) -> CGImage? {
         let ctx = CGContext(
             data: nil, width: w, height: h, bitsPerComponent: 8,
@@ -130,7 +139,10 @@ struct VLTowerTests {
             provider: bytes, decode: nil, shouldInterpolate: false,
             intent: .defaultIntent))
         let rgb = try #require(Resample.bicubicRGB(img, w, h))
-        #expect(rgb == (0 ..< w * h * 3).map { i in px[i / 3 * 4 + i % 3] })
+        let want: [UInt8] = (0 ..< w * h * 3).map { i in
+            px[i / 3 * 4 + i % 3]
+        }
+        #expect(rgb == want)
     }
 
     @Test func aPictureTakenSidewaysReachesTheTowerUpright() throws {

@@ -20,6 +20,8 @@ public struct ModelTraits: Sendable {
         public var questions: Bool { asks && lines > 1 }
     }
 
+    public enum DateFrom: String, Sendable { case line, clock }
+
     public let name: String
     public var kin: String? = nil
     public var headOf: String? = nil
@@ -32,6 +34,7 @@ public struct ModelTraits: Sendable {
     public var recipe = lines
     public var told = wide
     public var overthink: Float = 1
+    public var dateFrom = DateFrom.line
 
     public var family: String { kin ?? headOf ?? name }
 
@@ -59,8 +62,6 @@ public struct ModelTraits: Sendable {
                     told: lean),
         ModelTraits(name: inkling, thinks: true),
         ModelTraits(name: "Qwen4-35B-A3B",
-                    recipe: Recipe(quick: .notes, deep: .notes)),
-        ModelTraits(name: "Qwen4-35B-A3B-Q8", kin: "Qwen4-35B-A3B",
                     recipe: Recipe(quick: .notes, deep: .notes)),
         ModelTraits(name: glimmer, thinks: true),
         ModelTraits(name: "gemma-4-31B"),
@@ -97,9 +98,12 @@ public struct ModelTraits: Sendable {
 
     public static func of(file path: String) -> ModelTraits {
         let file = URL(fileURLWithPath: path).lastPathComponent
-        let name = ModelCatalog.ggufFiles.first { name, pinned in
+        let exact = ModelCatalog.ggufFiles.first { name, pinned in
             pinned == file
         }?.key
+        let name = exact ?? names.filter { name in
+            file.hasPrefix(name + "-")
+        }.max { a, b in a.count < b.count }
         return name.map { found in of(found) } ?? ModelTraits(name: file)
     }
 
@@ -111,9 +115,13 @@ public struct ModelTraits: Sendable {
     }
 
     public static func shift(_ name: String) -> ChatSession.ShiftMode {
+        ChatSession.ShiftMode(rawValue: Flags.value("shift") ?? "")
+            ?? shift(name, long: LongChat.on || MemoryFloor.floorAt > 0)
+    }
+
+    static func shift(_ name: String,
+                      long: Bool) -> ChatSession.ShiftMode {
         let row = of(name)
-        let long = LongChat.on || MemoryFloor.floorAt > 0
-        return ChatSession.ShiftMode(rawValue: Flags.value("shift") ?? "")
-            ?? (row.slides && long ? soft : row.shift)
+        return row.slides && long ? soft : row.shift
     }
 }

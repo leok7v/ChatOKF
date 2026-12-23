@@ -158,7 +158,7 @@ struct Qwen4Layer {
     let moe: Qwen4MoE
     let ple: Qwen4PLE?
 
-    init(_ g: GGUF, _ il: Int, _ cfg: QwenConfig, _ shape: Qwen4Shape)
+    init(_ g: GGUF, _ il: Int, _ shape: Qwen4Shape, recurrent: Bool)
         throws {
         func t(_ s: String) throws -> GGUFTensor {
             try g.tensor("blk.\(il).\(s)")
@@ -167,7 +167,7 @@ struct Qwen4Layer {
         ffnMix = try Qwen4Mixer(g, "blk.\(il).hc_ffn")
         moe = try Qwen4MoE(g, il)
         ple = try shape.ple?.layer == il ? Qwen4PLE(g, il) : nil
-        if cfg.isRecurrent(il) {
+        if recurrent {
             gdn = try Qwen4GDN(qkvz: t("attn_qkv_gate.weight"),
                                betaAlpha: t("ssm_beta_alpha.weight"),
                                tail: GDN.Tail(dt: t("ssm_dt.bias"),
@@ -188,6 +188,27 @@ struct Qwen4Layer {
     }
 }
 
+struct Qwen4MTP {
+    let layer: Qwen4Layer
+    let enorm: GGUFTensor
+    let hnorm: GGUFTensor
+    let proj: GGUFTensor
+    let head: Qwen4Mixer
+
+    init?(_ g: GGUF, _ il: Int, _ shape: Qwen4Shape) throws {
+        let own = "blk.\(il).nextn."
+        if g.maybe(own + "eh_proj.weight") != nil {
+            layer = try Qwen4Layer(g, il, shape, recurrent: false)
+            enorm = try g.tensor(own + "enorm.weight")
+            hnorm = try g.tensor(own + "hnorm.weight")
+            proj = try g.tensor(own + "eh_proj.weight")
+            head = try Qwen4Mixer(g, own + "hc_head")
+        } else {
+            return nil
+        }
+    }
+}
+
 struct Qwen4Weights {
     let layers: [Qwen4Layer]
     let head: Qwen4Mixer
@@ -199,7 +220,7 @@ struct Qwen4Weights {
                 + "values of a key of \(shape.indexDim)")
         }
         layers = try (0..<cfg.nLayer).map { il in
-            try Qwen4Layer(g, il, cfg, shape)
+            try Qwen4Layer(g, il, shape, recurrent: cfg.isRecurrent(il))
         }
         head = try Qwen4Mixer(g, "output_hc")
         table = g.maybe("per_layer_token_embd.weight")

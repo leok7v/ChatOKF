@@ -78,7 +78,7 @@ final class DraftHeadBitsTests: XCTestCase {
 
     func testTheDFlashHeadOfQwen4WritesItsRecordedBytes() throws {
         try BitsGate.gate("qwen4-dflash", "Qwen4-35B-A3B") { path in
-            let e = try Qwen4MetalEngine(QwenModel(path: path))
+            let e = try Qwen4MetalEngine(QwenModel(path: path), ahead: 0)
             return e.drafter.map { head in blocks(e, head) }
         }
     }

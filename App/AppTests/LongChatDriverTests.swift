@@ -60,12 +60,18 @@ import XCTest
         }
     }
 
-    func testALongChatOfTheDriverSlidesItsWindowAndNotesThePart()
-        async throws {
+    private func started() async
+        -> (old: [String?], session: Session, id: UUID) {
         let old = kept()
         let session = driver()
         let id = UUID()
         await opened(session, as: id)
+        return (old, session, id)
+    }
+
+    func testALongChatOfTheDriverSlidesItsWindowAndNotesThePart()
+        async throws {
+        let (old, session, id) = await started()
         for said in LongChatDriverTests.chat {
             try await typed(session, id, said)
         }
@@ -128,20 +134,46 @@ import XCTest
         }
     }
 
+    private func heard(_ session: Session, typed: String) throws
+        -> AsyncStream<TurnEvent> {
+        Ears.give(session)
+        let clip = ClipAttachment(
+            name: "Audio1", file: "a.wav",
+            url: URL(fileURLWithPath: "/tmp/long-chat-driver-a.wav"),
+            isVideo: false, thumbnail: nil)
+        return try XCTUnwrap(session.sendSoft(
+            typed: typed, display: LongChatDriverTests.ask, images: [],
+            clips: [clip], docs: [], budget: 280, labelled: true,
+            placeholder: false, thinkTokenCap: 200,
+            thinkingActive: false)).events
+    }
+
     func testATurnWithASoundSlidesTheWindowBeforeItsShift() async throws {
         try await slidAfter { session, _ in
-            Ears.give(session)
-            let clip = ClipAttachment(
-                name: "Audio1", file: "a.wav",
-                url: URL(fileURLWithPath: "/tmp/long-chat-driver-a.wav"),
-                isVideo: false, thumbnail: nil)
-            let sent = try XCTUnwrap(session.sendSoft(
-                typed: LongChatDriverTests.large + LongChatDriverTests.ask,
-                display: LongChatDriverTests.ask, images: [], clips: [clip],
-                docs: [], budget: 280, labelled: true, placeholder: false,
-                thinkTokenCap: 200, thinkingActive: false))
-            for await _ in sent.events {}
+            let events = try self.heard(
+                session,
+                typed: LongChatDriverTests.large + LongChatDriverTests.ask)
+            for await _ in events {}
         }
+    }
+
+    func testASoftTurnThatAStopCancelledLeavesNoMessageInTheWindow()
+        async throws {
+        let (old, session, id) = await started()
+        _ = await session.recall(LongChatDriverTests.ask, also: [],
+                                 within: id)
+        let before = session.long?.shelf.window.said
+        let events = try heard(session, typed: LongChatDriverTests.ask)
+        session.stop()
+        var ends: [TurnEvent] = []
+        for await event in events { ends.append(event) }
+        let after = session.long?.shelf.window.said
+        restored(old)
+        var cancelled = false
+        if case .cancelled = ends.last { cancelled = true }
+        XCTAssertEqual(before, [LongChatDriverTests.ask])
+        XCTAssertTrue(cancelled, "the stopped soft turn did not cancel")
+        XCTAssertEqual(after, [], "a turn with no answer stayed heard")
     }
 
     func testASpokenTurnPutsNoTextOfTheAppInTheWindow() async throws {
@@ -235,12 +267,24 @@ import XCTest
         XCTAssertEqual(bodies, sealed.map { note in "facts: of " + note })
     }
 
-    func testWithTheKnobOffTheDriverRunsNoLongChat() async {
+    private func runs(knob: String?) async -> Bool {
+        let old = kept()
+        UserDefaults.standard.set(knob, forKey: "flag.long-chat")
         let session = driver()
         await session.newChatEngine(LongChatDriverTests.config) { _ in }
         await session.awaitPrimed()
-        let off = session.long == nil
-        sweepStates(of: LongChatDriverTests.name)
-        XCTAssertTrue(off, "a long chat ran with the knob off")
+        let on = session.long != nil
+        restored(old)
+        return on
+    }
+
+    func testWithTheKnobOffTheDriverRunsNoLongChat() async {
+        let on = await runs(knob: "0")
+        XCTAssertFalse(on, "a long chat ran with the knob off")
+    }
+
+    func testWithNoKnobGivenTheDriverRunsALongChat() async {
+        let on = await runs(knob: nil)
+        XCTAssertTrue(on, "no long chat ran by default")
     }
 }

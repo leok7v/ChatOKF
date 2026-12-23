@@ -48,7 +48,7 @@ package enum Resample {
                               filter), w * h)
     }
 
-    private static func resized(_ rgba: [UInt8], width: Int, height: Int,
+    package static func resized(_ rgba: [UInt8], width: Int, height: Int,
                                 _ w: Int, _ h: Int,
                                 _ filter: Filter) -> [UInt8] {
         var rows = rgba
@@ -198,13 +198,13 @@ package enum Resample {
     // The image's OWN space, so the draw copies rather than converts: a fixed
     // space applies a conversion PIL never applies (11 of 255 on a gAMA PNG).
 
-    private static func space(_ img: CGImage) -> CGColorSpace? {
+    package static func space(_ img: CGImage) -> CGColorSpace? {
         var out = CGColorSpace(name: CGColorSpace.sRGB)
         if let own = img.colorSpace, own.model == .rgb { out = own }
         return out
     }
 
-    private static func clear(_ alpha: CGImageAlphaInfo) -> Bool {
+    package static func clear(_ alpha: CGImageAlphaInfo) -> Bool {
         let out: Bool
         switch alpha {
         case .none, .noneSkipFirst, .noneSkipLast: out = false

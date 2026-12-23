@@ -22,9 +22,13 @@ package enum Ladder {
         let deep = ids(depth, from: 2000, by: 53)
         let prompt = ids(read, from: 1000, by: 37)
         var out = ""
+        var laid = 0
         for round in 0...rounds {
-            engine.reset()
-            if !deep.isEmpty { _ = engine.extend(deep) }
+            if laid != 0 && engine.restorable(laid) {
+                engine.back(laid)
+            } else {
+                laid = lay(engine, deep)
+            }
             let t0 = Date()
             var cur = engine.extend(prompt)
             let reading = Date().timeIntervalSince(t0)
@@ -34,7 +38,19 @@ package enum Ladder {
             out += line(engine, depth: depth, warm: round == 0,
                         reading: reading, writing: writing)
         }
+        if laid != 0 { engine.drop(laid) }
         return out
+    }
+
+    static func lay(_ engine: any Loom, _ deep: [Int32]) -> Int {
+        var slot = 0
+        engine.reset()
+        if !deep.isEmpty {
+            _ = engine.extend(deep)
+            slot = engine.mark()
+            engine.hold([slot])
+        }
+        return slot
     }
 
     static func line(_ engine: any Loom, depth: Int, warm: Bool,

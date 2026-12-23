@@ -2,7 +2,7 @@
 
 A pure-Swift chat app that runs GGUF models on Metal and SIMD: the ternary
 Bonsai models, the Qwen hybrids they are built from, gemma 4, Inkling 2
-Mini and Qwen4 35B-A3B. macOS and
+Mini, Muse Glimmer 1.5 30B and Qwen4 35B-A3B. macOS and
 iOS from one codebase, with images, audio and video on the models that
 have towers for them.
 
@@ -124,6 +124,7 @@ accelerators in its GPU cores:
 | Gemma 4 26B-A4B | 15.83 | 3497 | 101 | 110 |
 | Inkling 2 Mini | 16.6 | 1511 | 46.9 |  |
 | Gemma 4 31B | 19.07 | 653 | 23.6 | 34.2 |
+| Muse Glimmer 1.5 30B | 19.23 | 797 | 27.1 | 34.7 |
 | Qwen4 35B-A3B | 36.5 | 2065 | 84.0 | 87.9 |
 
 <sub>Prefill, decode and drafting speeds are in tokens per second.</sub>
@@ -136,8 +137,13 @@ it drops from 77 to 68. The 26B-A4B is a mixture of experts: a token reads 8 of 
 experts, so the larger model is the faster one. The Mac app offers the 26B-A4B
 from 24 GB of memory and the 31B from 32 GB.
 
-On an M5 the app drafts for these three Gemma models, for Qwen4 and for the
-Bonsai 27B.
+The row of Muse Glimmer is from 2026-12-22, measured the same way with replies
+of 512 tokens. Its draft head gains most on code, from 27 to 44 tok/s, and
+nothing on small talk. The model thinks before every answer, and the Mac app
+offers it as Glimmer from 32 GB of memory.
+
+On an M5 the app drafts for these three Gemma models, for Glimmer, for Qwen4
+and for the Bonsai 27B.
 For the smaller Bonsai models drafting does not pay there: with one token
 drafted ahead the 4B decoded at 158 tok/s and the 9B at 116 tok/s, slower than
 without.

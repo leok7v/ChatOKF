@@ -12326,191 +12326,6 @@
         }
       }
     },
-    "An experiment. Needs almost all the memory and slows down in long conversations." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تجربة. يحتاج إلى كل الذاكرة تقريبًا ويتباطأ في المحادثات الطويلة."
-          }
-        },
-        "bg" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Експеримент. Нужна му е почти цялата памет и се забавя в дълги разговори."
-          }
-        },
-        "cs" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Experiment. Potřebuje téměř celou paměť a v dlouhých konverzacích zpomaluje."
-          }
-        },
-        "da" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Et eksperiment. Kræver næsten al hukommelse og bliver langsom i lange samtaler."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ein Experiment. Braucht fast den gesamten Speicher und wird in langen Gesprächen langsamer."
-          }
-        },
-        "el" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ένα πείραμα. Χρειάζεται σχεδόν όλη τη μνήμη και επιβραδύνεται σε μεγάλες συνομιλίες."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un experimento. Necesita casi toda la memoria y se ralentiza en conversaciones largas."
-          }
-        },
-        "et" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Katsetus. Vajab peaaegu kogu mälu ja aeglustub pikkades vestlustes."
-          }
-        },
-        "fi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kokeilu. Tarvitsee lähes kaiken muistin ja hidastuu pitkissä keskusteluissa."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Une expérience. Demande presque toute la mémoire et ralentit dans les longues conversations."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "एक प्रयोग। लगभग पूरी मेमोरी चाहिए और लंबी बातचीत में धीमा हो जाता है।"
-          }
-        },
-        "hr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eksperiment. Treba gotovo svu memoriju i usporava u dugim razgovorima."
-          }
-        },
-        "hu" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kísérlet. Szinte az összes memóriát igényli, és hosszú beszélgetésekben lelassul."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sebuah eksperimen. Butuh hampir semua memori dan melambat dalam percakapan panjang."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un esperimento. Richiede quasi tutta la memoria e rallenta nelle conversazioni lunghe."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "試験的なモデルです。メモリのほとんどを使い、長い会話では遅くなります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "실험용입니다. 메모리를 거의 모두 사용하며 긴 대화에서는 느려집니다."
-          }
-        },
-        "lt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eksperimentas. Reikia beveik visos atminties, o ilguose pokalbiuose sulėtėja."
-          }
-        },
-        "lv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eksperiments. Vajadzīga gandrīz visa atmiņa, un garās sarunās kļūst lēnāks."
-          }
-        },
-        "nl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Een experiment. Heeft bijna al het geheugen nodig en wordt traag in lange gesprekken."
-          }
-        },
-        "pl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eksperyment. Potrzebuje prawie całej pamięci i zwalnia w długich rozmowach."
-          }
-        },
-        "pt" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um experimento. Precisa de quase toda a memória e fica lento em conversas longas."
-          }
-        },
-        "ro" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un experiment. Are nevoie de aproape toată memoria și încetinește în conversațiile lungi."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Эксперимент. Занимает почти всю память и замедляется в длинных беседах."
-          }
-        },
-        "sk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Experiment. Potrebuje takmer celú pamäť a v dlhých konverzáciách sa spomaľuje."
-          }
-        },
-        "sl" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Poskus. Potrebuje skoraj ves pomnilnik in se v dolgih pogovorih upočasni."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ett experiment. Behöver nästan allt minne och blir långsam i långa samtal."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bir deney. Belleğin neredeyse tamamını ister ve uzun sohbetlerde yavaşlar."
-          }
-        },
-        "uk" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Експеримент. Потребує майже всієї пам’яті й сповільнюється в довгих розмовах."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Một thử nghiệm. Cần gần như toàn bộ bộ nhớ và chậm lại trong cuộc trò chuyện dài."
-          }
-        }
-      }
-    },
     "Answering from what I've read so far…" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38998,6 +38813,191 @@
         }
       }
     },
+    "Frees the space it uses. This device cannot download it again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يحرّر المساحة التي يستخدمها. لا يمكن لهذا الجهاز تنزيله مرة أخرى."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Освобождава мястото, което заема. Това устройство не може да го изтегли отново."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uvolní místo, které zabírá. Toto zařízení ho nemůže stáhnout znovu."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frigør den plads, den bruger. Denne enhed kan ikke hente den igen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gibt den belegten Speicherplatz frei. Dieses Gerät kann es nicht erneut laden."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ελευθερώνει τον χώρο που χρησιμοποιεί. Αυτή η συσκευή δεν μπορεί να το κατεβάσει ξανά."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Libera el espacio que ocupa. Este dispositivo no puede descargarlo de nuevo."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vabastab ruumi, mida see kasutab. See seade ei saa seda uuesti alla laadida."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vapauttaa sen käyttämän tilan. Tämä laite ei voi ladata sitä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Libère l’espace qu’il occupe. Cet appareil ne peut pas le télécharger à nouveau."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इसकी घेरी हुई जगह खाली हो जाती है। यह डिवाइस इसे दोबारा डाउनलोड नहीं कर सकता।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oslobađa prostor koji zauzima. Ovaj ga uređaj ne može ponovno preuzeti."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Felszabadítja az általa használt helyet. Ez az eszköz nem tudja újra letölteni."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mengosongkan ruang yang dipakainya. Perangkat ini tidak dapat mengunduhnya lagi."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Libera lo spazio che occupa. Questo dispositivo non può scaricarlo di nuovo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用している領域を解放します。このデバイスでは再びダウンロードできません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용 중인 공간을 비웁니다. 이 기기에서는 다시 다운로드할 수 없습니다."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atlaisvina užimamą vietą. Šis įrenginys negali jo atsisiųsti iš naujo."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atbrīvo aizņemto vietu. Šī ierīce to nevar lejupielādēt vēlreiz."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maakt de gebruikte ruimte vrij. Dit apparaat kan het niet opnieuw downloaden."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwalnia zajmowane miejsce. To urządzenie nie może pobrać go ponownie."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Libera o espaço que ocupa. Este dispositivo não pode baixá-lo de novo."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliberează spațiul pe care îl ocupă. Acest dispozitiv nu îl poate descărca din nou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Место освободится. Это устройство не сможет загрузить модель снова."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uvoľní miesto, ktoré zaberá. Toto zariadenie ho nemôže stiahnuť znova."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprosti prostor, ki ga zaseda. Ta naprava ga ne more znova prenesti."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frigör utrymmet den använder. Den här enheten kan inte hämta den igen."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullandığı alanı boşaltır. Bu aygıt onu yeniden indiremez."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Місце звільниться. Цей пристрій не зможе завантажити модель знову."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Giải phóng dung lượng đang dùng. Thiết bị này không thể tải lại mô hình."
+          }
+        }
+      }
+    },
     "Frees the space it uses; you can download it again later." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -55782,6 +55782,191 @@
         }
       }
     },
+    "Needs more memory than this device has. The system can end the app." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يحتاج إلى ذاكرة أكبر مما في هذا الجهاز. قد يُنهي النظام التطبيق."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нужна е повече памет, отколкото има това устройство. Системата може да затвори приложението."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Potřebuje více paměti, než má toto zařízení. Systém může aplikaci ukončit."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kræver mere hukommelse, end denne enhed har. Systemet kan afslutte appen."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benötigt mehr Arbeitsspeicher, als dieses Gerät hat. Das System kann die App beenden."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Χρειάζεται περισσότερη μνήμη από όση έχει αυτή η συσκευή. Το σύστημα μπορεί να τερματίσει την εφαρμογή."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesita más memoria de la que tiene este dispositivo. El sistema puede cerrar la app."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vajab rohkem mälu, kui sellel seadmel on. Süsteem võib rakenduse sulgeda."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarvitsee enemmän muistia kuin tässä laitteessa on. Järjestelmä voi sulkea apin."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nécessite plus de mémoire que cet appareil n’en a. Le système peut fermer l’app."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इसे इस डिवाइस की मेमोरी से ज़्यादा मेमोरी चाहिए। सिस्टम ऐप को बंद कर सकता है।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Potrebno je više memorije nego što ovaj uređaj ima. Sustav može zatvoriti aplikaciju."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Több memória kell, mint amennyi ebben az eszközben van. A rendszer bezárhatja az appot."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Butuh memori lebih besar daripada yang dimiliki perangkat ini. Sistem dapat menutup app."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Richiede più memoria di quanta ne ha questo dispositivo. Il sistema può chiudere l’app."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスのメモリより多くのメモリが必要です。システムがアプリを終了することがあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 기기의 메모리보다 더 많은 메모리가 필요합니다. 시스템이 앱을 종료할 수 있습니다."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reikia daugiau atminties, nei turi šis įrenginys. Sistema gali uždaryti programą."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nepieciešams vairāk atmiņas, nekā ir šai ierīcei. Sistēma var aizvērt lietotni."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Heeft meer geheugen nodig dan dit apparaat heeft. Het systeem kan de app afsluiten."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wymaga więcej pamięci, niż ma to urządzenie. System może zamknąć aplikację."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requer mais memória do que este dispositivo tem. O sistema pode encerrar o app."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Necesită mai multă memorie decât are acest dispozitiv. Sistemul poate închide aplicația."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нужно больше памяти, чем есть у этого устройства. Система может закрыть приложение."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Potrebuje viac pamäte, než má toto zariadenie. Systém môže aplikáciu ukončiť."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Potrebuje več pomnilnika, kot ga ima ta naprava. Sistem lahko zapre aplikacijo."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Behöver mer minne än den här enheten har. Systemet kan avsluta appen."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu aygıtın sahip olduğundan daha fazla bellek gerekiyor. Sistem uygulamayı kapatabilir."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Потрібно більше пам’яті, ніж має цей пристрій. Система може закрити застосунок."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cần nhiều bộ nhớ hơn thiết bị này có. Hệ thống có thể đóng ứng dụng."
+          }
+        }
+      }
+    },
     "New Chat" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -57628,6 +57813,191 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Chưa trả lời: cuộc trò chuyện này đang dùng gần hết bộ nhớ."
+          }
+        }
+      }
+    },
+    "Not offered here: it needs more memory than this device has." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "غير معروض هنا: يحتاج إلى ذاكرة أكبر مما في هذا الجهاز."
+          }
+        },
+        "bg" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не се предлага тук: нужна е повече памет, отколкото има това устройство."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zde se nenabízí: potřebuje více paměti, než má toto zařízení."
+          }
+        },
+        "da" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tilbydes ikke her: den kræver mere hukommelse, end denne enhed har."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird hier nicht angeboten: Es benötigt mehr Arbeitsspeicher, als dieses Gerät hat."
+          }
+        },
+        "el" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Δεν προσφέρεται εδώ: χρειάζεται περισσότερη μνήμη από όση έχει αυτή η συσκευή."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se ofrece aquí: necesita más memoria de la que tiene este dispositivo."
+          }
+        },
+        "et" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Siin ei pakuta: see vajab rohkem mälu, kui sellel seadmel on."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ei tarjolla täällä: se tarvitsee enemmän muistia kuin tässä laitteessa on."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non proposé ici : il nécessite plus de mémoire que cet appareil n’en a."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यहाँ उपलब्ध नहीं: इसे इस डिवाइस की मेमोरी से ज़्यादा मेमोरी चाहिए।"
+          }
+        },
+        "hr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ovdje se ne nudi: potrebno je više memorije nego što ovaj uređaj ima."
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Itt nem érhető el: több memória kell hozzá, mint amennyi ebben az eszközben van."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak ditawarkan di sini: butuh memori lebih besar daripada yang dimiliki perangkat ini."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non offerto qui: richiede più memoria di quanta ne ha questo dispositivo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここでは提供されません。このデバイスのメモリより多くのメモリが必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "여기서는 제공되지 않음: 이 기기의 메모리보다 더 많은 메모리가 필요합니다."
+          }
+        },
+        "lt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Čia nesiūloma: reikia daugiau atminties, nei turi šis įrenginys."
+          }
+        },
+        "lv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Šeit netiek piedāvāts: nepieciešams vairāk atmiņas, nekā ir šai ierīcei."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wordt hier niet aangeboden: het heeft meer geheugen nodig dan dit apparaat heeft."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Niedostępny tutaj: wymaga więcej pamięci, niż ma to urządzenie."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não oferecido aqui: requer mais memória do que este dispositivo tem."
+          }
+        },
+        "ro" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nu este oferit aici: necesită mai multă memorie decât are acest dispozitiv."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Здесь не предлагается: нужно больше памяти, чем есть у этого устройства."
+          }
+        },
+        "sk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu sa neponúka: potrebuje viac pamäte, než má toto zariadenie."
+          }
+        },
+        "sl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tukaj ni na voljo: potrebuje več pomnilnika, kot ga ima ta naprava."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erbjuds inte här: den behöver mer minne än den här enheten har."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Burada sunulmuyor: bu aygıtın sahip olduğundan daha fazla bellek gerekiyor."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Тут не пропонується: потрібно більше пам’яті, ніж має цей пристрій."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không được cung cấp ở đây: cần nhiều bộ nhớ hơn thiết bị này có."
           }
         }
       }

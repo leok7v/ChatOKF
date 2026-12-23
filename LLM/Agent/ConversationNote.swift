@@ -50,6 +50,12 @@ public struct ConversationNote: Sendable {
         String(id.prefix(area.count + 1 + shortId))
     }
 
+    package static func parts(of conversation: UUID,
+                              in ids: some Sequence<String>) -> [String] {
+        let first = id(conversation)
+        return ids.filter { id in head(id) == first }.sorted()
+    }
+
     package static func barred(_ id: String, _ marks: Set<String>) -> Bool {
         marks.contains(id) || marks.contains(head(id))
     }

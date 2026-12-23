@@ -74,6 +74,35 @@ func tapSums(_ name: String, _ x: [Float]) {
                  name, x.count, sum, sq))
 }
 
+func writeRows(_ path: String, _ head: (Int, Int), _ values: [Float]) {
+    var data = Data()
+    for v in [Int32(head.0), Int32(head.1)] {
+        withUnsafeBytes(of: v) { b in data.append(contentsOf: b) }
+    }
+    values.withUnsafeBytes { b in data.append(contentsOf: b) }
+    FileManager.default.createFile(atPath: path, contents: data)
+}
+
+@MainActor func probeDecoded() throws {
+    if let picture = args.value("--decoded") {
+        let data = try Data(contentsOf: URL(fileURLWithPath: picture))
+        var best = Double.infinity
+        var found: (rgb: [UInt8], w: Int, h: Int)? = nil
+        for _ in 0 ..< (args.int("--rounds") ?? 5) {
+            let t0 = Date()
+            found = VisionPreprocess.pixels(data)
+            best = min(best, Date().timeIntervalSince(t0) * 1000)
+        }
+        if let found, let path = args.value("--out") {
+            FileManager.default.createFile(atPath: path,
+                                           contents: Data(found.rgb))
+        }
+        print(String(format: "DECODED %d %d ms=%.1f", found?.w ?? 0,
+                     found?.h ?? 0, best))
+        exit(found == nil ? 1 : 0)
+    }
+}
+
 func dumpedRows(_ path: String) throws
     -> (rows: Int, width: Int, values: [Float]) {
     let data = try Data(contentsOf: URL(fileURLWithPath: path))

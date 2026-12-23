@@ -54,8 +54,11 @@ public enum Footprint {
                 + "%d cores, %@ %@",
             gib, tier, m.processorCount,
             m.operatingSystemVersionString, hardwareID()))
+        let offer = Models.offer
         Diag.shared.report(.load, "[mem] offers "
-            + Models.all.joined(separator: ", ")
+            + offer.tier.joined(separator: ", ")
+            + " | on disk " + offer.held.joined(separator: ", ")
+            + " | hidden " + offer.hidden.joined(separator: ", ")
             + (debugBuild ? " (debug)" : ""))
     }
 

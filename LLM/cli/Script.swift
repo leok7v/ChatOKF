@@ -34,8 +34,9 @@ func scriptChats(_ path: String) -> [[ScriptLine]] {
                      _ answer: String, _ index: Int) async {
     memoryDrill?.long.heard(line.prompt)
     let turn = ChatSession.ReplayTurn(
-        prompt: dated(line.prompt, index), answer: answer, parts: [],
-        spans: [], labelled: false)
+        prompt: dated(line.prompt, index,
+                      model: ModelTraits.of(file: arg1).name),
+        answer: answer, parts: [], spans: [], labelled: false)
     do {
         _ = try await session.replay([turn])
     } catch {

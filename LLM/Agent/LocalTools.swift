@@ -26,17 +26,16 @@ package struct LocalTools: ToolRunner {
 
 extension Tools {
 
-    static func getCurrentTime() -> String {
+    static func getCurrentTime(_ at: Date = Flags.now()) -> String {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "EEE MMM dd HH:mm:ss yyyy zzz"
-        return fmt.string(from: Date())
+        return fmt.string(from: at)
     }
 
     static let getCurrentTimeSpec = ToolSpec(
         name: "get_current_time",
-        description: "Returns the current date and time. Use for any "
-            + "'what is the date / time / today / now' question.",
+        description: Flags.value("clock-tool-words") ?? "",
         parametersJSON:
             "{\"type\":\"object\",\"properties\":{},\"required\":[]}")
 

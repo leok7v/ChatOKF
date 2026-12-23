@@ -92,6 +92,7 @@ if args.flag("--emit-iq-tables") {
 try probeTTS()
 try probeASR()
 try probeVit()
+try probeDecoded()
 try probeInklingVit()
 try probeMuseVit()
 

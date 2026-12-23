@@ -30,6 +30,8 @@ enum Q4Var {
     static let starts = GraphVar.count
 }
 
+enum Q4Ahead: Int { case off = 0, follow, draft }
+
 struct Q4Regime {
     let rows: Int
     let still: Bool
@@ -37,11 +39,20 @@ struct Q4Regime {
     let ple: Bool
     let groups: Bool
     let all: Bool
+    var ahead = Q4Ahead.off
 
     var key: Int {
         rows | (still ? 16 : 0) | (picture ? 32 : 0) | (ple ? 64 : 0)
-            | (groups ? 128 : 0) | (all ? 256 : 0)
+            | (groups ? 128 : 0) | (all ? 256 : 0) | (ahead.rawValue << 9)
     }
+}
+
+struct Q4Draft {
+    let w: Qwen4MTP
+    let rows: MTLBuffer
+    let state: MTLBuffer
+    let joined: MTLBuffer
+    let logits: MTLBuffer
 }
 
 struct Q4Parts {
@@ -54,6 +65,7 @@ struct Q4Parts {
     let wide: [String: (tensor: GGUFTensor, ref: WeightRef)]
     let logits: MTLBuffer
     let taps: [Int]
+    var draft: Q4Draft? = nil
 }
 
 struct Q4Builder {
@@ -93,22 +105,85 @@ struct Q4Builder {
     }
 
     private mutating func chunk() {
-        let cells = rows.times(n * hc)
         if !regime.picture {
             g.embed(w.weight(p.model.tokEmbd),
                     ids: s(Q4Slot.ids, 1), out: s(Q4Slot.x, n), width: n)
         }
+        if let d = p.draft, regime.ahead == .draft {
+            draft(d)
+        } else {
+            trunk()
+            if let d = p.draft, regime.ahead == .follow { follow(d) }
+        }
+    }
+
+    private mutating func trunk() {
+        let cells = rows.times(n * hc)
         g.kernel(.q4Spread, [s(Q4Slot.x, n), s(Q4Slot.r, n * hc)],
                  [.k(n), .k(hc), cells], grid: cells)
         for il in 0 ..< cfg.nLayer {
             g.mark(2 * il)
-            body(il)
+            body(p.w.layers[il], il)
             g.mark(2 * il + 1)
             experts(p.w.layers[il].moe)
             combine(Q4Slot.moe)
         }
         g.mark(2 * cfg.nLayer)
         head()
+    }
+
+    private mutating func laced(_ from: Operand, _ to: Operand, at: Int) {
+        let total = rows.times(n * hc)
+        g.kernel(.q4Mean, [from, to],
+                 [.k(n), .k(1), .k(2 * n), .k(at), total], grid: total)
+    }
+
+    private mutating func joined(_ d: Q4Draft, state: Operand) {
+        let wide = n * hc, row = wide * 4
+        let cur = s(Q4Slot.cur, n), xn = s(Q4Slot.xn, wide)
+        let r = s(Q4Slot.r, wide), pairs = w.whole(d.joined)
+        let total = rows.times(wide)
+        normed(s(Q4Slot.x, n), d.w.enorm, cur, width: n, streams: 1,
+               count: rows)
+        g.kernel(.q4Spread, [cur, xn], [.k(n), .k(hc), total], grid: total)
+        laced(xn, pairs, at: 0)
+        normed(state, d.w.hnorm, Q4Slot.xn.span(.k(row)), width: wide,
+               streams: 1, count: .k(1))
+        if regime.rows != 1 {
+            let rest = narrow ? Val.k(regime.rows - 1) : Val.rows(1, plus: -1)
+            normed(Q4Slot.r.span(rest.times(row)), d.w.hnorm,
+                   Q4Slot.xn.span(rest.times(row), off: .k(row)),
+                   width: wide, streams: 1, count: rest)
+        }
+        laced(xn, pairs, at: n)
+        g.gemm(w.weight(d.w.proj), x: pairs, out: r, n: rows.times(hc))
+    }
+
+    private mutating func follow(_ d: Q4Draft) {
+        let wide = n * hc, row = wide * 4
+        let held = w.slot(d.rows)
+        let kept = narrow ? rows : Val.k(1)
+        let from = Val(b: rows.b - kept.b, a: rows.a - kept.a, v: rows.v)
+        g.kernel(.q4Copy,
+                 [Q4Slot.r.span(kept.times(row), off: from.times(row)),
+                  Operand(slot: held, off: .k(row), len: kept.times(row))],
+                 [kept.times(wide)], grid: kept.times(wide))
+        joined(d, state: Operand(slot: held, len: .k(row)))
+        body(d.w.layer, cfg.nLayer, stores: true)
+    }
+
+    private mutating func draft(_ d: Q4Draft) {
+        let wide = n * hc
+        let state = w.whole(d.state)
+        joined(d, state: state)
+        body(d.w.layer, cfg.nLayer)
+        experts(d.w.layer.moe)
+        combine(Q4Slot.moe)
+        g.kernel(.q4Copy, [s(Q4Slot.r, wide), state], [.k(wide)],
+                 grid: .k(wide))
+        mix(d.w.head)
+        g.gemm(w.weight(p.model.output), x: s(Q4Slot.cur, n),
+               out: w.whole(d.logits), n: .k(1))
     }
 
     private mutating func head() {
@@ -125,9 +200,15 @@ struct Q4Builder {
     }
 
     private mutating func norm(_ x: Operand, _ t: GGUFTensor, _ y: Operand) {
+        normed(x, t, y, width: n, streams: hc, count: rows.times(hc))
+    }
+
+    private mutating func normed(_ x: Operand, _ t: GGUFTensor,
+                                 _ y: Operand, width: Int, streams: Int,
+                                 count: Val) {
         let at = w.window(t)
         g.kernel(.q4GroupedNorm, [x, at.bound, y],
-                 [at.at, .k(n), .k(hc), .f(cfg.eps)], grid: rows.times(hc))
+                 [at.at, .k(width), .k(streams), .f(cfg.eps)], grid: count)
     }
 
     private mutating func mix(_ m: Qwen4Mixer) {
@@ -159,8 +240,8 @@ struct Q4Builder {
                   rows.times(n)], grid: rows.times(n))
     }
 
-    private mutating func body(_ il: Int) {
-        let L = p.w.layers[il]
+    private mutating func body(_ L: Qwen4Layer, _ il: Int,
+                               stores: Bool = false) {
         if let k = p.taps.firstIndex(of: il) { tap(k) }
         if let ple = L.ple, regime.ple { perLayer(ple) }
         mix(L.attnMix)
@@ -168,11 +249,13 @@ struct Q4Builder {
             recurrent(gdn, il)
         } else {
             pick(L.indexer!, Q4LayerSlot.first(attentionIndex(il)))
-            attention(L.attn!, il)
+            attention(L.attn!, il, reads: !stores)
         }
-        combine(Q4Slot.out)
-        mix(L.ffnMix)
-        shared(L.moe)
+        if !stores {
+            combine(Q4Slot.out)
+            mix(L.ffnMix)
+            shared(L.moe)
+        }
     }
 
     private func attentionIndex(_ il: Int) -> Int {
@@ -298,8 +381,9 @@ struct Q4Builder {
         g.when = -1
     }
 
-    private mutating func attention(_ a: AttnWeights, _ il: Int) {
-        let c = cfg, shape = p.shape
+    private mutating func attention(_ a: AttnWeights, _ il: Int,
+                                    reads: Bool) {
+        let c = cfg
         let heads = c.headDim * c.nHead, kv = c.headDim * c.nHeadKV
         let cur = s(Q4Slot.cur, n)
         let qFull = s(Q4Slot.qFull, 2 * heads), q = s(Q4Slot.q, heads)
@@ -326,6 +410,13 @@ struct Q4Builder {
         turn(k, headDim: c.headDim, heads: c.nHeadKV)
         let pool = w.pool(p.pools[il]!)
         g.append(pool: pool, k: k, v: v, kvDim: kv)
+        if reads { read(a, pool, q: q, gate: gate) }
+    }
+
+    private mutating func read(_ a: AttnWeights, _ pool: Int, q: Operand,
+                               gate: Operand) {
+        let c = cfg, shape = p.shape
+        let heads = c.headDim * c.nHead
         let stride = shape.indexTop + shape.pool
         let cells = d(Q4Slot.cells), count = d(Q4Slot.count)
         let bits = d(Q4Slot.bits)

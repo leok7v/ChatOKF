@@ -32,13 +32,18 @@ struct KernelRow {
     let rule: GridRule
     let lanes: Int
     let tgmem: Int
+    let wide: Int
 
-    func threads(most: Int, wide: Int, asked: Int) -> Int {
+    func threads(most: Int, room: Int, wide: Int, width: Int,
+                 asked: Int) -> Int {
         var out = asked
         if rule == .threads {
             out = most
         } else if rule == .fitted {
             out = min(wide, most)
+        } else if self.wide >= 0 && wide <= Kernels.spreadGrid {
+            let spread = min((width + 31) / 32 * 32, Kernels.spreadMost)
+            out = min(max(asked, spread), room / 32 * 32)
         }
         return out
     }
@@ -86,9 +91,11 @@ enum Kernels {
 
     static let rows: [KernelRow] = {
         let made = specs.map { s in
-            KernelRow(id: s.id.rawValue, name: s.name, binds: binds(s.binds),
-                      args: s.args.map { text in args(text) }, rule: s.rule,
-                      lanes: s.lanes, tgmem: s.tgmem)
+            let blocks = s.args.map { text in args(text) }
+            return KernelRow(id: s.id.rawValue, name: s.name,
+                             binds: binds(s.binds), args: blocks,
+                             rule: s.rule, lanes: s.lanes, tgmem: s.tgmem,
+                             wide: place(s.wide, blocks))
         }
         precondition(made.count == Kernel.allCases.count
                      && made.indices.allSatisfy { i in made[i].id == i },
@@ -101,6 +108,10 @@ enum Kernels {
 
     static let blockBytes = 128
 
+    static let spreadMost = Flags.int("norm-lanes") ?? 1024
+
+    static let spreadGrid = Flags.int("norm-grid") ?? 32
+
     private struct Spec {
         let id: Kernel
         let name: String
@@ -109,13 +120,25 @@ enum Kernels {
         let rule: GridRule
         let lanes: Int
         let tgmem: Int
+        let wide: String
     }
 
     private static func s(_ id: Kernel, _ name: String, _ binds: String,
                           _ args: [String], _ rule: GridRule = .threads,
-                          lanes: Int = 0, tgmem: Int = 0) -> Spec {
+                          lanes: Int = 0, tgmem: Int = 0,
+                          wide: String = "") -> Spec {
         Spec(id: id, name: name, binds: binds, args: args, rule: rule,
-             lanes: lanes, tgmem: tgmem)
+             lanes: lanes, tgmem: tgmem, wide: wide)
+    }
+
+    private static func place(_ name: String,
+                              _ blocks: [KernelArgs]) -> Int {
+        let names = blocks.flatMap { block in
+            block.fields.map { field in field.name }
+        }
+        let at = names.firstIndex(of: name) ?? -1
+        precondition(name.isEmpty || at >= 0, "no field \(name) in a row")
+        return at
     }
 
     private static let norm =
@@ -150,9 +173,9 @@ enum Kernels {
 
     private static let specs: [Spec] = [
         s(.rmsnormBatch, "rmsnorm_batch", "rRw", ["3 " + norm], .groups,
-          lanes: 256, tgmem: 128),
+          lanes: 256, tgmem: 128, wide: "n"),
         s(.addRmsnormBatch, "add_rmsnorm_batch", "brRw", ["4 " + norm],
-          .groups, lanes: 256, tgmem: 128),
+          .groups, lanes: 256, tgmem: 128, wide: "n"),
         s(.rmsnormHad512, "rmsnorm_had_512", "rrRwwr",
           ["6 " + norm + " scale:f"], .groups, tgmem: 128),
         s(.addRmsnormHad512, "add_rmsnorm_had_512", "brRwwr",
@@ -176,12 +199,12 @@ enum Kernels {
         s(.mulSilu, "mul_silu", "br", ["2 n:u"]),
         s(.accumSq, "accum_sq", "br", ["2 n:u"]),
         s(.rmsnormRows, "rmsnorm_rows", "bR", ["2 " + row], .groups,
-          lanes: 128, tgmem: 128),
+          lanes: 128, tgmem: 128, wide: "d"),
         s(.rmsnormRowsSilu, "rmsnorm_rows_silu", "bRr", ["3 " + row],
-          .groups, lanes: 128, tgmem: 128),
+          .groups, lanes: 128, tgmem: 128, wide: "d"),
         s(.l2normRowsBatch, "l2norm_rows_batch", "b",
           ["1 d:u rowsPerTok:u tokStride:u eps:f"], .groups, lanes: 128,
-          tgmem: 128),
+          tgmem: 128, wide: "d"),
         s(.gdnGate, "gdn_gate", "rrRRww",
           ["6 dtOff:q aOff:q nV:u", "7 total:u"]),
         s(.gdnConv, "gdn_conv", "rbRw", ["4 " + conv]),
@@ -209,14 +232,15 @@ enum Kernels {
         s(.geluMulRows, "gelu_mul_rows", "br",
           ["2 n:u rows:u aStride:u bStride:u boff:u"]),
         s(.rmsnormRowsBF16, "rmsnorm_rows_bf16", "bR", ["2 " + row],
-          .groups, lanes: 128, tgmem: 128),
+          .groups, lanes: 128, tgmem: 128, wide: "d"),
         s(.rmsnormRowsNoweight, "rmsnorm_rows_noweight", "b", ["1 " + row],
-          .groups, lanes: 128, tgmem: 128),
+          .groups, lanes: 128, tgmem: 128, wide: "d"),
         s(.rmsnormBatchBF16, "rmsnorm_batch_bf16", "rRw",
-          ["3 woff:q n:u eps:f"], .groups, lanes: 256, tgmem: 128),
+          ["3 woff:q n:u eps:f"], .groups, lanes: 256, tgmem: 128,
+          wide: "n"),
         s(.normAddNormBF16, "norm_add_norm_bf16", "brRRw",
           ["5 woffPost:q woffPre:q n:u eps:f s:f pre:u"], .groups,
-          lanes: 256, tgmem: 256),
+          lanes: 256, tgmem: 256, wide: "n"),
         s(.ropeGemma, "rope_gemma", "b",
           ["1 headDim:u nHead:u rotated:u base:f pos:u"]),
         s(.ropeGemmaBatch, "rope_gemma_batch", "b",
@@ -267,9 +291,9 @@ enum Kernels {
         s(.argmaxRows, "argmax_rows", "rw", ["2 n:u"], .groups, lanes: 256),
         s(.softcap, "softcap", "b", ["1 n:u", "2 cap:f"]),
         s(.rmsnorm, "rmsnorm", "rRw", ["3 woff:q n:u eps:f"], .groups,
-          lanes: 256, tgmem: 128),
+          lanes: 256, tgmem: 128, wide: "n"),
         s(.rmsnormBF16, "rmsnorm_bf16", "rRw", ["3 woff:q n:u eps:f"],
-          .groups, lanes: 256, tgmem: 128),
+          .groups, lanes: 256, tgmem: 128, wide: "n"),
         s(.assistTopClusters, "assist_top_clusters", "rw", ["2 n:u k:u"],
           .groups, lanes: 256),
         s(.assistClusterArgmax, "assist_cluster_argmax", "RrRrw",
@@ -369,7 +393,7 @@ enum Kernels {
         s(.vitAddScaledRows, "vit_add_scaled_rows", "brrr",
           ["4 m:u total:u"]),
         s(.l2normRows, "l2norm_rows", "b", ["1 " + row], .groups,
-          lanes: 128, tgmem: 128),
+          lanes: 128, tgmem: 128, wide: "d"),
         s(.kvAppend, "kv_append", "rrww", ["4 kvDim:u pos:u"]),
         s(.kvAppendBatch, "kv_append_batch", "rrrr",
           ["4 kvDim:u basePos:u P:u N:u"]),

@@ -117,22 +117,24 @@ private struct Heard {
             reasoningEffortSlot: 1,
             thinkTokenCap: DriverParityTests.cap)) { _ in }
         await session.awaitPrimed()
-        let id = UUID()
+        let id = session.conversation
         var heard = Heard()
         for (index, said) in DriverParityTests.chat.enumerated() {
             let recall = await session.recall(said, also: [], within: id)
             let sent = try XCTUnwrap(session.sendText(
                 prompt: TypedTurn.text(
-                    said, preface: TypedTurn.preface(first: index == 0),
+                    said, preface: TypedTurn.preface(
+                        first: index == 0, model: DriverParityTests.name),
                     block: recall?.block ?? ""),
                 display: said, docs: [],
                 thinkTokenCap: DriverParityTests.cap,
                 thinkingActive: thinking))
             for await _ in sent.events {}
             heard.fed.append(lane.fed)
-            let note = ConversationNote.made(
+            let note = session.note(
                 id, title: "",
-                said: Array(DriverParityTests.chat[...index]), last: said)
+                said: Array(DriverParityTests.chat[...index]), last: said,
+                samples: [], writes: true)
             heard.asked.append(note?.asked ?? [])
             session.runMetaTurns(note.map { n in [.note(n)] } ?? []) { _ in }
             await session.awaitMeta()
@@ -156,7 +158,8 @@ private struct Heard {
                       runner: PalletRunner()))
         var heard = Heard()
         for (index, said) in DriverParityTests.chat.enumerated() {
-            let sent = await typed(session, drill, said, index)
+            let sent = await typed(session, drill, said, index,
+                                   model: DriverParityTests.name)
             for await _ in sent.stream {}
             heard.fed.append(lane.fed)
             heard.asked.append(drill.long.note()?.asked ?? [])
@@ -206,7 +209,7 @@ private struct Heard {
             let heard = try await compare(thinking: thinking, seeded: false)
             let last = shown(heard.fed[heard.fed.count - 1])
             XCTAssertTrue(last.contains("42 pallets"), last)
-            XCTAssertTrue(last.contains("It is Friday, 18 December 2026"),
+            XCTAssertTrue(last.contains("[Friday, 18 December 2026"),
                           last)
         }
     }
@@ -259,7 +262,8 @@ private struct Heard {
         XCTAssertTrue(back.fills.isEmpty)
         XCTAssertEqual(back.asks, ask,
                        "the question got the preface of a first turn")
-        XCTAssertEqual(dated("Where do I live?", back.asks[0].index),
+        XCTAssertEqual(dated("Where do I live?", back.asks[0].index,
+                             model: DriverParityTests.name),
                        "Where do I live?")
     }
 

@@ -114,9 +114,13 @@ public enum TurnEvent: Sendable {
     }
 
     public static func erase(_ name: String) {
-        let fm = FileManager.default
-        try? fm.removeItem(
+        eraseTraces(of: name)
+        try? FileManager.default.removeItem(
             at: Bundle.modelStore().appendingPathComponent(name))
+    }
+
+    static func eraseTraces(of name: String) {
+        let fm = FileManager.default
         let cooked = (try? fm.contentsOfDirectory(
             at: precookDir, includingPropertiesForKeys: nil)) ?? []
         for url in cooked
@@ -136,7 +140,7 @@ public enum TurnEvent: Sendable {
     public static func pruneUnavailable(keeping kept: Set<String>) {
         let names = (try? FileManager.default.contentsOfDirectory(
             atPath: Bundle.modelStore().path)) ?? []
-        for name in Session.unavailable(names, offered: Set(Models.all),
+        for name in Session.unavailable(names, offered: Models.kept,
                                         keeping: kept) {
             erase(name)
         }
@@ -161,6 +165,11 @@ public enum TurnEvent: Sendable {
         }
         lane = Task { @MainActor in _ = await task.value }
         return task
+    }
+
+    @discardableResult
+    public func remove(_ name: String) -> Task<Void, Never> {
+        inLane { Session.erase(name) }
     }
 
     private var noting = false
@@ -576,7 +585,7 @@ public enum TurnEvent: Sendable {
 
     private func makeRoom(_ session: ChatSession, for text: String,
                           beside extra: Int = 0) async {
-        if let long {
+        if let long, !Task.isCancelled {
             let left = await long.room(session, for: text, beside: extra) {
                 await self.payOwed(session)
             }
@@ -927,7 +936,7 @@ public enum TurnEvent: Sendable {
         }
     }
 
-    nonisolated private static var precookDir: URL {
+    nonisolated static var precookDir: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "app")
             .appendingPathComponent("precook", isDirectory: true)
@@ -1269,8 +1278,10 @@ public enum TurnEvent: Sendable {
                            began)
                 cont.yield(.finished(outcome, metrics))
             } catch is CancellationError {
+                await settle(said, "", .stopped)
                 cont.yield(.cancelled)
             } catch {
+                await settle(said, "", .stopped)
                 cont.yield(.failed(failure(error)))
             }
         } else {

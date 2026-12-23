@@ -81,6 +81,19 @@ extension Qwen4MetalEngine: Looked {
     }
 }
 
+extension MuseMetalEngine: Looked {
+    package func look(_ at: EngineLook) -> EngineSeen? {
+        let out: EngineSeen?
+        switch at {
+        case .profile(let ids):
+            out = EngineSeen(rows: profiled(ids))
+        case .headProfile, .host, .scores, .hidden, .headDraft, .prefill:
+            out = nil
+        }
+        return out
+    }
+}
+
 extension InklingMetal: Looked {
     package func look(_ at: EngineLook) -> EngineSeen? {
         let out: EngineSeen?
