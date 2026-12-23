@@ -108,37 +108,39 @@ on an M3 or M4, an A17 Pro and an A18, for the Bonsai models that carry a
 drafter. A reply that repeats text already in the chat, such as an edited
 file, is faster still, because the app drafts it from the chat itself.
 
-On a MacBook Pro (M5 Max, 48 GB), measured on 2026-12-04. On an M5 the
+On a MacBook Pro (M5 Max, 48 GB), measured on 2026-12-22. On an M5 the
 prefill runs through the Metal 4 tensor API, which reaches the neural
 accelerators in its GPU cores:
 
 | Model | GB | Prefill pp512 | Decode tg128 | Drafting |
 |---|--:|--:|--:|--:|
-| Bonsai 2 2B | 0.80 | 9323 | 300 |  |
-| Bonsai 2 4B | 1.45 | 4164 | 183 |  |
-| Gemma 4 E2B | 2.67 | 3269 | 123 |  |
-| Bonsai 2 9B | 2.89 | 2481 | 124 |  |
-| Gemma 4 E4B | 3.79 | 2073 | 81.5 |  |
-| Bonsai 2.5 27B | 6.87 | 766 | 48.9 | 52.4 |
-| Gemma 4 12B | 7.06 | 1690 | 50.7 | 64.7 |
-| Gemma 4 26B-A4B | 15.83 | 3497 | 101 | 110 |
-| Inkling 2 Mini | 16.6 | 1511 | 46.9 |  |
-| Gemma 4 31B | 19.07 | 653 | 23.6 | 34.2 |
-| Muse Glimmer 1.5 30B | 19.23 | 797 | 27.1 | 34.7 |
-| Qwen4 35B-A3B | 36.5 | 2065 | 84.0 | 87.9 |
+| Bonsai 2 2B | 0.80 | 9878 | 311 |  |
+| Bonsai 2 4B | 1.45 | 4438 | 191 |  |
+| Gemma 4 E2B | 2.67 | 4434 | 131 |  |
+| Bonsai 2 9B | 2.89 | 2568 | 138 |  |
+| Gemma 4 E4B | 3.79 | 2686 | 92.0 |  |
+| Bonsai 2.5 27B | 6.87 | 762 | 52.7 | 49.5 |
+| Gemma 4 12B | 7.06 | 1691 | 53.6 | 67.3 |
+| Gemma 4 26B-A4B | 15.83 | 3499 | 107 | 113 |
+| Inkling 2 Mini | 16.6 | 1581 | 47.6 |  |
+| Gemma 4 31B | 19.07 | 655 | 24.7 | 32.5 |
+| Muse Glimmer 1.5 30B | 19.23 | 796 | 30.9 | 35.0 |
+| Qwen4 35B-A3B | 36.5 | 2942 | 87.7 | 88.6 |
 
 <sub>Prefill, decode and drafting speeds are in tokens per second.</sub>
 
-The rows of the Gemma 4 12B, 26B-A4B and 31B, of Inkling and of Qwen4 are from
-2026-12-19. Their last column is the median over five chat prompts, two rounds
-each, with the sampler and the draft width of the app. The gain depends on the
-text: on a math question Qwen4 goes from 80 to 121 tok/s, and on a short story
-it drops from 77 to 68. The 26B-A4B is a mixture of experts: a token reads 8 of its 128
-experts, so the larger model is the faster one. The Mac app offers the 26B-A4B
-from 24 GB of memory and the 31B from 32 GB.
+Prefill and decode are the median of three rounds after two warm-up
+rounds. The last column is the median over five chat prompts, a chat, code,
+math, a story and a summary, with replies of up to 512 tokens, the sampler
+and the draft width of the app. The gain depends on the text. Qwen4 drafts
+with its own MTP layer: code goes from 79 to 126 tok/s and math from 80 to
+125, and a short story drops from 77 to 73. The Bonsai 27B gains on code
+and math, 50 to 67 and 63, and loses on a story, 50 to 44. The 26B-A4B is
+a mixture of experts: a token reads 8 of its 128 experts, so the larger
+model is the faster one. The Mac app offers the 26B-A4B from 24 GB of
+memory and the 31B from 32 GB.
 
-The row of Muse Glimmer is from 2026-12-22, measured the same way with replies
-of 512 tokens. Its draft head gains most on code, from 27 to 44 tok/s, and
+The draft head of Muse Glimmer gains most on code, from 31 to 45 tok/s, and
 nothing on small talk. The model thinks before every answer, and the Mac app
 offers it as Glimmer from 32 GB of memory.
 
