@@ -1,5 +1,9 @@
 # ChatOKF
 
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![release](https://img.shields.io/github/v/release/leok7v/ChatOKF)](https://github.com/leok7v/ChatOKF/releases/latest)
+[![tests](https://github.com/leok7v/ChatOKF/actions/workflows/swift.yml/badge.svg?branch=main)](https://github.com/leok7v/ChatOKF/actions/workflows/swift.yml)
+
 A pure-Swift chat app that runs GGUF models on Metal and SIMD: the ternary
 Bonsai models, the Qwen hybrids they are built from, gemma 4, Inkling 2
 Mini, Muse Glimmer 1.5 30B and Qwen4 35B-A3B. macOS and
