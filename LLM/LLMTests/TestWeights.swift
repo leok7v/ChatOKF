@@ -79,6 +79,10 @@ enum TestWeights {
             + "\(src?.repo ?? name) under ~/huggingface.co or ~/Models"
     }
 
+    static func absent(_ repo: String, _ file: String) -> String {
+        "no \(file): clone \(repo) under ~/huggingface.co or ~/Models"
+    }
+
     private static func readable(_ path: String) -> String? {
         FileManager.default.isReadableFile(atPath: path) ? path : nil
     }

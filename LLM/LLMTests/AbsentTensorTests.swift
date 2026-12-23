@@ -84,8 +84,8 @@ final class AbsentTensorTests: XCTestCase {
 
     func testAnInklingTowerWithNoKeyOfItsConfigThrowsWithTheKey() throws {
         let tower = InklingViTTests.mmproj
-        let found = FileManager.default.isReadableFile(atPath: tower)
-        try check(link(to: found ? tower : nil, "no \(tower)"),
+        try check(link(to: tower.isEmpty ? nil : tower,
+                       InklingViTTests.absent),
                   withoutKey: "clip.vision.attention.layer_norm_epsilon") {
             link in
             _ = try InklingViT(path: link)

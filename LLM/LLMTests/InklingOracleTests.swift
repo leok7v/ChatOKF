@@ -4,8 +4,8 @@ import Testing
 
 let inklingGgufPath = TestWeights.find("Inkling-2-Mini")
 
-@Suite(.serialized, .enabled(
-    if: inklingGgufPath != nil && MetalContext.supported,
+@Suite(.serialized, .gpu, .enabled(
+    if: inklingGgufPath != nil,
     Comment(rawValue: TestWeights.missing("Inkling-2-Mini"))))
 struct InklingOracleTests {
 

@@ -2,16 +2,28 @@ import Foundation
 import Testing
 @testable import LLM
 
+let needsMuseTower = ConditionTrait.enabled(
+    if: MuseViTTests.whole != nil,
+    Comment(rawValue: TestWeights.absent(MuseViTTests.repo,
+                                         MuseViTTests.wholeName)))
+
+let needsSmallMuseTower = ConditionTrait.enabled(
+    if: MuseViTTests.small != nil,
+    Comment(rawValue: TestWeights.absent(MuseViTTests.repo,
+                                         MuseViTTests.smallName)))
+
 struct MuseViTTests {
 
     static let repo = "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+    static let wholeName = "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"
+    static let smallName = "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
 
     private static func file(_ name: String) -> String? {
         TestWeights.skipped ? nil : TestWeights.clone(repo, name)
     }
 
-    static let whole = file("mmproj-Muse-Glimmer-1.5-30B-BF16.gguf")
-    static let small = file("mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
+    static let whole = file(wholeName)
+    static let small = file(smallName)
 
     @Test func theGridOfAPictureIsTheGridOfLlamaCpp() {
         let stills: [(Int, Int, Int, Int, Int)] = [
@@ -108,37 +120,36 @@ struct MuseViTTests {
         #expect(Array(out.prefix(6)) == want)
     }
 
-    @Test func theTensorsOfTheSmallFileDecodeAsGgufPy() throws {
-        if let path = MuseViTTests.small {
-            let g = try GGUF(path: path)
-            let cases: [(String, GGUFType, [Float], Double, Double)] = [
-                ("v.blk.0.attn_q.weight", .q4_1,
-                 [-0.000640869140625, 0.0172882080078125,
-                  -0.0042266845703125, -0.0042266845703125],
-                 18.56499481201172, 49642.87280654907),
-                ("v.blk.49.ffn_up.weight", .q4_1,
-                 [0.07025909423828125, -0.03490447998046875,
-                  0.04396820068359375, 0.12284088134765625],
-                 9992.739051818848, 479311.66760253906),
-                ("v.blk.0.attn_v.weight", .q8_0,
-                 [-0.014840126037597656, -0.00624847412109375, 0,
-                  -0.0039052963256835938],
-                 6.68913346529007, 38102.89701706171),
-            ]
-            for (name, type, far, sum, size) in cases {
-                let t = try g.typed(g.tensor(name), Dense.cpuTypes)
-                let f = Dense.floats(t)
-                var plain = 0.0
-                var bare = 0.0
-                for v in f {
-                    plain += Double(v)
-                    bare += Double(abs(v))
-                }
-                #expect(t.type == type, "\(name) is \(t.type)")
-                #expect(Array(f[1000000..<1000004]) == far, "\(name)")
-                #expect(abs(plain - sum) < 1e-6 && abs(bare - size) < 1e-6,
-                        "\(name): \(plain) \(bare)")
+    @Test(needsSmallMuseTower)
+    func theTensorsOfTheSmallFileDecodeAsGgufPy() throws {
+        let g = try GGUF(path: try #require(MuseViTTests.small))
+        let cases: [(String, GGUFType, [Float], Double, Double)] = [
+            ("v.blk.0.attn_q.weight", .q4_1,
+             [-0.000640869140625, 0.0172882080078125,
+              -0.0042266845703125, -0.0042266845703125],
+             18.56499481201172, 49642.87280654907),
+            ("v.blk.49.ffn_up.weight", .q4_1,
+             [0.07025909423828125, -0.03490447998046875,
+              0.04396820068359375, 0.12284088134765625],
+             9992.739051818848, 479311.66760253906),
+            ("v.blk.0.attn_v.weight", .q8_0,
+             [-0.014840126037597656, -0.00624847412109375, 0,
+              -0.0039052963256835938],
+             6.68913346529007, 38102.89701706171),
+        ]
+        for (name, type, far, sum, size) in cases {
+            let t = try g.typed(g.tensor(name), Dense.cpuTypes)
+            let f = Dense.floats(t)
+            var plain = 0.0
+            var bare = 0.0
+            for v in f {
+                plain += Double(v)
+                bare += Double(abs(v))
             }
+            #expect(t.type == type, "\(name) is \(t.type)")
+            #expect(Array(f[1000000..<1000004]) == far, "\(name)")
+            #expect(abs(plain - sum) < 1e-6 && abs(bare - size) < 1e-6,
+                    "\(name): \(plain) \(bare)")
         }
     }
 
@@ -202,36 +213,34 @@ struct MuseViTTests {
                    width: w, height: h, frames: 1)
     }
 
-    @Test func theTowerOfTheFileGivesOneRowPerFourPatches() throws {
-        if let path = MuseViTTests.whole {
-            let vit = try MuseViT(path: path)
-            let c = vit.cfg
-            #expect(c.layers == 50 && c.embd == 1536 && c.ff == 8960)
-            #expect(c.heads == 16 && c.headDim == 96 && c.patch == 14)
-            #expect(c.merge == 2 && c.side == 32 && c.projDim == 6656)
-            var names: [String] = []
-            let still = MuseViTTests.gray(56, 84, vit, 128)
-            let out = vit.forward(still) { name, _ in names.append(name) }
-            #expect(vit.tokens(still) == 6 && out.count == 6 * 6656)
-            #expect(out.allSatisfy { v in v.isFinite })
-            #expect(names.first == "patch_embd")
-            #expect(names.last == "projected")
-            #expect(names.contains("layer_out-49"))
-            let pair = MusePicture.pair(MuseViTTests.gray(112, 56, vit, 90),
-                                        MuseViTTests.gray(112, 56, vit, 160))
-            let rows = vit.forward(pair)
-            #expect(vit.tokens(pair) == 2 && rows.count == 2 * 6656)
-            #expect(rows.allSatisfy { v in v.isFinite })
-        }
+    @Test(needsMuseTower)
+    func theTowerOfTheFileGivesOneRowPerFourPatches() throws {
+        let vit = try MuseViT(path: try #require(MuseViTTests.whole))
+        let c = vit.cfg
+        #expect(c.layers == 50 && c.embd == 1536 && c.ff == 8960)
+        #expect(c.heads == 16 && c.headDim == 96 && c.patch == 14)
+        #expect(c.merge == 2 && c.side == 32 && c.projDim == 6656)
+        var names: [String] = []
+        let still = MuseViTTests.gray(56, 84, vit, 128)
+        let out = vit.forward(still) { name, _ in names.append(name) }
+        #expect(vit.tokens(still) == 6 && out.count == 6 * 6656)
+        #expect(out.allSatisfy { v in v.isFinite })
+        #expect(names.first == "patch_embd")
+        #expect(names.last == "projected")
+        #expect(names.contains("layer_out-49"))
+        let pair = MusePicture.pair(MuseViTTests.gray(112, 56, vit, 90),
+                                    MuseViTTests.gray(112, 56, vit, 160))
+        let rows = vit.forward(pair)
+        #expect(vit.tokens(pair) == 2 && rows.count == 2 * 6656)
+        #expect(rows.allSatisfy { v in v.isFinite })
     }
 
-    @Test func theSmallFileLoadsWithItsQ41Tensors() throws {
-        if let path = MuseViTTests.small {
-            let vit = try MuseViT(path: path)
-            let still = MuseViTTests.gray(56, 56, vit, 128)
-            let out = vit.forward(still)
-            #expect(out.count == 4 * 6656)
-            #expect(out.allSatisfy { v in v.isFinite })
-        }
+    @Test(needsSmallMuseTower)
+    func theSmallFileLoadsWithItsQ41Tensors() throws {
+        let vit = try MuseViT(path: try #require(MuseViTTests.small))
+        let still = MuseViTTests.gray(56, 56, vit, 128)
+        let out = vit.forward(still)
+        #expect(out.count == 4 * 6656)
+        #expect(out.allSatisfy { v in v.isFinite })
     }
 }

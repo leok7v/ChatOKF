@@ -61,6 +61,11 @@ private func maxAbsDiff(_ a: [Float], _ b: [Float]) -> Float {
     return m
 }
 
+let needsSmallGemma = ConditionTrait.enabled(
+    if: !GemmaMetalKernelTests.small.isEmpty,
+    Comment(rawValue: TestWeights.absent(GemmaMetalKernelTests.repo,
+                                         GemmaMetalKernelTests.name)))
+
 struct GemmaMetalKernelTests {
     // Q4_0 carries the attention projections, layers 0-14's MLP and the
     @Test(needsGemmaWeights) func q4GemvMatchesSIMD() throws {
@@ -257,8 +262,9 @@ struct GemmaMetalKernelTests {
                 "rewind replay diverged: \(first) vs \(again)")
     }
 
-    static let small = NSHomeDirectory()
-        + "/huggingface.co/leok7v/gemma-4-e2b-it-qat/gemma-4-e2b-it-qat.ggxf"
+    static let repo = "leok7v/gemma-4-e2b-it-qat"
+    static let name = "gemma-4-e2b-it-qat.ggxf"
+    static let small = TestWeights.clone(repo, name) ?? ""
 
     static func reopened(_ e: Gemma4MetalEngine, _ first: Int32,
                          from dir: URL?) throws -> [Int32] {
@@ -271,23 +277,21 @@ struct GemmaMetalKernelTests {
         return out
     }
 
-    @Test func aParkedStateOpensWhereItStopped() throws {
-        let file = GemmaMetalKernelTests.small
-        if FileManager.default.fileExists(atPath: file) {
-            let chat = try GemmaChat(ggufPath: file)
-            let e = try Gemma4MetalEngine(chat.model)
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("gemma-park-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let first = e.extend(chat.encode(
-                "Name the planets of the solar system in order."))
-            let at = e.pos
-            try e.export(dir)
-            let plain = try GemmaMetalKernelTests.reopened(e, first, from: nil)
-            let back = try GemmaMetalKernelTests.reopened(e, first, from: dir)
-            #expect(e.pos == at + 15, "the parked state was thrown away")
-            #expect(back == plain)
-        }
+    @Test(.gpu, needsSmallGemma)
+    func aParkedStateOpensWhereItStopped() throws {
+        let chat = try GemmaChat(ggufPath: GemmaMetalKernelTests.small)
+        let e = try Gemma4MetalEngine(chat.model)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gemma-park-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = e.extend(chat.encode(
+            "Name the planets of the solar system in order."))
+        let at = e.pos
+        try e.export(dir)
+        let plain = try GemmaMetalKernelTests.reopened(e, first, from: nil)
+        let back = try GemmaMetalKernelTests.reopened(e, first, from: dir)
+        #expect(e.pos == at + 15, "the parked state was thrown away")
+        #expect(back == plain)
     }
 
     static func written(_ chat: GemmaChat, _ all: [Int32], _ tag: String,
@@ -312,19 +316,14 @@ struct GemmaMetalKernelTests {
     static func both(
         _ run: (GemmaChat, [Int32], Bool) async throws -> [Int32])
         async throws -> (plain: [Int32], back: [Int32]) {
-        var out: (plain: [Int32], back: [Int32]) = ([], [])
-        let file = GemmaMetalKernelTests.small
-        if FileManager.default.fileExists(atPath: file) {
-            let url = URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("fixtures/pplit/pplit-corpus.txt")
-            let text = try String(contentsOf: url, encoding: .utf8)
-            let chat = try GemmaChat(ggufPath: file)
-            let all = chat.encodeRaw(text)
-            out = (try await run(chat, all, false),
-                   try await run(chat, all, true))
-        }
-        return out
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/pplit/pplit-corpus.txt")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let chat = try GemmaChat(ggufPath: GemmaMetalKernelTests.small)
+        let all = chat.encodeRaw(text)
+        return (try await run(chat, all, false),
+                try await run(chat, all, true))
     }
 
     static func rolled(_ chat: GemmaChat, _ all: [Int32], back: Bool)
@@ -345,7 +344,8 @@ struct GemmaMetalKernelTests {
         }
     }
 
-    @Test func aTurnRolledBackAfterAMarkKeepsTheWindowOfTheOldMark()
+    @Test(.gpu, needsSmallGemma)
+    func aTurnRolledBackAfterAMarkKeepsTheWindowOfTheOldMark()
         async throws {
         let got = try await GemmaMetalKernelTests.both(
             GemmaMetalKernelTests.rolled)
@@ -372,8 +372,8 @@ struct GemmaMetalKernelTests {
         }
     }
 
-    @Test func aCheckpointKeepsItsWindowThroughThreeLaterHolds()
-        async throws {
+    @Test(.gpu, needsSmallGemma)
+    func aCheckpointKeepsItsWindowThroughThreeLaterHolds() async throws {
         let got = try await GemmaMetalKernelTests.both(
             GemmaMetalKernelTests.judged)
         #expect(got.back == got.plain)

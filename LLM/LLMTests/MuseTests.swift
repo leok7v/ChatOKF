@@ -7,8 +7,7 @@ let museFile = "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
 let museGgufPath = TestWeights.skipped ? nil : TestWeights.clone(
     museRepo, museFile)
 
-let museAbsent = "no \(museFile): clone \(museRepo) under "
-    + "~/huggingface.co or ~/Models"
+let museAbsent = TestWeights.absent(museRepo, museFile)
 
 @Suite(.serialized, .enabled(if: museGgufPath != nil,
                              Comment(rawValue: museAbsent)))

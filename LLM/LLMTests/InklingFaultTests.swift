@@ -8,10 +8,8 @@ final class InklingFaultTests: XCTestCase {
     }
 
     private func prompt(_ count: Int) throws -> [Int32] {
-        try XCTSkipUnless(
-            FileManager.default.fileExists(atPath: InklingTests.file)
-                && MetalContext.supported,
-            "no Inkling model file, or no Metal")
+        try TestGPU.need()
+        try XCTSkipIf(InklingTests.file.isEmpty, InklingTests.absent)
         return Array(try InklingTests.copyPrompt().prefix(count))
     }
 
@@ -189,7 +187,7 @@ final class InklingFaultTests: XCTestCase {
 
     func testAFaultedCommitOfTheHeadCutsTheHeadBack() throws {
         let ids = try prompt(64)
-        try XCTSkipUnless(InklingTests.headed, "no draft head of Inkling")
+        try XCTSkipIf(InklingTests.head.isEmpty, InklingTests.headless)
         let engine = try InklingMetal(path: InklingTests.file, capacity: 256)
         try engine.loadHead(path: InklingTests.head, drafts: 3)
         let head = try XCTUnwrap(engine.head)
