@@ -108,7 +108,7 @@ final class MachineTests: XCTestCase {
                           ("Qwen4-35B-A3B", 1_048_576)]
 
     func testEachModelGivesItsTrainedContextOnAMacOfEachSize() throws {
-        try XCTSkipUnless(MetalContext.supported, "a load needs the GPU")
+        try TestGPU.need()
         let held = MachineTests.trained.compactMap { name, tokens in
             TestWeights.find(name).map { path in (name, path, tokens) }
         }

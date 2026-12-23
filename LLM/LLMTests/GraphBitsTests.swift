@@ -137,6 +137,7 @@ final class GraphBitsTests: XCTestCase {
     }
 
     func testAPlantedGraphHasItsRecordedListAndACountMovesIt() throws {
+        try TestGPU.need()
         let ctx = try MetalKVPoolTests.context()
         let (g, w) = GraphBitsTests.planted(ctx, rows: 64)
         let moved = GraphBitsTests.planted(ctx, rows: 65).0

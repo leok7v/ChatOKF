@@ -1,5 +1,28 @@
 import Foundation
+import Testing
+import XCTest
 @testable import LLM
+
+enum TestGPU {
+
+    static var refused: String {
+        "the kernels need a GPU of Apple family 6 or up with no "
+            + "--unsupported-gpu, and this one is "
+            + MetalContext.deviceSummary
+    }
+
+    static func need() throws {
+        try XCTSkipUnless(MetalContext.supported, refused)
+    }
+}
+
+extension Trait where Self == ConditionTrait {
+
+    static var gpu: Self {
+        .enabled(if: MetalContext.supported,
+                 Comment(rawValue: TestGPU.refused))
+    }
+}
 
 enum TestWeights {
 

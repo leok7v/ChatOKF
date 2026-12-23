@@ -211,7 +211,8 @@ struct MetalGraphTests {
         }
     }
 
-    @Test func aWeightKeepsTheClampAndTheWindowOfItsFirstUse() throws {
+    @Test(.gpu)
+    func aWeightKeepsTheClampAndTheWindowOfItsFirstUse() throws {
         let ctx = try MetalKVPoolTests.context()
         let buf = ctx.makeF32(256), other = ctx.makeF32(256)
         let t = MetalGraphTests.matrix(buf, 16, 16)
@@ -236,7 +237,7 @@ struct MetalGraphTests {
         #expect(fault(32, 32784) != nil)
     }
 
-    @Test func aDenseTileNamesItsWeightToTheProfile() throws {
+    @Test(.gpu) func aDenseTileNamesItsWeightToTheProfile() throws {
         let ctx = try MetalKVPoolTests.context()
         let name = try #require(TensorKernels.dense(.f32))
         let k = 64, m = 64, N = 64
@@ -390,7 +391,8 @@ struct MetalGraphTests {
         }
     }
 
-    @Test func aCopyMovesItsBytesAndAnEndPastTheBufferIsAFault() throws {
+    @Test(.gpu)
+    func aCopyMovesItsBytesAndAnEndPastTheBufferIsAFault() throws {
         let dev = try #require(MTLCreateSystemDefaultDevice())
         let frame = MetalGraphTests.small(dev, slots: 2)
         let half = Val.k(2048), n = 512
@@ -445,8 +447,10 @@ struct MetalGraphTests {
     }
 
     @Test func aTableHoldsEachBufferAtTheNumberOfItsSlot() throws {
-        let ctx = try MetalKVPoolTests.context()
-        let made = (0 ..< 5).map { k in ctx.makeF32(k + 1) }
+        let dev = try #require(MTLCreateSystemDefaultDevice())
+        let made = (0 ..< 5).map { k in
+            dev.makeBuffer(length: 4 * (k + 1), options: .storageModeShared)!
+        }
         var table = SlotTable(Q4LayerSlot.end + 1)
         table.put(Q4LayerSlot.self, at: 1, [
             .next: made[4], .stage: made[1], .held: made[3],

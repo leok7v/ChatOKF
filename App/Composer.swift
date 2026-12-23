@@ -239,6 +239,10 @@ struct Composer: View {
                     thinkingButton
                 }
                 accessButton
+                if model.modelSupportsReasoningEffort,
+                   model.messages.isEmpty {
+                    EffortMenu(model: model)
+                }
             }
             Spacer()
             HStack(spacing: gap) {

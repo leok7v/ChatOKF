@@ -156,8 +156,9 @@ package enum MetalGolden {
                 [.int(size), .int(0), .int(hd), .int(nH), .int(vN)],
                 grid: vN * nH * (hd / 2)))
         }
-        let pos3 = (0..<nBat).flatMap { n in
-            [Int32(n + 1), Int32(n + 4), Int32(n + 9)]
+        let pos3: [Int32] = (0..<nBat).flatMap { n -> [Int32] in
+            let at = Int32(n)
+            return [at + 1, at + 4, at + 9]
         }
         return [
             spun("rope_neox", .ropeNeox, 1, 20, 64, 1e6, [.int(37)]),

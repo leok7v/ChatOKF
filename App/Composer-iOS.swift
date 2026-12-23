@@ -74,6 +74,14 @@ struct AttachButton: View {
     }
 }
 
+struct EffortMenu: View {
+
+    let model: ChatModel
+
+    var body: some View { EmptyView() }
+
+}
+
 struct PickedMovie: Transferable {
 
     let url: URL

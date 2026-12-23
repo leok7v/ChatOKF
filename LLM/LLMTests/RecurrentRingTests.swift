@@ -3,6 +3,7 @@ import Metal
 import Testing
 @testable import LLM
 
+@Suite(.gpu)
 struct RecurrentRingTests {
 
     static let slots = 4

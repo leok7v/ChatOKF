@@ -51,7 +51,7 @@ struct MemoryCostTests {
         #expect(cost.weights > 0)
     }
 
-    @Test func aCostIsTheSumOfItsParts() throws {
+    @Test(.gpu) func aCostIsTheSumOfItsParts() throws {
         struct Planted: Costed {
             let ctx: MetalContext
             let costParts = CostParts(keys: MemoryCost(row: 3, fixed: 100),

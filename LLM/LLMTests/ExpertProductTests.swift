@@ -3,6 +3,7 @@ import Metal
 import Testing
 @testable import LLM
 
+@Suite(.gpu)
 struct ExpertProductTests {
 
     static let types: [GGUFType] = [.q4_0, .q8_0]

@@ -25,3 +25,28 @@ struct AttachButton: View {
     }
 
 }
+
+struct EffortMenu: View {
+
+    let model: ChatModel
+
+    var body: some View {
+        Menu {
+            ForEach(model.effortChoices) { level in
+                Button(level.label) { model.setReasoningEffort(level) }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(model.shownEffort.label)
+                Image(systemName: "chevron.down")
+                    .imageScale(.small)
+            }
+            .foregroundStyle(Color.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Reasoning effort")
+    }
+
+}
