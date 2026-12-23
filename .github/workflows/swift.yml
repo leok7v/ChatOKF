@@ -59,6 +59,10 @@ jobs:
         run: git lfs pull
       - name: Xcode
         run: sudo xcode-select -s /Applications/Xcode_27.3.app
+      # Xcode 27 carries no Metal compiler. The kernels of the engine need
+      # it, so the toolchain is one more download.
+      - name: Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
       - name: Generate the project
         run: |
           brew install xcodegen
